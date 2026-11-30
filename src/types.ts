@@ -81,6 +81,8 @@ export interface SalidaInstitucional {
   descripcion?: string | null;
   ultimaNotificacionFecha?: string | null;
   ultimaNotificacionHora?: string | null;
+  ultimaNotificacionAutoFecha?: string | null;
+  ultimaNotificacionAutoHora?: string | null;
 }
 
 export interface AnoEscolar {

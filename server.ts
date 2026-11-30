@@ -27,8 +27,22 @@ app.use(
     crossOriginEmbedderPolicy: false,
     crossOriginOpenerPolicy: false, // Permitir comunicación fluida en iframe con Google AI Studio y Auth Bridge
     crossOriginResourcePolicy: { policy: 'cross-origin' },
-    contentSecurityPolicy: false, // Permitir renderizado fluido de assets en preview iframe
-    frameguard: false, // Permitir visualización en el iframe oficial de AI Studio
+    contentSecurityPolicy: {
+      directives: {
+        defaultSrc: ["'self'"],
+        scriptSrc: ["'self'", "'unsafe-inline'"],
+        styleSrc: ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],
+        fontSrc: ["'self'", 'https://fonts.gstatic.com', 'data:'],
+        imgSrc: ["'self'", 'data:', 'blob:'],
+        connectSrc: ["'self'", 'ws:', 'wss:'],
+        workerSrc: ["'self'"],
+        manifestSrc: ["'self'"],
+        objectSrc: ["'none'"],
+        baseUri: ["'self'"],
+        frameAncestors: ["'self'", 'https://aistudio.google.com', 'https://*.usercontent.goog', 'https://*.google.com'],
+      },
+    },
+    frameguard: false, // Controlado por CSP frame-ancestors para el iframe oficial de AI Studio
     noSniff: true,
     dnsPrefetchControl: { allow: false },
     referrerPolicy: { policy: 'strict-origin-when-cross-origin' },
@@ -83,9 +97,11 @@ app.use((req, res, next) => {
   const isBlockedSensitiveDir =
     reqPathLower.startsWith('/assets/aistudio') ||
     reqPathLower.startsWith('/backups') ||
-    reqPathLower.startsWith('/data') ||
+    reqPathLower === '/data' ||
+    reqPathLower.startsWith('/data/') ||
     reqPathLower.startsWith('/seeds') ||
-    reqPathLower.startsWith('/src/server/seeds');
+    reqPathLower.startsWith('/src/server') ||
+    reqPathLower.startsWith('/src/db');
 
   const isDirectJsonFile = reqPathLower.endsWith('.json') || reqPathLower.endsWith('.json.map');
 

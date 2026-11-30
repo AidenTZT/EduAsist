@@ -42,9 +42,10 @@ import {
   fetchAsistencia,
   fetchConfiguracion,
 } from '../lib/api.ts';
+import { ChevronLeft } from 'lucide-react';
 import { generateStudentAttendancePDF } from '../lib/pdfGenerator.ts';
 import { formatCedula, sortStudentsByCedula } from '../lib/utils.ts';
-import { validateNoNumbersInName } from '../lib/validation.ts';
+import { isValidCedula, validateNoNumbersInName } from '../lib/validation.ts';
 import { ReloadTableButton } from './ReloadTableButton.tsx';
 
 interface StudentsDirectoryProps {
@@ -92,7 +93,7 @@ export const StudentsDirectory: React.FC<StudentsDirectoryProps> = ({
     apellidos: '',
     idAnoActual: anos[0]?.idAno || 1,
     idSeccion: secciones[0]?.idSeccion || 1,
-    idRepresentante: representantes[0]?.idRepresentante || 1,
+    idRepresentante: representantes[0]?.idRepresentante || 0,
     estadoAcademico: 'ACTIVO',
   });
 
@@ -111,6 +112,7 @@ export const StudentsDirectory: React.FC<StudentsDirectoryProps> = ({
   const [validationErrors, setValidationErrors] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState<boolean>(false);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [modalError, setModalError] = useState<string | null>(null);
 
   // 2-step inline delete confirmations
   const [confirmDeleteStudentId, setConfirmDeleteStudentId] = useState<number | null>(null);
@@ -131,6 +133,10 @@ export const StudentsDirectory: React.FC<StudentsDirectoryProps> = ({
   const [showCredPassword, setShowCredPassword] = useState<boolean>(false);
   const [savingCred, setSavingCred] = useState<boolean>(false);
   const [downloadingPdfStudentId, setDownloadingPdfStudentId] = useState<number | null>(null);
+
+  const DIRECTORY_PAGE_SIZE = 20;
+  const [studentPage, setStudentPage] = useState<number>(1);
+  const [repPage, setRepPage] = useState<number>(1);
 
   const [reloadingTable, setReloadingTable] = useState<boolean>(false);
   const reloadSeqRef = useRef<number>(0);
@@ -210,8 +216,12 @@ export const StudentsDirectory: React.FC<StudentsDirectoryProps> = ({
           anoLectivo: cfg.anoLectivo,
         },
       });
-    } catch (err) {
+    } catch (err: any) {
       console.error('Error al exportar asistencia individual:', err);
+      setFeedback({
+        type: 'error',
+        text: err?.message || 'Error al generar el reporte PDF del estudiante.',
+      });
     } finally {
       setDownloadingPdfStudentId(null);
     }
@@ -227,6 +237,7 @@ export const StudentsDirectory: React.FC<StudentsDirectoryProps> = ({
     });
     setShowCredPassword(false);
     setFeedback(null);
+    setModalError(null);
     setCredModalOpen(true);
   };
 
@@ -235,19 +246,20 @@ export const StudentsDirectory: React.FC<StudentsDirectoryProps> = ({
     if (!credRep) return;
 
     if (!credForm.email.trim()) {
-      setFeedback({ type: 'error', text: 'El correo electrónico es obligatorio.' });
+      setModalError('El correo electrónico es obligatorio.');
       return;
     }
     if (credForm.usuario.trim().length > 0 && credForm.usuario.trim().length < 3) {
-      setFeedback({ type: 'error', text: 'El usuario debe tener al menos 3 caracteres.' });
+      setModalError('El usuario debe tener al menos 3 caracteres.');
       return;
     }
     if (credForm.password.trim().length > 0 && credForm.password.trim().length < 6) {
-      setFeedback({ type: 'error', text: 'La nueva contraseña debe tener al menos 6 caracteres.' });
+      setModalError('La nueva contraseña debe tener al menos 6 caracteres.');
       return;
     }
 
     setSavingCred(true);
+    setModalError(null);
     setFeedback(null);
     try {
       await updateRepresentanteCredenciales(credRep.idRepresentante, {
@@ -263,7 +275,7 @@ export const StudentsDirectory: React.FC<StudentsDirectoryProps> = ({
       setCredModalOpen(false);
       await onRefreshData();
     } catch (err: any) {
-      setFeedback({ type: 'error', text: err.message || 'Error al actualizar credenciales de acceso' });
+      setModalError(err.message || 'Error al actualizar credenciales de acceso');
     } finally {
       setSavingCred(false);
     }
@@ -291,6 +303,7 @@ export const StudentsDirectory: React.FC<StudentsDirectoryProps> = ({
   const openStudentModal = (student?: Estudiante) => {
     setValidationErrors({});
     setFeedback(null);
+    setModalError(null);
     if (student) {
       const estado = student.estadoAcademico || 'ACTIVO';
       const isInactive = estado === 'EGRESADO' || estado === 'RETIRADO';
@@ -317,7 +330,7 @@ export const StudentsDirectory: React.FC<StudentsDirectoryProps> = ({
         apellidos: '',
         idAnoActual: firstAno,
         idSeccion: secciones.find((s) => s.idAno === firstAno)?.idSeccion || 0,
-        idRepresentante: representantes[0]?.idRepresentante || 1,
+        idRepresentante: representantes[0]?.idRepresentante || 0,
         estadoAcademico: 'ACTIVO',
       });
     }
@@ -327,6 +340,7 @@ export const StudentsDirectory: React.FC<StudentsDirectoryProps> = ({
   const openRepModal = (rep?: Representante) => {
     setValidationErrors({});
     setFeedback(null);
+    setModalError(null);
     setShowRepPassword(false);
     if (rep) {
       setEditingRep(rep);
@@ -361,15 +375,28 @@ export const StudentsDirectory: React.FC<StudentsDirectoryProps> = ({
 
     const nCheck = validateNoNumbersInName(studentForm.nombres, 'Nombres');
     const aCheck = validateNoNumbersInName(studentForm.apellidos, 'Apellidos');
-    if (!nCheck.valid || !aCheck.valid) {
+    const cedulaErr = !isValidCedula(studentForm.cedula)
+      ? 'Ingrese una cédula válida (6 a 9 dígitos, ej: V-32104550).'
+      : '';
+    const repValid =
+      studentForm.idRepresentante > 0 &&
+      representantes.some((r) => r.idRepresentante === studentForm.idRepresentante);
+    const repErr = !repValid
+      ? 'Debe seleccionar un representante legal válido antes de guardar.'
+      : '';
+
+    if (!nCheck.valid || !aCheck.valid || cedulaErr || repErr) {
       setValidationErrors({
+        cedula: cedulaErr,
         nombres: nCheck.error || '',
         apellidos: aCheck.error || '',
+        idRepresentante: repErr,
       });
       return;
     }
 
     setSaving(true);
+    setModalError(null);
     setFeedback(null);
     try {
       const isInactive =
@@ -399,7 +426,7 @@ export const StudentsDirectory: React.FC<StudentsDirectoryProps> = ({
       setStudentModalOpen(false);
       await onRefreshData();
     } catch (err: any) {
-      setFeedback({ type: 'error', text: err.message || 'Error al guardar estudiante' });
+      setModalError(err.message || 'Error al guardar estudiante');
     } finally {
       setSaving(false);
     }
@@ -427,6 +454,9 @@ export const StudentsDirectory: React.FC<StudentsDirectoryProps> = ({
 
     const nCheck = validateNoNumbersInName(repForm.nombres, 'Nombres');
     const aCheck = validateNoNumbersInName(repForm.apellidos, 'Apellidos');
+    const cedulaErr = !isValidCedula(repForm.cedula)
+      ? 'Ingrese una cédula válida (6 a 9 dígitos, ej: V-14589230).'
+      : '';
     const usuarioTrim = repForm.usuario.trim();
     const usuarioErr =
       usuarioTrim.length > 0 && usuarioTrim.length < 3
@@ -439,8 +469,9 @@ export const StudentsDirectory: React.FC<StudentsDirectoryProps> = ({
         ? 'La nueva contraseña debe tener al menos 6 caracteres.'
         : '';
 
-    if (!nCheck.valid || !aCheck.valid || usuarioErr || passwordErr) {
+    if (!nCheck.valid || !aCheck.valid || cedulaErr || usuarioErr || passwordErr) {
       setValidationErrors({
+        rep_cedula: cedulaErr,
         rep_nombres: nCheck.error || '',
         rep_apellidos: aCheck.error || '',
         rep_usuario: usuarioErr,
@@ -450,6 +481,7 @@ export const StudentsDirectory: React.FC<StudentsDirectoryProps> = ({
     }
 
     setSaving(true);
+    setModalError(null);
     setFeedback(null);
     try {
       if (editingRep) {
@@ -480,7 +512,7 @@ export const StudentsDirectory: React.FC<StudentsDirectoryProps> = ({
       setRepModalOpen(false);
       await onRefreshData();
     } catch (err: any) {
-      setFeedback({ type: 'error', text: err.message || 'Error al guardar representante' });
+      setModalError(err.message || 'Error al guardar representante');
     } finally {
       setSaving(false);
     }
@@ -550,6 +582,25 @@ export const StudentsDirectory: React.FC<StudentsDirectoryProps> = ({
     const telefono = (rep.telefono || '').toLowerCase();
     return fullName.includes(term) || cedula.includes(term) || email.includes(term) || telefono.includes(term);
   });
+
+  useEffect(() => {
+    setStudentPage(1);
+    setRepPage(1);
+  }, [searchTerm, filterAnoId, filterSeccionId, directoryTab]);
+
+  const studentTotalPages = Math.max(1, Math.ceil(filteredStudents.length / DIRECTORY_PAGE_SIZE));
+  const safeStudentPage = Math.min(studentPage, studentTotalPages);
+  const paginatedStudents = filteredStudents.slice(
+    (safeStudentPage - 1) * DIRECTORY_PAGE_SIZE,
+    safeStudentPage * DIRECTORY_PAGE_SIZE
+  );
+
+  const repTotalPages = Math.max(1, Math.ceil(filteredRepresentantes.length / DIRECTORY_PAGE_SIZE));
+  const safeRepPage = Math.min(repPage, repTotalPages);
+  const paginatedRepresentantes = filteredRepresentantes.slice(
+    (safeRepPage - 1) * DIRECTORY_PAGE_SIZE,
+    safeRepPage * DIRECTORY_PAGE_SIZE
+  );
 
   return (
     <div className="space-y-6">
@@ -732,7 +783,7 @@ export const StudentsDirectory: React.FC<StudentsDirectoryProps> = ({
                 <p className="text-xs text-slate-500 dark:text-slate-400">No se encontraron estudiantes con los filtros seleccionados.</p>
               </div>
             ) : (
-              filteredStudents.map((st, idx) => (
+              paginatedStudents.map((st, idx) => (
                 <div
                   key={st.idEstudiante}
                   className="bg-white dark:bg-[#121212] rounded-2xl border border-slate-200 dark:border-[#27272A] p-4 shadow-xs space-y-3"
@@ -754,7 +805,7 @@ export const StudentsDirectory: React.FC<StudentsDirectoryProps> = ({
                       </div>
                     </div>
                     <span className="font-mono text-xs font-bold text-slate-400 dark:text-slate-500 bg-slate-50 dark:bg-[#181818] px-2 py-0.5 rounded-md border border-slate-200 dark:border-[#27272A]">
-                      #{idx + 1}
+                      #{(safeStudentPage - 1) * DIRECTORY_PAGE_SIZE + idx + 1}
                     </span>
                   </div>
 
@@ -891,10 +942,10 @@ export const StudentsDirectory: React.FC<StudentsDirectoryProps> = ({
                       </td>
                     </tr>
                   ) : (
-                    filteredStudents.map((st, index) => (
+                    paginatedStudents.map((st, index) => (
                       <tr key={st.idEstudiante} className="hover:bg-slate-50/70 dark:hover:bg-[#181818]/70 transition-colors">
                         <td className="py-3 px-4 text-center font-mono text-xs text-slate-400 dark:text-slate-500 font-bold">
-                          {index + 1}
+                          {(safeStudentPage - 1) * DIRECTORY_PAGE_SIZE + index + 1}
                         </td>
                         <td className="sticky left-0 z-10 bg-white dark:bg-[#121212] py-3 px-4 min-w-[220px] border-r border-slate-100 dark:border-[#27272A] shadow-[4px_0_6px_-2px_rgba(0,0,0,0.06)] dark:shadow-[4px_0_6px_-2px_rgba(0,0,0,0.5)]">
                           <div className="font-bold text-slate-900 dark:text-[#F4F4F5]">
@@ -993,6 +1044,36 @@ export const StudentsDirectory: React.FC<StudentsDirectoryProps> = ({
               </table>
             </div>
           </div>
+
+          {filteredStudents.length > DIRECTORY_PAGE_SIZE && (
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3 bg-white dark:bg-[#121212] rounded-2xl border border-slate-200 dark:border-[#27272A] text-xs">
+              <span className="text-slate-500 dark:text-slate-400">
+                Página <strong className="text-slate-800 dark:text-slate-200">{safeStudentPage}</strong> de{' '}
+                <strong className="text-slate-800 dark:text-slate-200">{studentTotalPages}</strong> ({filteredStudents.length}{' '}
+                estudiantes)
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setStudentPage((p) => Math.max(1, p - 1))}
+                  disabled={safeStudentPage <= 1}
+                  className="px-3 py-1.5 rounded-xl font-bold bg-slate-100 dark:bg-[#181818] hover:bg-slate-200 dark:hover:bg-[#222226] text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-[#27272A] flex items-center gap-1 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                  <span>Anterior</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setStudentPage((p) => Math.min(studentTotalPages, p + 1))}
+                  disabled={safeStudentPage >= studentTotalPages}
+                  className="px-3 py-1.5 rounded-xl font-bold bg-slate-100 dark:bg-[#181818] hover:bg-slate-200 dark:hover:bg-[#222226] text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-[#27272A] flex items-center gap-1 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                >
+                  <span>Siguiente</span>
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
         </>
       )}
 
@@ -1023,7 +1104,7 @@ export const StudentsDirectory: React.FC<StudentsDirectoryProps> = ({
                 <p className="text-xs text-slate-500 dark:text-slate-400">No se encontraron representantes con el término de búsqueda.</p>
               </div>
             ) : (
-              filteredRepresentantes.map((rep) => {
+              paginatedRepresentantes.map((rep) => {
                 const linkedStudents = estudiantes.filter((e) => e.idRepresentante === rep.idRepresentante);
                 return (
                   <div
@@ -1200,12 +1281,12 @@ export const StudentsDirectory: React.FC<StudentsDirectoryProps> = ({
                       </td>
                     </tr>
                   ) : (
-                    filteredRepresentantes.map((rep, index) => {
+                    paginatedRepresentantes.map((rep, index) => {
                       const linkedStudents = estudiantes.filter((e) => e.idRepresentante === rep.idRepresentante);
                       return (
                         <tr key={rep.idRepresentante} className="hover:bg-slate-50/70 dark:hover:bg-[#181818]/70 transition-colors">
                           <td className="py-3 px-4 text-center font-mono text-xs text-slate-400 dark:text-slate-500 font-bold">
-                            {index + 1}
+                            {(safeRepPage - 1) * DIRECTORY_PAGE_SIZE + index + 1}
                           </td>
                           <td className="sticky left-0 z-10 bg-white dark:bg-[#121212] py-3 px-4 min-w-[220px] border-r border-slate-100 dark:border-[#27272A] shadow-[4px_0_6px_-2px_rgba(0,0,0,0.06)] dark:shadow-[4px_0_6px_-2px_rgba(0,0,0,0.5)]">
                             <div className="font-bold text-slate-900 dark:text-[#F4F4F5] flex items-center flex-wrap gap-1.5">
@@ -1332,6 +1413,36 @@ export const StudentsDirectory: React.FC<StudentsDirectoryProps> = ({
               </table>
             </div>
           </div>
+
+          {filteredRepresentantes.length > DIRECTORY_PAGE_SIZE && (
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3 bg-white dark:bg-[#121212] rounded-2xl border border-slate-200 dark:border-[#27272A] text-xs">
+              <span className="text-slate-500 dark:text-slate-400">
+                Página <strong className="text-slate-800 dark:text-slate-200">{safeRepPage}</strong> de{' '}
+                <strong className="text-slate-800 dark:text-slate-200">{repTotalPages}</strong> ({filteredRepresentantes.length}{' '}
+                representantes)
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setRepPage((p) => Math.max(1, p - 1))}
+                  disabled={safeRepPage <= 1}
+                  className="px-3 py-1.5 rounded-xl font-bold bg-slate-100 dark:bg-[#181818] hover:bg-slate-200 dark:hover:bg-[#222226] text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-[#27272A] flex items-center gap-1 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                  <span>Anterior</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRepPage((p) => Math.min(repTotalPages, p + 1))}
+                  disabled={safeRepPage >= repTotalPages}
+                  className="px-3 py-1.5 rounded-xl font-bold bg-slate-100 dark:bg-[#181818] hover:bg-slate-200 dark:hover:bg-[#222226] text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-[#27272A] flex items-center gap-1 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                >
+                  <span>Siguiente</span>
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
         </>
       )}
 
@@ -1359,9 +1470,20 @@ export const StudentsDirectory: React.FC<StudentsDirectoryProps> = ({
                   required
                   placeholder="Ej: V-32104550"
                   value={studentForm.cedula}
-                  onChange={(e) => setStudentForm({ ...studentForm, cedula: e.target.value })}
+                  onChange={(e) => {
+                    setStudentForm({ ...studentForm, cedula: e.target.value });
+                    if (validationErrors.cedula) {
+                      setValidationErrors((prev) => ({ ...prev, cedula: '' }));
+                    }
+                  }}
                   className="w-full bg-slate-50 dark:bg-[#181818] border border-slate-200 dark:border-[#27272A] text-slate-900 dark:text-[#F4F4F5] rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
                 />
+                {validationErrors.cedula && (
+                  <p className="text-[11px] text-rose-600 dark:text-rose-400 mt-1 font-semibold flex items-center gap-1">
+                    <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                    <span>{validationErrors.cedula}</span>
+                  </p>
+                )}
               </div>
 
               {/* Nombres con validación sin números */}
@@ -1474,17 +1596,29 @@ export const StudentsDirectory: React.FC<StudentsDirectoryProps> = ({
                 </label>
                 <select
                   value={studentForm.idRepresentante}
-                  onChange={(e) =>
-                    setStudentForm({ ...studentForm, idRepresentante: Number(e.target.value) })
-                  }
+                  onChange={(e) => {
+                    setStudentForm({ ...studentForm, idRepresentante: Number(e.target.value) });
+                    if (validationErrors.idRepresentante) {
+                      setValidationErrors((prev) => ({ ...prev, idRepresentante: '' }));
+                    }
+                  }}
                   className="w-full bg-slate-50 dark:bg-[#181818] border border-slate-200 dark:border-[#27272A] text-slate-900 dark:text-[#F4F4F5] rounded-xl px-3 py-2 text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-indigo-500"
                 >
+                  {representantes.length === 0 && (
+                    <option value={0}>No hay representantes registrados</option>
+                  )}
                   {representantes.map((rep) => (
                     <option key={rep.idRepresentante} value={rep.idRepresentante}>
                       {rep.apellidos}, {rep.nombres} ({formatCedula(rep.cedula)})
                     </option>
                   ))}
                 </select>
+                {validationErrors.idRepresentante && (
+                  <p className="text-[11px] text-rose-600 dark:text-rose-400 mt-1 font-semibold flex items-center gap-1">
+                    <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                    <span>{validationErrors.idRepresentante}</span>
+                  </p>
+                )}
               </div>
 
               {editingStudent && (
@@ -1529,6 +1663,13 @@ export const StudentsDirectory: React.FC<StudentsDirectoryProps> = ({
                     <option value="EGRESADO">Egresado</option>
                     <option value="RETIRADO">Retirado</option>
                   </select>
+                </div>
+              )}
+
+              {modalError && (
+                <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 text-rose-700 dark:text-rose-300 text-xs font-semibold flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>{modalError}</span>
                 </div>
               )}
 
@@ -1577,9 +1718,19 @@ export const StudentsDirectory: React.FC<StudentsDirectoryProps> = ({
                   required
                   placeholder="Ej: V-14589230"
                   value={repForm.cedula}
-                  onChange={(e) => setRepForm({ ...repForm, cedula: e.target.value })}
+                  onChange={(e) => {
+                    setRepForm({ ...repForm, cedula: e.target.value });
+                    if (validationErrors.rep_cedula) {
+                      setValidationErrors((prev) => ({ ...prev, rep_cedula: '' }));
+                    }
+                  }}
                   className="w-full bg-slate-50 dark:bg-[#181818] border border-slate-200 dark:border-[#27272A] text-slate-900 dark:text-[#F4F4F5] rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
                 />
+                {validationErrors.rep_cedula && (
+                  <p className="text-[11px] text-rose-600 dark:text-rose-400 mt-1 font-semibold">
+                    {validationErrors.rep_cedula}
+                  </p>
+                )}
               </div>
 
               <div>
@@ -1735,6 +1886,13 @@ export const StudentsDirectory: React.FC<StudentsDirectoryProps> = ({
                 El representante accederá al Portal de Padres usando su <strong>usuario, correo o cédula</strong> y su contraseña almacenada con hash seguro <strong>bcrypt</strong> en la base de datos.
               </div>
 
+              {modalError && (
+                <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 text-rose-700 dark:text-rose-300 text-xs font-semibold flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>{modalError}</span>
+                </div>
+              )}
+
               <div className="flex justify-end space-x-2 pt-2 border-t border-slate-100 dark:border-[#27272A]">
                 <button
                   type="button"
@@ -1889,6 +2047,13 @@ export const StudentsDirectory: React.FC<StudentsDirectoryProps> = ({
                   El acceso al Portal del Representante se valida directamente contra la base de datos local mediante <strong>hash bcrypt</strong> y sesiones <strong>JWT HttpOnly</strong>. Solo el representante activo podrá consultar el historial y reportes de asistencias de sus representados.
                 </p>
               </div>
+
+              {modalError && (
+                <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 text-rose-700 dark:text-rose-300 text-xs font-semibold flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>{modalError}</span>
+                </div>
+              )}
 
               <div className="flex justify-end space-x-2 pt-2 border-t border-slate-100 dark:border-[#27272A]">
                 <button

@@ -115,7 +115,7 @@ export function generateGeneralAttendancePDF(params: GeneralAttendanceReportPara
   // Metadatos y Filtros Granulares
   doc.setFillColor(248, 250, 252);
   doc.setDrawColor(226, 232, 240);
-  doc.roundedRect(14, startY + 2, pageWidth - 28, 22, 2, 2, 'FD');
+  doc.roundedRect(14, startY + 2, pageWidth - 28, 25, 2, 2, 'FD');
 
   doc.setFontSize(8);
   doc.setFont('helvetica', 'bold');
@@ -153,7 +153,13 @@ export function generateGeneralAttendancePDF(params: GeneralAttendanceReportPara
   doc.setFont('helvetica', 'bold');
   doc.text(`FECHA EMISIÓN:`, 115, startY + 17);
   doc.setFont('helvetica', 'normal');
-  doc.text(new Date().toLocaleDateString('es-VE') + ' ' + new Date().toLocaleTimeString('es-VE'), 141, startY + 17);
+  doc.text(
+    new Date().toLocaleDateString('es-VE', { timeZone: 'America/Caracas' }) +
+      ' ' +
+      new Date().toLocaleTimeString('es-VE', { timeZone: 'America/Caracas' }),
+    141,
+    startY + 17
+  );
 
   // Resumen Estadístico / Totales
   const total = params.registros.length;
@@ -165,11 +171,11 @@ export function generateGeneralAttendancePDF(params: GeneralAttendanceReportPara
   ).length;
   const porcentaje = total > 0 ? Math.round(((presentes + tardes + justificados) / total) * 100) : 0;
 
-  const kpiY = startY + 27;
+  const kpiY = startY + 30;
   const boxWidth = (pageWidth - 28 - 12) / 5;
 
   const kpis = [
-    { label: 'TOTAL MATRÍCULA', val: String(total), color: [71, 85, 105] },
+    { label: 'TOTAL REGISTROS', val: String(total), color: [71, 85, 105] },
     { label: 'PRESENTES', val: String(presentes), color: [16, 185, 129] },
     { label: 'TARDANZAS', val: String(tardes), color: [245, 158, 11] },
     { label: 'AUSENTES', val: String(ausentes), color: [239, 68, 68] },
@@ -310,7 +316,14 @@ export function generateGeneralAttendancePDF(params: GeneralAttendanceReportPara
   });
 
   // Firmas Institucionales en el pie
-  const finalY = Math.min((doc as any).lastAutoTable.finalY + 15, pageHeight - 30);
+  const lastAutoY = (doc as any).lastAutoTable?.finalY ?? 100;
+  let finalY: number;
+  if (lastAutoY > pageHeight - 38) {
+    doc.addPage();
+    finalY = 30;
+  } else {
+    finalY = Math.max(lastAutoY + 15, pageHeight - 30);
+  }
 
   doc.setDrawColor(148, 163, 184);
   doc.setLineWidth(0.5);
@@ -597,7 +610,14 @@ export function generateStudentAttendancePDF(params: StudentAttendanceReportPara
   });
 
   // Firmas Institucionales y de Notificación al Representante
-  const finalY = Math.min((doc as any).lastAutoTable.finalY + 15, pageHeight - 30);
+  const lastAutoY = (doc as any).lastAutoTable?.finalY ?? 100;
+  let finalY: number;
+  if (lastAutoY > pageHeight - 38) {
+    doc.addPage();
+    finalY = 30;
+  } else {
+    finalY = Math.max(lastAutoY + 15, pageHeight - 30);
+  }
 
   doc.setDrawColor(148, 163, 184);
   doc.setLineWidth(0.5);

@@ -48,6 +48,7 @@ import {
 import {
   formatCedula,
   formatDateEs,
+  formatDateTimeCaracas,
   formatTime,
   getLocalTodayDateString,
 } from '../lib/utils.ts';
@@ -640,6 +641,7 @@ export const AttendanceAudit: React.FC<AttendanceAuditProps> = ({
   // Exportar Reporte General a PDF con Membrete y Totales (obtiene lote completo filtrado hasta 500 registros)
   const handleExportPDF = async () => {
     setExportingPDF(true);
+    setActionFeedback(null);
     try {
       const anoObj = anos.find((a) => a.idAno === selectedAnoId);
       const secObj = secciones.find((s) => s.idSeccion === selectedSeccionId);
@@ -657,6 +659,7 @@ export const AttendanceAudit: React.FC<AttendanceAuditProps> = ({
           : getLocalTodayDateString();
 
       const fullExportRes = await fetchAsistenciaGeneral(buildAttendanceFilters(1, 500));
+      const totalAvailable = fullExportRes.pagination?.totalCount ?? fullExportRes.data.length;
 
       generateGeneralAttendancePDF({
         nombreAno: anoObj ? anoObj.nombreNivel : 'Todos los Años Escolares',
@@ -682,8 +685,19 @@ export const AttendanceAudit: React.FC<AttendanceAuditProps> = ({
           anoLectivo: instConfig.anoLectivo,
         },
       });
-    } catch (err) {
+
+      if (totalAvailable > fullExportRes.data.length) {
+        setActionFeedback({
+          type: 'error',
+          text: `Se exportaron los primeros ${fullExportRes.data.length} de ${totalAvailable} registros encontrados. Aplique filtros de fecha o sección más específicos para exportar el conjunto completo.`,
+        });
+      }
+    } catch (err: any) {
       console.error('Error al generar PDF de Asistencia General:', err);
+      setActionFeedback({
+        type: 'error',
+        text: err?.message || 'No se pudo generar el reporte PDF de asistencia.',
+      });
     } finally {
       setExportingPDF(false);
     }
@@ -1491,7 +1505,7 @@ export const AttendanceAudit: React.FC<AttendanceAuditProps> = ({
                         className="hover:bg-slate-50/70 dark:hover:bg-[#181818]/70 transition-colors"
                       >
                         <td className="py-3 px-4 font-mono text-[11px] text-slate-600 dark:text-slate-400">
-                          {new Date(log.createdAt).toLocaleString('es-VE')}
+                          {formatDateTimeCaracas(log.createdAt)}
                         </td>
                         <td className="py-3 px-4 font-bold">
                           <span
@@ -1710,7 +1724,7 @@ export const AttendanceAudit: React.FC<AttendanceAuditProps> = ({
                   <p className="text-[10px] text-indigo-700 dark:text-indigo-300">
                     Última edición previa por {editingRecord.modificadoPorNombre}
                     {editingRecord.fechaModificacion
-                      ? ` el ${new Date(editingRecord.fechaModificacion).toLocaleString('es-VE')}`
+                      ? ` el ${formatDateTimeCaracas(editingRecord.fechaModificacion)}`
                       : ''}
                     .
                   </p>

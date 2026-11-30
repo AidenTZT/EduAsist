@@ -177,6 +177,30 @@ function getAllowedAnosScope(req: Request): number[] | undefined {
   return isCoordinadorSeccional(req.user) ? getCoordinadorSeccionalAnos(req.user) : undefined;
 }
 
+function requireStaffSession(req: Request, res: Response, next: express.NextFunction): void {
+  if (req.authType !== 'staff' || !req.user) {
+    res.status(403).json({
+      error: 'Acceso denegado: este recurso es exclusivo para el personal institucional.',
+      code: 'STAFF_ONLY_RESOURCE',
+    });
+    return;
+  }
+  next();
+}
+
+function sendInternalError(
+  res: Response,
+  context: string,
+  err: unknown,
+  fallbackMessage: string = 'Error interno del servidor al procesar la solicitud.'
+): void {
+  console.error(`[API Error] ${context}:`, err);
+  res.status(500).json({
+    error: fallbackMessage,
+    code: 'INTERNAL_SERVER_ERROR',
+  });
+}
+
 // Rate limiter estricto contra fuerza bruta en login
 const loginRateLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
@@ -450,11 +474,11 @@ apiRouter.post('/auth/logout', async (req: Request, res: Response) => {
 // ---------------------------------------------------------------------------
 // 1. CONFIGURACIÓN INSTITUCIONAL & RECESOS
 // ---------------------------------------------------------------------------
-apiRouter.get('/configuracion', requireAuth, async (_req: Request, res: Response) => {
+apiRouter.get('/configuracion', requireAuth, requireStaffSession, async (_req: Request, res: Response) => {
   try {
     res.json(await db.getConfiguracion());
   } catch (e: any) {
-    res.status(500).json({ error: e.message });
+    sendInternalError(res, 'GET /configuracion', e, 'No se pudo obtener la configuración institucional.');
   }
 });
 
@@ -512,7 +536,7 @@ apiRouter.get(
       const { soloActivos } = res.locals.validatedQuery as { soloActivos: boolean };
       res.json(await db.getRecesos(soloActivos));
     } catch (e: any) {
-      res.status(500).json({ error: e.message });
+      sendInternalError(res, 'GET /recesos', e, 'Error al consultar los recesos institucionales.');
     }
   }
 );
@@ -622,7 +646,7 @@ apiRouter.get(
       const { soloActivos } = res.locals.validatedQuery as { soloActivos: boolean };
       res.json(await db.getSalidas(soloActivos));
     } catch (e: any) {
-      res.status(500).json({ error: e.message });
+      sendInternalError(res, 'GET /salidas', e, 'Error al consultar las horas de salida institucionales.');
     }
   }
 );
@@ -811,7 +835,7 @@ apiRouter.get('/lapsos/activo', requireAuth, async (_req: Request, res: Response
     const [lapsoActivo, lapsos] = await Promise.all([db.getActiveLapso(), db.getLapsos()]);
     res.json({ lapsoActivo, lapsos });
   } catch (e: any) {
-    res.status(500).json({ error: e.message });
+    sendInternalError(res, 'GET /lapsos/activo', e, 'Error al consultar el lapso escolar activo.');
   }
 });
 
@@ -828,7 +852,7 @@ apiRouter.get(
       };
       res.json(await db.getLapsos({ anioEscolar, soloActivos }));
     } catch (e: any) {
-      res.status(500).json({ error: e.message });
+      sendInternalError(res, 'GET /lapsos', e, 'Error al consultar los lapsos escolares.');
     }
   }
 );
@@ -962,7 +986,7 @@ apiRouter.get(
       const { rol } = res.locals.validatedQuery as { rol?: RolUsuario };
       res.json(await db.getUsers(rol, { id: req.user.id, rol: req.user.rol }));
     } catch (e: any) {
-      res.status(500).json({ error: e.message });
+      sendInternalError(res, 'GET /users', e, 'Error al consultar el directorio de personal.');
     }
   }
 );
@@ -1046,11 +1070,11 @@ apiRouter.delete(
 // ---------------------------------------------------------------------------
 // 3. AÑOS ESCOLARES, SECCIONES, MATERIAS & ASIGNACIONES
 // ---------------------------------------------------------------------------
-apiRouter.get('/anos', requireAuth, async (req: Request, res: Response) => {
+apiRouter.get('/anos', requireAuth, requireStaffSession, async (req: Request, res: Response) => {
   try {
     res.json(await db.getAnosEscolares(getAllowedAnosScope(req)));
   } catch (e: any) {
-    res.status(500).json({ error: e.message });
+    sendInternalError(res, 'GET /anos', e, 'Error al consultar los años escolares.');
   }
 });
 
@@ -1087,7 +1111,15 @@ apiRouter.put(
     try {
       const id = res.locals.validatedParams.id as number;
       const { nombreNivel, activo } = req.body;
-      res.json(await db.updateAnoEscolar(id, nombreNivel, activo));
+      const updated = await db.updateAnoEscolar(id, nombreNivel, activo);
+      await db.logAuditEvent({
+        ...getAuditAuthorFromReq(req),
+        accion: 'ANO_ESCOLAR_ACTUALIZADO',
+        entidad: 'anos_escolares',
+        idEntidad: id,
+        detalles: { nombreNivel: updated.nombreNivel, activo: updated.activo },
+      });
+      res.json(updated);
     } catch (e: any) {
       res.status(400).json({ error: e.message });
     }
@@ -1099,10 +1131,16 @@ apiRouter.delete(
   requireAuth,
   requireRole('director', 'coordinador'),
   validatePositiveIntParam('id', 'año escolar'),
-  async (_req: Request, res: Response) => {
+  async (req: Request, res: Response) => {
     try {
       const id = res.locals.validatedParams.id as number;
       await db.deleteAnoEscolar(id);
+      await db.logAuditEvent({
+        ...getAuditAuthorFromReq(req),
+        accion: 'ANO_ESCOLAR_ELIMINADO',
+        entidad: 'anos_escolares',
+        idEntidad: id,
+      });
       res.json({ success: true });
     } catch (e: any) {
       res.status(400).json({ error: e.message });
@@ -1122,7 +1160,7 @@ apiRouter.get(
       }
       res.json(await db.getSecciones(idAno, getAllowedAnosScope(req)));
     } catch (e: any) {
-      res.status(500).json({ error: e.message });
+      sendInternalError(res, 'GET /secciones', e, 'Error al consultar las secciones.');
     }
   }
 );
@@ -1138,7 +1176,15 @@ apiRouter.post(
       if (!(await assertCoordinadorSeccionalAno(req, res, idAno, 'secciones'))) {
         return;
       }
-      res.status(201).json(await db.createSeccion(idAno, nombreSeccion));
+      const created = await db.createSeccion(idAno, nombreSeccion);
+      await db.logAuditEvent({
+        ...getAuditAuthorFromReq(req),
+        accion: 'SECCION_CREADA',
+        entidad: 'secciones',
+        idEntidad: created.idSeccion,
+        detalles: { idAno: created.idAno, nombreSeccion: created.nombreSeccion },
+      });
+      res.status(201).json(created);
     } catch (e: any) {
       res.status(400).json({ error: e.message });
     }
@@ -1170,7 +1216,15 @@ apiRouter.put(
         }
       }
       const { nombreSeccion, idAno } = req.body;
-      res.json(await db.updateSeccion(id, nombreSeccion, idAno));
+      const updated = await db.updateSeccion(id, nombreSeccion, idAno);
+      await db.logAuditEvent({
+        ...getAuditAuthorFromReq(req),
+        accion: 'SECCION_ACTUALIZADA',
+        entidad: 'secciones',
+        idEntidad: id,
+        detalles: { idAno: updated.idAno, nombreSeccion: updated.nombreSeccion },
+      });
+      res.json(updated);
     } catch (e: any) {
       res.status(400).json({ error: e.message });
     }
@@ -1185,8 +1239,8 @@ apiRouter.delete(
   async (req: Request, res: Response) => {
     try {
       const id = res.locals.validatedParams.id as number;
+      const existing = await db.getSeccionById(id);
       if (isCoordinadorSeccional(req.user)) {
-        const existing = await db.getSeccionById(id);
         if (!existing) {
           return res.status(404).json({ error: 'Sección no encontrada.' });
         }
@@ -1195,6 +1249,13 @@ apiRouter.delete(
         }
       }
       await db.deleteSeccion(id);
+      await db.logAuditEvent({
+        ...getAuditAuthorFromReq(req),
+        accion: 'SECCION_ELIMINADA',
+        entidad: 'secciones',
+        idEntidad: id,
+        detalles: existing ? { idAno: existing.idAno, nombreSeccion: existing.nombreSeccion } : null,
+      });
       res.json({ success: true });
     } catch (e: any) {
       res.status(400).json({ error: e.message });
@@ -1218,7 +1279,7 @@ apiRouter.get(
         req.user?.rol !== 'docente_suplente';
       res.json(await db.getMaterias(idAno, includeTeacherEmail, getAllowedAnosScope(req)));
     } catch (e: any) {
-      res.status(500).json({ error: e.message });
+      sendInternalError(res, 'GET /materias', e, 'Error al consultar las asignaturas.');
     }
   }
 );
@@ -1234,7 +1295,15 @@ apiRouter.post(
       if (!(await assertCoordinadorSeccionalAno(req, res, idAno, 'materias'))) {
         return;
       }
-      res.status(201).json(await db.createMateria(idAno, nombreMateria));
+      const created = await db.createMateria(idAno, nombreMateria);
+      await db.logAuditEvent({
+        ...getAuditAuthorFromReq(req),
+        accion: 'MATERIA_CREADA',
+        entidad: 'materias',
+        idEntidad: created.idMateria,
+        detalles: { idAno: created.idAno, nombreMateria: created.nombreMateria },
+      });
+      res.status(201).json(created);
     } catch (e: any) {
       res.status(400).json({ error: e.message });
     }
@@ -1266,7 +1335,15 @@ apiRouter.put(
         }
       }
       const { nombreMateria, idAno } = req.body;
-      res.json(await db.updateMateria(id, nombreMateria, idAno));
+      const updated = await db.updateMateria(id, nombreMateria, idAno);
+      await db.logAuditEvent({
+        ...getAuditAuthorFromReq(req),
+        accion: 'MATERIA_ACTUALIZADA',
+        entidad: 'materias',
+        idEntidad: id,
+        detalles: { idAno: updated.idAno, nombreMateria: updated.nombreMateria },
+      });
+      res.json(updated);
     } catch (e: any) {
       res.status(400).json({ error: e.message });
     }
@@ -1281,8 +1358,8 @@ apiRouter.delete(
   async (req: Request, res: Response) => {
     try {
       const id = res.locals.validatedParams.id as number;
+      const existing = await db.getMateriaById(id);
       if (isCoordinadorSeccional(req.user)) {
-        const existing = await db.getMateriaById(id);
         if (!existing) {
           return res.status(404).json({ error: 'Materia no encontrada.' });
         }
@@ -1291,6 +1368,13 @@ apiRouter.delete(
         }
       }
       await db.deleteMateria(id);
+      await db.logAuditEvent({
+        ...getAuditAuthorFromReq(req),
+        accion: 'MATERIA_ELIMINADA',
+        entidad: 'materias',
+        idEntidad: id,
+        detalles: existing ? { idAno: existing.idAno, nombreMateria: existing.nombreMateria } : null,
+      });
       res.json({ success: true });
     } catch (e: any) {
       res.status(400).json({ error: e.message });
@@ -1301,6 +1385,7 @@ apiRouter.delete(
 apiRouter.get(
   '/docente-materias',
   requireAuth,
+  requireStaffSession,
   validateQuery(docenteMateriasQuerySchema),
   async (req: Request, res: Response) => {
     try {
@@ -1310,7 +1395,7 @@ apiRouter.get(
       };
       res.json(await db.getDocenteMaterias(idUsuario, idMateria, getAllowedAnosScope(req)));
     } catch (e: any) {
-      res.status(500).json({ error: e.message });
+      sendInternalError(res, 'GET /docente-materias', e, 'Error al consultar las asignaciones docentes.');
     }
   }
 );
@@ -1485,7 +1570,7 @@ apiRouter.get(
 
       res.json(await db.getSuplenciasDocentes(effectiveFilters));
     } catch (e: any) {
-      res.status(500).json({ error: e.message });
+      sendInternalError(res, 'GET /suplencias', e, 'Error al consultar las suplencias docentes.');
     }
   }
 );
@@ -1735,7 +1820,7 @@ apiRouter.get('/representantes', requireAuth, async (req: Request, res: Response
     }
     res.json(await db.getRepresentantes(getAllowedAnosScope(req)));
   } catch (e: any) {
-    res.status(500).json({ error: e.message });
+    sendInternalError(res, 'GET /representantes', e, 'Error al consultar los representantes.');
   }
 });
 
@@ -1788,7 +1873,7 @@ apiRouter.put(
         const allowedAnos = getCoordinadorSeccionalAnos(req.user);
         const repStudents = await db.getEstudiantes({ idRepresentante: id }, false);
         if (
-          repStudents.length > 0 &&
+          repStudents.length === 0 ||
           !repStudents.some((e) => e.idAnoActual != null && allowedAnos.includes(e.idAnoActual))
         ) {
           return res.status(403).json({
@@ -1831,7 +1916,7 @@ apiRouter.put(
         const allowedAnos = getCoordinadorSeccionalAnos(req.user);
         const repStudents = await db.getEstudiantes({ idRepresentante: id }, false);
         if (
-          repStudents.length > 0 &&
+          repStudents.length === 0 ||
           !repStudents.some((e) => e.idAnoActual != null && allowedAnos.includes(e.idAnoActual))
         ) {
           return res.status(403).json({
@@ -1928,7 +2013,7 @@ apiRouter.get(
         )
       );
     } catch (e: any) {
-      res.status(500).json({ error: e.message });
+      sendInternalError(res, 'GET /estudiantes', e, 'Error al consultar la matrícula estudiantil.');
     }
   }
 );
@@ -2037,7 +2122,12 @@ apiRouter.get(
     try {
       res.json(await db.getEstadoPromocionesCiclo());
     } catch (e: any) {
-      res.status(500).json({ error: e.message });
+      sendInternalError(
+        res,
+        'GET /estudiantes/promover/estado',
+        e,
+        'Error al consultar el estado de promociones.'
+      );
     }
   }
 );
@@ -2094,7 +2184,12 @@ apiRouter.get('/calendario/no-laborables', requireAuth, async (_req: Request, re
   try {
     res.json(await db.getDiasNoLaborables());
   } catch (e: any) {
-    res.status(500).json({ error: e.message });
+    sendInternalError(
+      res,
+      'GET /calendario/no-laborables',
+      e,
+      'Error al consultar los días no laborables.'
+    );
   }
 });
 
@@ -2217,17 +2312,33 @@ apiRouter.get(
       }
 
       let suplenciaRestrictions:
-        | Array<{ idMateria: number; idAno: number; idSeccion?: number | null }>
+        | Array<{
+            idMateria: number;
+            idAno: number;
+            idSeccion?: number | null;
+            fechaInicio?: string | null;
+            fechaFin?: string | null;
+          }>
         | undefined;
       if (req.authType === 'staff' && req.user?.rol === 'docente_suplente') {
-        const activeSups = await db.getActiveSuplenciasForUser(req.user.id, q.fecha);
-        if (activeSups.length === 0) {
+        const candidateSups = q.fecha
+          ? await db.getActiveSuplenciasForUser(req.user.id, q.fecha)
+          : (await db.getSuplenciasDocentes({ idSuplente: req.user.id, soloVigentes: false })).filter(
+              (s) => s.activo !== false
+            );
+        if (candidateSups.length === 0) {
           return res.json([]);
         }
-        const restrictions: Array<{ idMateria: number; idAno: number; idSeccion?: number | null }> = [];
+        const restrictions: Array<{
+          idMateria: number;
+          idAno: number;
+          idSeccion?: number | null;
+          fechaInicio?: string | null;
+          fechaFin?: string | null;
+        }> = [];
         const supMateriaSet = new Set<number>();
 
-        for (const s of activeSups) {
+        for (const s of candidateSups) {
           if (s.materiasTitularResumen && s.materiasTitularResumen.length > 0) {
             for (const m of s.materiasTitularResumen) {
               supMateriaSet.add(m.idMateria);
@@ -2235,6 +2346,8 @@ apiRouter.get(
                 idMateria: m.idMateria,
                 idAno: m.idAno,
                 idSeccion: s.idSeccion ?? null,
+                fechaInicio: s.fechaInicio ?? null,
+                fechaFin: s.fechaFin ?? null,
               });
             }
           } else if (s.idMateria != null && s.idAno != null) {
@@ -2243,6 +2356,8 @@ apiRouter.get(
               idMateria: s.idMateria,
               idAno: s.idAno,
               idSeccion: s.idSeccion ?? null,
+              fechaInicio: s.fechaInicio ?? null,
+              fechaFin: s.fechaFin ?? null,
             });
           }
         }
@@ -2285,7 +2400,7 @@ apiRouter.get(
       };
       res.json(await db.getAsistencia(filters));
     } catch (e: any) {
-      res.status(500).json({ error: e.message });
+      sendInternalError(res, 'GET /asistencia', e, 'Error al consultar los registros de asistencia.');
     }
   }
 );
@@ -2317,7 +2432,7 @@ const handleGetAttendanceHistoryPaginated = async (req: Request, res: Response) 
       })
     );
   } catch (e: any) {
-    res.status(500).json({ error: e.message });
+    sendInternalError(res, 'GET /asistencia/general', e, 'Error al consultar el historial de asistencia.');
   }
 };
 
@@ -2580,7 +2695,7 @@ apiRouter.get(
       }
       res.json(data);
     } catch (e: any) {
-      res.status(500).json({ error: e.message });
+      sendInternalError(res, 'GET /portal/representante/:id', e, 'Error al consultar el portal del representante.');
     }
   }
 );
@@ -2606,7 +2721,7 @@ apiRouter.get(
       };
       res.json(await db.getNotificacionesRepresentante(idRep, { onlyUnread: unread, limit }));
     } catch (e: any) {
-      res.status(500).json({ error: e.message });
+      sendInternalError(res, 'GET /portal/representante/:id/notificaciones', e, 'Error al consultar las notificaciones.');
     }
   }
 );
@@ -2630,7 +2745,7 @@ apiRouter.patch(
       const result = await db.markTodasNotificacionesLeidas(idRep);
       res.json({ success: true, ...result });
     } catch (e: any) {
-      res.status(500).json({ error: e.message });
+      sendInternalError(res, 'PATCH /portal/representante/:id/notificaciones/leer-todas', e, 'Error al actualizar las notificaciones.');
     }
   }
 );
@@ -2659,7 +2774,7 @@ apiRouter.patch(
       }
       res.json({ success: true, notificacion: updated });
     } catch (e: any) {
-      res.status(500).json({ error: e.message });
+      sendInternalError(res, 'PATCH /portal/representante/:id/notificaciones/:idNotif/leer', e, 'Error al marcar la notificación como leída.');
     }
   }
 );
@@ -2670,6 +2785,7 @@ apiRouter.patch(
 apiRouter.get(
   '/horarios',
   requireAuth,
+  requireStaffSession,
   validateQuery(horariosQuerySchema),
   async (req: Request, res: Response) => {
     try {
@@ -2692,7 +2808,7 @@ apiRouter.get(
         })
       );
     } catch (e: any) {
-      res.status(500).json({ error: e.message });
+      sendInternalError(res, 'GET /horarios', e, 'Error al consultar los horarios escolares.');
     }
   }
 );
@@ -2746,7 +2862,7 @@ apiRouter.post(
       });
       res.json(result);
     } catch (e: any) {
-      res.status(500).json({ error: e.message });
+      sendInternalError(res, 'POST /horarios/auto-resolve', e, 'Error al resolver conflictos de horarios.');
     }
   }
 );
@@ -2883,7 +2999,7 @@ const handleGetAuditLogsPaginated = async (req: Request, res: Response) => {
       })
     );
   } catch (e: any) {
-    res.status(500).json({ error: e.message });
+    sendInternalError(res, 'GET /auditoria', e, 'Error al consultar la bitácora de auditoría.');
   }
 };
 
@@ -2911,7 +3027,7 @@ apiRouter.get(
     try {
       res.json(await db.getDatabaseStats());
     } catch (e: any) {
-      res.status(500).json({ error: e.message });
+      sendInternalError(res, 'GET /backup/stats', e, 'Error al consultar estadísticas de base de datos.');
     }
   }
 );
@@ -2950,9 +3066,9 @@ apiRouter.get(
         estado: 'fallido',
         tamanoBytes: 0,
         totalRegistros: 0,
-        detalleError: e?.message || 'Error al generar copia de seguridad completa.',
+        detalleError: 'Error interno al generar copia de seguridad completa.',
       });
-      res.status(500).json({ error: e.message });
+      sendInternalError(res, 'GET /backup/export', e, 'Error al generar copia de seguridad completa.');
     }
   }
 );
@@ -2974,7 +3090,7 @@ apiRouter.get(
       };
       res.json(await db.getBackupLogsPaginated(query));
     } catch (e: any) {
-      res.status(500).json({ error: e.message || 'Error al consultar historial de respaldos.' });
+      sendInternalError(res, 'GET /backup/logs', e, 'Error al consultar historial de respaldos.');
     }
   }
 );
@@ -3051,7 +3167,7 @@ apiRouter.post(
       });
       res.json(result);
     } catch (e: any) {
-      res.status(500).json({ error: e.message });
+      sendInternalError(res, 'POST /backup/reset', e, 'Error al reiniciar el sistema a la semilla maestra.');
     }
   }
 );
@@ -3072,7 +3188,7 @@ apiRouter.get(
       };
       res.json(await db.getResumenesAsistencia(query));
     } catch (e: any) {
-      res.status(500).json({ error: e.message || 'Error al consultar resúmenes consolidados.' });
+      sendInternalError(res, 'GET /mantenimiento/resumenes-asistencia', e, 'Error al consultar resúmenes consolidados.');
     }
   }
 );
@@ -3085,7 +3201,7 @@ apiRouter.get(
     try {
       res.json(await db.listCierreBackups());
     } catch (e: any) {
-      res.status(500).json({ error: e.message || 'Error al listar respaldos de cierre.' });
+      sendInternalError(res, 'GET /mantenimiento/cierre-anio-escolar/respaldos', e, 'Error al listar respaldos de cierre.');
     }
   }
 );
@@ -3316,7 +3432,7 @@ apiRouter.post('/push/test', requireAuth, async (req: Request, res: Response) =>
           : `No se pudo entregar la notificación de prueba${result.lastError ? `: ${result.lastError}` : '.'}`,
     });
   } catch (e: any) {
-    res.status(500).json({ error: e.message || 'Error al enviar notificación de prueba.' });
+    sendInternalError(res, 'POST /push/test', e, 'Error al enviar notificación de prueba.');
   }
 });
 
@@ -3340,7 +3456,12 @@ apiRouter.get(
         recentHistory,
       });
     } catch (e: any) {
-      res.status(500).json({ error: e.message || 'Error al consultar estado de hitos push.' });
+      sendInternalError(
+        res,
+        'GET /push/milestones/status',
+        e,
+        'Error al consultar estado de hitos push.'
+      );
     }
   }
 );

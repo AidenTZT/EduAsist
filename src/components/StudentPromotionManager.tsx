@@ -22,7 +22,7 @@ import type {
   EstadoPromocionesCicloResponse,
 } from '../types.ts';
 import { fetchEstadoPromocionesCiclo, promoverEstudiantes } from '../lib/api.ts';
-import { formatCedula, sortStudentsByCedula } from '../lib/utils.ts';
+import { formatCedula, formatDateCaracas, sortStudentsByCedula } from '../lib/utils.ts';
 import { ReloadTableButton } from './ReloadTableButton.tsx';
 
 interface StudentPromotionManagerProps {
@@ -948,7 +948,7 @@ export const StudentPromotionManager: React.FC<StudentPromotionManagerProps> = (
                     {item.promovidosCount} alum.
                   </span>
                   <span>{item.usuario}</span>
-                  <span>{new Date(item.fecha).toLocaleDateString('es-VE')}</span>
+                  <span>{formatDateCaracas(item.fecha)}</span>
                 </div>
               </div>
             ))}

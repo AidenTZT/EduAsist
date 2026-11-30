@@ -63,7 +63,7 @@ import {
   markNotificacionLeida,
   markTodasNotificacionesLeidas,
 } from '../lib/api.ts';
-import { formatCedula, formatDateEs, formatTime } from '../lib/utils.ts';
+import { formatCedula, formatDateEs, formatTime, getLocalNowTimeHHMMSS } from '../lib/utils.ts';
 import { generateStudentAttendancePDF } from '../lib/pdfGenerator.ts';
 import { InstallPWAButton } from './InstallPWAButton.tsx';
 
@@ -132,7 +132,7 @@ async function waitForActiveServiceWorker(
 interface ParentPortalProps {
   initialRepresentante?: Representante | null;
   onLogout: () => void;
-  availableRepresentantes: Representante[];
+  availableRepresentantes?: Representante[];
   onSwitchToStaff?: () => void;
   onAuthSuccess?: (response: LoginResponse) => void;
   onLoginSuccess?: (rep: Representante) => void;
@@ -171,6 +171,7 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
   const [inboxOpen, setInboxOpen] = useState<boolean>(false);
   const [inboxFilter, setInboxFilter] = useState<'all' | 'unread'>('all');
   const [markingAllRead, setMarkingAllRead] = useState<boolean>(false);
+  const [inboxError, setInboxError] = useState<string | null>(null);
 
   // Sub-tabs: 'asistencias' | 'horario' & Lapso filter
   const [activeTab, setActiveTab] = useState<'asistencias' | 'horario'>('asistencias');
@@ -591,14 +592,7 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
           return data.estudiantes[0].idEstudiante;
         });
       }
-      setLastRefreshedAt(
-        new Date().toLocaleTimeString('es-VE', {
-          hour: '2-digit',
-          minute: '2-digit',
-          second: '2-digit',
-          hour12: false,
-        })
-      );
+      setLastRefreshedAt(getLocalNowTimeHHMMSS());
     } catch (err: any) {
       console.error('Error fetching portal data:', err);
       setPortalError(err.message || 'No se pudieron cargar los datos escolares de sus representados.');
@@ -614,6 +608,9 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
 
   const handleMarkNotificationRead = async (notif: NotificacionRepresentante) => {
     if (!authedRep || notif.leida) return;
+    const prevNotifs = notifications;
+    const prevUnread = unreadNotificationsCount;
+    setInboxError(null);
     setNotifications((prev) =>
       prev.map((item) =>
         item.idNotificacion === notif.idNotificacion
@@ -624,21 +621,24 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
     setUnreadNotificationsCount((prev) => Math.max(0, prev - 1));
     try {
       await markNotificacionLeida(authedRep.idRepresentante, notif.idNotificacion);
-    } catch {
-      // Ignorar error transitorio; el próximo refresco sincronizará
+    } catch (err: any) {
+      setNotifications(prevNotifs);
+      setUnreadNotificationsCount(prevUnread);
+      setInboxError(err?.message || 'No se pudo marcar la notificación como leída.');
     }
   };
 
   const handleMarkAllNotificationsRead = async () => {
     if (!authedRep || unreadNotificationsCount === 0 || markingAllRead) return;
     setMarkingAllRead(true);
+    setInboxError(null);
     try {
       await markTodasNotificacionesLeidas(authedRep.idRepresentante);
       const nowIso = new Date().toISOString();
       setNotifications((prev) => prev.map((n) => ({ ...n, leida: true, leidaAt: n.leidaAt || nowIso })));
       setUnreadNotificationsCount(0);
-    } catch {
-      // Silenciar fallo transitorio
+    } catch (err: any) {
+      setInboxError(err?.message || 'No se pudieron marcar todas las notificaciones como leídas.');
     } finally {
       setMarkingAllRead(false);
     }
@@ -1010,14 +1010,15 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
 
   const attendanceRate =
     totalClasses > 0
-      ? Math.round(((countPresente + countTarde * 0.75 + countJustificado) / totalClasses) * 100)
-      : 100;
+      ? Math.round(((countPresente + countTarde + countJustificado) / totalClasses) * 100)
+      : 0;
 
   // Student schedules
   const studentHorarios: Horario[] = currentStudent?.horarios || [];
 
   const handleExportAttendancePDF = () => {
     if (!currentStudent || !authedRep) return;
+    setPortalError(null);
     try {
       generateStudentAttendancePDF({
         estudiante: {
@@ -1040,8 +1041,9 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
           anoLectivo: portalData?.configuracion.anoLectivo,
         },
       });
-    } catch (err) {
+    } catch (err: any) {
       console.error('Error al exportar PDF de asistencia del representado:', err);
+      setPortalError(err?.message || 'No se pudo generar el reporte PDF de asistencia.');
     }
   };
 
@@ -2087,6 +2089,21 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
             </div>
 
             <div className="flex-1 overflow-y-auto p-4 space-y-2.5">
+              {inboxError && (
+                <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 text-rose-700 dark:text-rose-300 text-xs font-semibold flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <AlertCircle className="w-4 h-4 shrink-0" />
+                    <span>{inboxError}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setInboxError(null)}
+                    className="p-0.5 hover:opacity-75 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
               {(() => {
                 const visibleNotifications =
                   inboxFilter === 'unread'

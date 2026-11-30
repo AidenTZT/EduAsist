@@ -95,6 +95,19 @@ export default function App() {
     'restauracion',
   ];
 
+  const isTabAllowedForRole = (tab: DocenteTab, rol?: Usuario['rol']): boolean => {
+    if (!rol) return ['horarios', 'asistencia', 'estudiantes'].includes(tab);
+    if (tab === 'restauracion') return rol === 'director';
+    if (tab === 'usuarios') return rol === 'director' || rol === 'coordinador';
+    if (tab === 'auditoria' || tab === 'suplencias' || tab === 'academico') {
+      return rol === 'director' || rol === 'coordinador' || rol === 'coordinador_seccional';
+    }
+    return true;
+  };
+
+  const sanitizeTabForRole = (tab: DocenteTab, rol?: Usuario['rol']): DocenteTab =>
+    isTabAllowedForRole(tab, rol) ? tab : 'horarios';
+
   // Staff Sub-tabs: Read initial tab from URL hash if valid, otherwise default to 'horarios'
   const [activeDocenteTab, setActiveDocenteTab] = useState<DocenteTab>(() => {
     try {
@@ -138,7 +151,7 @@ export default function App() {
           }
           const hashTab = hashVal as DocenteTab;
           if (VALID_TABS.includes(hashTab)) {
-            setActiveDocenteTab(hashTab);
+            setActiveDocenteTab(sanitizeTabForRole(hashTab, activeStaffUserRef.current?.rol));
           }
         };
         window.addEventListener('hashchange', handleHashChange);
@@ -228,12 +241,69 @@ export default function App() {
     portalModeRef.current = portalMode;
   }, [portalMode]);
 
-  const loadAllData = async (options?: { throwOnError?: boolean }) => {
+  const clearSessionState = () => {
+    setActiveStaffUser(null);
+    setCurrentRepresentante(null);
+    setAnos([]);
+    setSecciones([]);
+    setMaterias([]);
+    setDocenteMaterias([]);
+    setSuplencias([]);
+    setRepresentantes([]);
+    setEstudiantes([]);
+    setStaffUsers([]);
+    setMobileMoreDrawerOpen(false);
+  };
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleUnauthorized = () => {
+      loadSeqRef.current += 1;
+      clearSessionState();
+      setActiveDocenteTab('horarios');
+      setLoading(false);
+      setError('Su sesión ha expirado o dejó de ser válida. Inicie sesión nuevamente.');
+    };
+    window.addEventListener('eduasist:unauthorized', handleUnauthorized);
+
+    const sw = typeof navigator !== 'undefined' ? navigator.serviceWorker : undefined;
+    const handleSwMessage = (event: MessageEvent) => {
+      if (event.data?.type === 'EDUASIST_OPEN_REPRESENTANTE_PORTAL' && !activeStaffUserRef.current) {
+        setPortalMode('representante');
+        try {
+          window.location.hash = '#portal-representante';
+        } catch (_) {}
+      }
+    };
+    sw?.addEventListener('message', handleSwMessage);
+
+    return () => {
+      window.removeEventListener('eduasist:unauthorized', handleUnauthorized);
+      sw?.removeEventListener('message', handleSwMessage);
+    };
+  }, []);
+
+  const loadAllData = async (options?: { throwOnError?: boolean; skipAuthCheck?: boolean }) => {
     const reqSeq = ++loadSeqRef.current;
     if (!options?.throwOnError) {
       setError(null);
     }
     try {
+      const authStatus = await fetchAuthMe().catch(() => null);
+      if (reqSeq !== loadSeqRef.current) return;
+
+      if (!options?.skipAuthCheck) {
+        if (!authStatus?.authenticated || authStatus.type !== 'staff' || !authStatus.user) {
+          clearSessionState();
+          setActiveDocenteTab('horarios');
+          if (authStatus?.authenticated && authStatus.type === 'representante' && authStatus.representante) {
+            setCurrentRepresentante(authStatus.representante);
+            setPortalMode('representante');
+          }
+          return;
+        }
+      }
+
       const [
         anosData,
         seccionesData,
@@ -243,7 +313,6 @@ export default function App() {
         repsData,
         estsData,
         usersData,
-        authStatus,
       ] = await Promise.all([
         fetchAnosEscolares(),
         fetchSecciones(),
@@ -253,13 +322,13 @@ export default function App() {
         fetchRepresentantes(),
         fetchEstudiantes(),
         fetchUsers(),
-        fetchAuthMe().catch(() => null),
       ]);
 
       if (reqSeq !== loadSeqRef.current) return;
 
       if (authStatus?.authenticated && authStatus.type === 'staff' && authStatus.user) {
         setActiveStaffUser(authStatus.user);
+        setActiveDocenteTab((prev) => sanitizeTabForRole(prev, authStatus.user?.rol));
       }
       setAnos(anosData);
       setSecciones(seccionesData);
@@ -299,8 +368,9 @@ export default function App() {
           if (currentAuth.type === 'staff' && currentAuth.user) {
             setActiveStaffUser(currentAuth.user);
             setCurrentRepresentante(null);
+            setActiveDocenteTab((prev) => sanitizeTabForRole(prev, currentAuth.user?.rol));
             setPortalMode('staff');
-            await loadAllData();
+            await loadAllData({ skipAuthCheck: true });
           } else if (currentAuth.type === 'representante' && currentAuth.representante) {
             setCurrentRepresentante(currentAuth.representante);
             setActiveStaffUser(null);
@@ -334,24 +404,17 @@ export default function App() {
       return;
     }
 
+    setError(null);
     if (response.type === 'staff' && response.user) {
       setActiveStaffUser(response.user);
       setCurrentRepresentante(null);
       setActiveDocenteTab('horarios');
       setPortalMode('staff');
       setLoading(true);
-      await loadAllData();
+      await loadAllData({ skipAuthCheck: true });
     } else if (response.type === 'representante' && response.representante) {
+      clearSessionState();
       setCurrentRepresentante(response.representante);
-      setActiveStaffUser(null);
-      setAnos([]);
-      setSecciones([]);
-      setMaterias([]);
-      setDocenteMaterias([]);
-      setSuplencias([]);
-      setRepresentantes([]);
-      setEstudiantes([]);
-      setStaffUsers([]);
       setPortalMode('representante');
       setLoading(false);
     }
@@ -461,15 +524,25 @@ export default function App() {
           <div className="bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 p-4 rounded-2xl mb-6 flex items-start space-x-3">
             <AlertCircle className="w-5 h-5 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
             <div className="flex-1">
-              <h4 className="text-sm font-bold text-rose-900 dark:text-rose-200">Error de conexión</h4>
+              <h4 className="text-sm font-bold text-rose-900 dark:text-rose-200">Aviso de sesión o conexión</h4>
               <p className="text-xs text-rose-700 dark:text-rose-300 mt-0.5">{error}</p>
-              <button
-                onClick={() => loadAllData()}
-                className="mt-2 text-xs font-bold text-rose-800 dark:text-rose-300 underline hover:text-rose-950 dark:hover:text-rose-100 cursor-pointer"
-              >
-                Reintentar sincronización
-              </button>
+              {activeStaffUser && (
+                <button
+                  onClick={() => loadAllData()}
+                  className="mt-2 text-xs font-bold text-rose-800 dark:text-rose-300 underline hover:text-rose-950 dark:hover:text-rose-100 cursor-pointer"
+                >
+                  Reintentar sincronización
+                </button>
+              )}
             </div>
+            <button
+              type="button"
+              onClick={() => setError(null)}
+              className="p-1 text-rose-500 hover:text-rose-700 dark:hover:text-rose-300 cursor-pointer"
+              aria-label="Cerrar aviso"
+            >
+              <X className="w-4 h-4" />
+            </button>
           </div>
         )}
 
@@ -632,7 +705,6 @@ export default function App() {
               initialRepresentante={currentRepresentante}
               onAuthSuccess={handleAuthSuccess}
               onLogout={handleLogoutRepresentante}
-              availableRepresentantes={representantes}
               onSwitchToStaff={() => {
                 if (!currentRepresentante) {
                   setPortalMode('staff');
@@ -865,10 +937,6 @@ export default function App() {
                   ? `Institucional (${activeStaffUser?.rol || 'No autenticado'})`
                   : 'Representantes'}
               </strong>
-            </span>
-            <span className="hidden sm:inline text-slate-300 dark:text-slate-700">•</span>
-            <span className="text-emerald-700 dark:text-emerald-400 font-bold bg-emerald-50 dark:bg-emerald-950/50 px-2 py-0.5 rounded border border-emerald-200 dark:border-emerald-800">
-              Sesión Segura Bcrypt + JWT
             </span>
           </div>
 

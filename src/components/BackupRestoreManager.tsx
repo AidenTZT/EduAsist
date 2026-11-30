@@ -34,6 +34,7 @@ import {
 } from '../lib/api.ts';
 import { DataLifecycleManager } from './DataLifecycleManager.tsx';
 import { ReloadTableButton } from './ReloadTableButton.tsx';
+import { getLocalTodayDateString } from '../lib/utils.ts';
 
 interface BackupRestoreManagerProps {
   currentUser: Usuario | null;
@@ -94,6 +95,9 @@ export const BackupRestoreManager: React.FC<BackupRestoreManagerProps> = ({
   const [showResetModal, setShowResetModal] = useState<boolean>(false);
   const [resetConfirmText, setResetConfirmText] = useState<string>('');
 
+  const [restoreModalError, setRestoreModalError] = useState<string | null>(null);
+  const [resetModalError, setResetModalError] = useState<string | null>(null);
+
   const formatBytes = (bytes: number): string => {
     const val = Math.max(0, Number(bytes) || 0);
     if (val < 1024) return `${val} B`;
@@ -104,6 +108,7 @@ export const BackupRestoreManager: React.FC<BackupRestoreManagerProps> = ({
   const formatDateTime = (iso: string): string => {
     try {
       return new Date(iso).toLocaleString('es-VE', {
+        timeZone: 'America/Caracas',
         year: 'numeric',
         month: '2-digit',
         day: '2-digit',
@@ -229,7 +234,7 @@ export const BackupRestoreManager: React.FC<BackupRestoreManagerProps> = ({
       const downloadAnchor = document.createElement('a');
       const filename =
         backupData?.metadata?.archivoSugerido ||
-        `backup_eduasist_${new Date().toISOString().split('T')[0]}_${Date.now()}.json`;
+        `backup_eduasist_${getLocalTodayDateString()}_${Date.now()}.json`;
       downloadAnchor.setAttribute('href', blobUrl);
       downloadAnchor.setAttribute('download', filename);
       document.body.appendChild(downloadAnchor);
@@ -303,6 +308,7 @@ export const BackupRestoreManager: React.FC<BackupRestoreManagerProps> = ({
           throw new Error('Estructura de respaldo inválida. Falta el nodo principal "data".');
         }
         setFileContent(parsed);
+        setRestoreModalError(null);
         setShowRestoreModal(true);
       } catch (err: any) {
         setStatusMessage({
@@ -320,6 +326,7 @@ export const BackupRestoreManager: React.FC<BackupRestoreManagerProps> = ({
   const handleConfirmRestore = async () => {
     if (!fileContent) return;
     setRestoring(true);
+    setRestoreModalError(null);
     setStatusMessage(null);
     try {
       const result = await restoreDatabaseBackup(fileContent);
@@ -328,16 +335,14 @@ export const BackupRestoreManager: React.FC<BackupRestoreManagerProps> = ({
         text: `Restauración exitosa: ${result.mensaje} (${result.tablasRestauradas} tablas sincronizadas).`,
       });
       setShowRestoreModal(false);
+      setRestoreModalError(null);
       setSelectedFile(null);
       setFileContent(null);
       if (onRefreshData) await onRefreshData();
       await loadStats();
       if (activeSubTab === 'historial') await loadBackupLogs(1);
     } catch (err: any) {
-      setStatusMessage({
-        type: 'error',
-        text: err.message || 'Error durante la restauración de la base de datos.',
-      });
+      setRestoreModalError(err.message || 'Error durante la restauración de la base de datos.');
     } finally {
       setRestoring(false);
     }
@@ -345,11 +350,9 @@ export const BackupRestoreManager: React.FC<BackupRestoreManagerProps> = ({
 
   // 4. Reiniciar a Semilla Maestra
   const handleResetToMasterSeed = async () => {
+    setResetModalError(null);
     if (resetConfirmText.trim().toUpperCase() !== 'CONFIRMAR') {
-      setStatusMessage({
-        type: 'error',
-        text: 'Debe escribir la palabra CONFIRMAR exactamente para proceder con el reinicio.',
-      });
+      setResetModalError('Debe escribir la palabra CONFIRMAR exactamente para proceder con el reinicio.');
       return;
     }
 
@@ -362,15 +365,13 @@ export const BackupRestoreManager: React.FC<BackupRestoreManagerProps> = ({
         text: result.mensaje + ' Acceso principal garantizado para el Director maestro (usuario: admin / correo: admin@eduasist.edu).',
       });
       setShowResetModal(false);
+      setResetModalError(null);
       setResetConfirmText('');
       if (onRefreshData) await onRefreshData();
       await loadStats();
       if (activeSubTab === 'historial') await loadBackupLogs(1);
     } catch (err: any) {
-      setStatusMessage({
-        type: 'error',
-        text: err.message || 'Error al reiniciar la base de datos a la semilla maestra.',
-      });
+      setResetModalError(err.message || 'Error al reiniciar la base de datos a la semilla maestra.');
     } finally {
       setResetting(false);
     }
@@ -1001,7 +1002,11 @@ export const BackupRestoreManager: React.FC<BackupRestoreManagerProps> = ({
 
           <button
             type="button"
-            onClick={() => setShowResetModal(true)}
+            onClick={() => {
+              setResetModalError(null);
+              setResetConfirmText('');
+              setShowResetModal(true);
+            }}
             className="px-4 py-2.5 rounded-xl text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white shadow-xs transition-colors shrink-0 cursor-pointer"
           >
             Restablecer a Semilla Maestra
@@ -1045,11 +1050,19 @@ export const BackupRestoreManager: React.FC<BackupRestoreManagerProps> = ({
               )}
             </div>
 
+            {restoreModalError && (
+              <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-xs font-semibold text-rose-700 dark:text-rose-300 flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{restoreModalError}</span>
+              </div>
+            )}
+
             <div className="flex items-center justify-end space-x-3 pt-3 border-t border-slate-100 dark:border-[#27272A]">
               <button
                 type="button"
                 onClick={() => {
                   setShowRestoreModal(false);
+                  setRestoreModalError(null);
                   setSelectedFile(null);
                   setFileContent(null);
                 }}
@@ -1088,6 +1101,13 @@ export const BackupRestoreManager: React.FC<BackupRestoreManagerProps> = ({
               <strong className="text-rose-600">admin@eduasist.edu</strong> (usuario: <code className="font-mono">admin</code>).
             </p>
 
+            {resetModalError && (
+              <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-xs font-semibold text-rose-700 dark:text-rose-300 flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{resetModalError}</span>
+              </div>
+            )}
+
             <div className="space-y-1.5">
               <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
                 Escriba <span className="text-rose-600 font-mono">CONFIRMAR</span> para proceder:
@@ -1106,6 +1126,7 @@ export const BackupRestoreManager: React.FC<BackupRestoreManagerProps> = ({
                 type="button"
                 onClick={() => {
                   setShowResetModal(false);
+                  setResetModalError(null);
                   setResetConfirmText('');
                 }}
                 disabled={resetting}

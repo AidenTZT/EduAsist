@@ -1,8 +1,11 @@
 import 'dotenv/config';
+import fs from 'fs';
+import path from 'path';
 import crypto from 'crypto';
-import type { Request, Response, NextFunction } from 'express';
+import type { Request, Response, NextFunction, CookieOptions } from 'express';
 import jwt from 'jsonwebtoken';
 import {
+  getDataDir,
   getUserById,
   getUserByEmailOrCedula,
   getRepresentanteById,
@@ -16,22 +19,56 @@ import {
 import type { RolUsuario, Usuario, Representante, AuthTokenPayload } from '../types.ts';
 
 // -------------------------------------------------------------
-// BLINDAJE DE SECRETOS CRIPTOGRÁFICOS Y TOLERANCIA A ENTORNO
+// BLINDAJE DE SECRETOS CRIPTOGRÁFICOS Y PERSISTENCIA ENTRE REINICIOS
 // -------------------------------------------------------------
-const rawJwtSecret = process.env.JWT_SECRET?.trim();
-const isProdEnv = process.env.NODE_ENV === 'production';
+function resolveOrPersistJwtSecret(): string {
+  const rawJwtSecret = process.env.JWT_SECRET?.trim();
+  if (rawJwtSecret && rawJwtSecret.length >= 32) {
+    return rawJwtSecret;
+  }
 
-if (!rawJwtSecret || rawJwtSecret.length < 32) {
-  const levelMsg = isProdEnv
-    ? '[SECURITY WARNING]: JWT_SECRET no está definida o tiene menos de 32 caracteres en producción. Se generó una clave aleatoria en memoria; defina JWT_SECRET en las variables de entorno para persistir sesiones entre reinicios.'
-    : '[SECURITY NOTICE]: JWT_SECRET no está definida en el entorno o tiene menos de 32 caracteres. Usando clave aleatoria efímera en memoria para desarrollo.';
-  console.warn(levelMsg);
+  const secretPaths = [
+    path.join(getDataDir(), '.jwt-secret'),
+    '/tmp/.eduasist-jwt-secret',
+  ];
+
+  for (const filePath of secretPaths) {
+    try {
+      if (fs.existsSync(filePath)) {
+        const stored = fs.readFileSync(filePath, 'utf-8').trim();
+        if (stored.length >= 32) {
+          return stored;
+        }
+      }
+    } catch {
+      // Continuar con la siguiente ubicación candidata
+    }
+  }
+
+  const generated = crypto.randomBytes(32).toString('hex');
+  for (const filePath of secretPaths) {
+    try {
+      fs.mkdirSync(path.dirname(filePath), { recursive: true });
+      fs.writeFileSync(filePath, generated, { encoding: 'utf-8', mode: 0o600 });
+      const isProdEnv = process.env.NODE_ENV === 'production';
+      console.warn(
+        isProdEnv
+          ? `[SECURITY NOTICE]: JWT_SECRET no estaba definida en entorno; se generó y persistió una clave segura en ${filePath}.`
+          : `[SECURITY NOTICE]: JWT_SECRET no estaba definida; usando clave persistida localmente en ${filePath}.`
+      );
+      return generated;
+    } catch {
+      // Intentar siguiente ubicación
+    }
+  }
+
+  console.warn(
+    '[SECURITY WARNING]: No se pudo persistir .jwt-secret en disco; usando clave en memoria para esta instancia.'
+  );
+  return generated;
 }
 
-export const JWT_SECRET =
-  rawJwtSecret && rawJwtSecret.length >= 32
-    ? rawJwtSecret
-    : crypto.randomBytes(32).toString('hex');
+export const JWT_SECRET = resolveOrPersistJwtSecret();
 
 export const AUTH_COOKIE_NAME = 'eduasist_token';
 const LEGACY_AUTH_COOKIE_NAME = 'educontrol_token';
@@ -68,43 +105,31 @@ export function verifyToken(token: string): AuthTokenPayload | null {
   }
 }
 
-export function setAuthCookie(res: Response, token: string): void {
-  const req = (res as any).req as Request | undefined;
-  const isHttps = req ? req.secure || req.headers['x-forwarded-proto'] === 'https' : true;
-
-  res.cookie(AUTH_COOKIE_NAME, token, {
+function buildCookieOptions(isHttps: boolean, overrides?: Partial<CookieOptions>): CookieOptions {
+  return {
     httpOnly: true,
     secure: isHttps,
     sameSite: isHttps ? 'none' : 'lax',
     path: '/',
-    maxAge: 8 * 60 * 60 * 1000, // 8 Horas
-  });
+    ...(isHttps ? { partitioned: true } : {}),
+    ...overrides,
+  } as CookieOptions;
+}
+
+export function setAuthCookie(res: Response, token: string): void {
+  const req = (res as any).req as Request | undefined;
+  const isHttps = req ? req.secure || req.headers['x-forwarded-proto'] === 'https' : true;
+
+  res.cookie(AUTH_COOKIE_NAME, token, buildCookieOptions(isHttps, { maxAge: 8 * 60 * 60 * 1000 }));
 }
 
 export function clearAuthCookie(res: Response): void {
   const req = (res as any).req as Request | undefined;
   const isHttps = req ? req.secure || req.headers['x-forwarded-proto'] === 'https' : true;
 
-  res.clearCookie(AUTH_COOKIE_NAME, {
-    httpOnly: true,
-    secure: isHttps,
-    sameSite: isHttps ? 'none' : 'lax',
-    path: '/',
-  });
-  res.clearCookie(LEGACY_AUTH_COOKIE_NAME, {
-    httpOnly: true,
-    secure: isHttps,
-    sameSite: isHttps ? 'none' : 'lax',
-    path: '/',
-  });
-  res.cookie(AUTH_COOKIE_NAME, '', {
-    httpOnly: true,
-    secure: isHttps,
-    sameSite: isHttps ? 'none' : 'lax',
-    path: '/',
-    expires: new Date(0),
-    maxAge: 0,
-  });
+  res.clearCookie(AUTH_COOKIE_NAME, buildCookieOptions(isHttps));
+  res.clearCookie(LEGACY_AUTH_COOKIE_NAME, buildCookieOptions(isHttps));
+  res.cookie(AUTH_COOKIE_NAME, '', buildCookieOptions(isHttps, { expires: new Date(0), maxAge: 0 }));
 }
 
 export function extractToken(req: Request): string | null {
@@ -122,6 +147,8 @@ export function extractToken(req: Request): string | null {
 
   return null;
 }
+
+const isProdEnv = process.env.NODE_ENV === 'production';
 
 const explicitAllowedOrigins = new Set<string>(
   [
@@ -261,10 +288,10 @@ export function verifySameOriginForCookieMutations(
     .trim()
     .toLowerCase();
 
-  if (hasAuthCookie && !hasBearer && fetchSite === 'cross-site') {
+  if (hasAuthCookie && !hasBearer && fetchSite !== 'same-origin') {
     res.status(403).json({
-      error: 'Solicitud cross-site rechazada para sesiones basadas en cookies.',
-      code: 'CSRF_CROSS_SITE_BLOCKED',
+      error: 'Solicitud rechazada: se requiere cabecera Origin/Referer válida o contexto same-origin para mutaciones con cookie.',
+      code: 'CSRF_ORIGIN_REQUIRED',
     });
     return;
   }
@@ -576,6 +603,31 @@ export async function validateDocenteOwnership(
         reason: `Acceso denegado: El docente no tiene asignada la materia ID ${idMateria} en el sistema institucional.`,
       };
     }
+
+    const materia = await getMateriaById(idMateria);
+    if (!materia) {
+      return {
+        allowed: false,
+        reason: 'La asignatura seleccionada no existe en el sistema.',
+      };
+    }
+
+    if (options?.studentIds && options.studentIds.length > 0) {
+      const estudiantes = await getEstudiantes({}, false);
+      const estMap = new Map(estudiantes.map((e) => [e.idEstudiante, e]));
+      const invalidStudent = options.studentIds.some((idEst) => {
+        const est = estMap.get(Number(idEst));
+        return !est || est.estadoAcademico !== 'ACTIVO' || est.idAnoActual !== materia.idAno;
+      });
+      if (invalidStudent) {
+        return {
+          allowed: false,
+          reason:
+            'Acceso denegado: Uno o más estudiantes seleccionados no están activos o no pertenecen al año escolar de la materia.',
+        };
+      }
+    }
+
     return { allowed: true };
   }
 

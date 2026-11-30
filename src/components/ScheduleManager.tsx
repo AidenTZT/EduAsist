@@ -62,6 +62,7 @@ import {
   fetchSuggestedSlots,
 } from '../lib/api.ts';
 import { ReloadTableButton } from './ReloadTableButton.tsx';
+import { getLocalNowTimeHHMM, getLocalTodayDayName } from '../lib/utils.ts';
 
 interface ScheduleManagerProps {
   anos: AnoEscolar[];
@@ -179,25 +180,11 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
   // Horario Delete Confirmation
   const [confirmDeleteHorarioId, setConfirmDeleteHorarioId] = useState<number | null>(null);
 
-  // Real-time ticking clock
+  // Real-time ticking clock (America/Caracas)
   useEffect(() => {
     const updateTime = () => {
-      const now = new Date();
-      const hours = String(now.getHours()).padStart(2, '0');
-      const minutes = String(now.getMinutes()).padStart(2, '0');
-      setCurrentTimeStr(`${hours}:${minutes}`);
-
-      const dayIndex = now.getDay();
-      const daysMap: Record<number, string> = {
-        1: 'Lunes',
-        2: 'Martes',
-        3: 'Miércoles',
-        4: 'Jueves',
-        5: 'Viernes',
-        6: 'Sábado',
-        0: 'Domingo',
-      };
-      setCurrentDayName(daysMap[dayIndex] || 'Lunes');
+      setCurrentTimeStr(getLocalNowTimeHHMM());
+      setCurrentDayName(getLocalTodayDayName());
     };
 
     updateTime();
@@ -278,11 +265,26 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
     }
   }, [availableSecciones, selectedSeccionId]);
 
-  // Helper to resolve assigned teacher for a materia
-  const getTeacherForMateria = (idMateria: number): Usuario | undefined => {
-    const dm = docenteMaterias.find((d) => d.idMateria === idMateria);
-    if (!dm) return undefined;
-    return staffUsers.find((u) => u.id === dm.idUsuario);
+  // Helper to resolve assigned teacher(s) for a materia
+  const getTeachersForMateria = (idMateria: number): Usuario[] => {
+    const dms = docenteMaterias.filter((d) => d.idMateria === idMateria);
+    const seen = new Set<number>();
+    const list: Usuario[] = [];
+    for (const dm of dms) {
+      if (seen.has(dm.idUsuario)) continue;
+      seen.add(dm.idUsuario);
+      const user = staffUsers.find((u) => u.id === dm.idUsuario);
+      if (user) list.push(user);
+    }
+    return list;
+  };
+
+  const getTeachersLabelForMateria = (idMateria: number, fallback?: string): string => {
+    const teachers = getTeachersForMateria(idMateria);
+    if (teachers.length > 0) {
+      return teachers.map((t) => `${t.nombre} ${t.apellidos}`).join(' / ');
+    }
+    return fallback || 'Docente asignado';
   };
 
   // Determine active day & time (either real-time or simulation)
@@ -341,7 +343,10 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
 
       const materia = materias.find((m) => m.idMateria === activeBlock.idMateria);
       const seccion = secciones.find((s) => s.idSeccion === activeBlock.idSeccion);
-      const teacher = getTeacherForMateria(activeBlock.idMateria);
+      const teachersLabel = getTeachersLabelForMateria(
+        activeBlock.idMateria,
+        activeBlock.docenteTitularNombre || 'Profesor asignado'
+      );
 
       return {
         isRecess: false,
@@ -350,7 +355,7 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
         block: activeBlock,
         materia,
         seccion,
-        teacher,
+        teachersLabel,
         elapsed,
         remaining,
         progressPercent,
@@ -503,12 +508,13 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
   };
 
   const handleDelete = async (horario: Horario) => {
+    setError(null);
     try {
       await deleteHorario(horario.idHorario);
       setConfirmDeleteHorarioId(null);
       await loadData();
     } catch (err: any) {
-      console.error('Error al eliminar horario:', err);
+      setError(err?.message || 'Error al eliminar el bloque horario.');
     }
   };
 
@@ -903,9 +909,7 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
                     <span>•</span>
                     <span className="flex items-center gap-1 font-medium">
                       <User className="w-3.5 h-3.5 text-slate-400 dark:text-[#71717A]" />
-                      {liveClassStatus.teacher
-                        ? `${liveClassStatus.teacher.nombre} ${liveClassStatus.teacher.apellidos}`
-                        : liveClassStatus.block.docenteTitularNombre || 'Profesor asignado'}
+                      {liveClassStatus.teachersLabel}
                     </span>
                     {liveClassStatus.block.esSuplencia && (
                       <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
@@ -1416,7 +1420,10 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
                     ) : (
                       <div className="space-y-3">
                         {dayBlocks.map((block, idx) => {
-                          const teacher = getTeacherForMateria(block.idMateria);
+                          const teachersLabel = getTeachersLabelForMateria(
+                            block.idMateria,
+                            block.docenteTitularNombre || 'Docente asignado'
+                          );
                           const nextBlock = dayBlocks[idx + 1];
                           const bStart = block.horaInicio.slice(0, 5);
                           const bEnd = block.horaFin.slice(0, 5);
@@ -1471,11 +1478,7 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
 
                                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-1.5 flex items-center gap-1.5">
                                   <User className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                                  <span>
-                                    {teacher
-                                      ? `${teacher.nombre} ${teacher.apellidos}`
-                                      : block.docenteTitularNombre || 'Docente asignado'}
-                                  </span>
+                                  <span>{teachersLabel}</span>
                                 </p>
 
                                 {block.esSuplencia && (
@@ -1646,7 +1649,10 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
                     ) : (
                       <div className="space-y-2.5 flex-1">
                         {dayBlocks.map((block, idx) => {
-                          const teacher = getTeacherForMateria(block.idMateria);
+                          const teachersLabel = getTeachersLabelForMateria(
+                            block.idMateria,
+                            block.docenteTitularNombre || 'Docente asignado'
+                          );
                           const nextBlock = dayBlocks[idx + 1];
                           const bStart = block.horaInicio.slice(0, 5);
                           const bEnd = block.horaFin.slice(0, 5);
@@ -1698,11 +1704,7 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
 
                                 <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 flex items-center gap-1">
                                   <User className="w-3 h-3 text-slate-400" />
-                                  <span className="truncate">
-                                    {teacher
-                                      ? `${teacher.nombre} ${teacher.apellidos}`
-                                      : block.docenteTitularNombre || 'Docente asignado'}
-                                  </span>
+                                  <span className="truncate">{teachersLabel}</span>
                                 </p>
 
                                 {block.esSuplencia && (

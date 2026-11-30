@@ -384,13 +384,19 @@ export async function executeSalidaPushNotification(
     lastError = pushRes.lastError;
   }
 
-  await db.markSalidaNotified(payload.salida.idSalida, clock.dateYmd, clock.timeHHMM);
+  await db.markSalidaNotified(payload.salida.idSalida, clock.dateYmd, clock.timeHHMM, motivo);
 
   return {
     salida: {
       ...payload.salida,
       ultimaNotificacionFecha: clock.dateYmd,
       ultimaNotificacionHora: clock.timeHHMM,
+      ...(motivo === 'auto'
+        ? {
+            ultimaNotificacionAutoFecha: clock.dateYmd,
+            ultimaNotificacionAutoHora: clock.timeHHMM,
+          }
+        : {}),
     },
     sent,
     failed,
@@ -421,7 +427,8 @@ export async function checkAndDispatchDailyMilestones(): Promise<void> {
       db.getConfiguracion(),
       db.getSalidas(true),
     ]);
-    const WINDOW_MINUTES = 2;
+    // Ventana tolerante ante reinicios breves de instancia en Cloud Run manteniendo control estricto de envío diario único
+    const WINDOW_MINUTES = 120;
 
     if (config.alertaRecesoActiva) {
       const recesoMin = hhmmToMinutes(config.horaRecesoInicio);
@@ -443,10 +450,14 @@ export async function checkAndDispatchDailyMilestones(): Promise<void> {
     // Evaluar reglas específicas de salidas institucionales (por nivel o toda la institución)
     for (const s of activeSalidas) {
       if (!s.notificarPush) continue;
-      if (s.ultimaNotificacionFecha === clock.dateYmd) continue;
+      if (s.ultimaNotificacionAutoFecha === clock.dateYmd) continue;
 
       const salidaMins = hhmmToMinutes(s.horaSalida);
-      if (salidaMins > 0 && clock.minutesOfDay >= salidaMins && clock.minutesOfDay <= salidaMins + 15) {
+      if (
+        salidaMins > 0 &&
+        clock.minutesOfDay >= salidaMins &&
+        clock.minutesOfDay <= salidaMins + WINDOW_MINUTES
+      ) {
         const result = await executeSalidaPushNotification(s.idSalida, 'auto', clock, {
           emailOCedula: 'sistema@eduasist.edu',
           rol: 'sistema',

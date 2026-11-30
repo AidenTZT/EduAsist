@@ -119,6 +119,8 @@ let cachedDb: DatabaseState | null = null;
 let cachedDbMtimeMs: number | null = null;
 let initPromise: Promise<DatabaseState> | null = null;
 let writeQueue: Promise<unknown> = Promise.resolve();
+let pendingRoutineAuditLogs: AuditLogInput[] = [];
+let routineAuditFlushTimer: ReturnType<typeof setTimeout> | null = null;
 
 function isBcryptHash(val: unknown): val is string {
   return (
@@ -226,6 +228,12 @@ async function normalizeAndEnsureIntegrity(raw: Partial<DatabaseState>): Promise
           descripcion: s.descripcion ? String(s.descripcion).trim() : null,
           ultimaNotificacionFecha: s.ultimaNotificacionFecha ? String(s.ultimaNotificacionFecha).trim() : null,
           ultimaNotificacionHora: s.ultimaNotificacionHora ? String(s.ultimaNotificacionHora).trim() : null,
+          ultimaNotificacionAutoFecha: s.ultimaNotificacionAutoFecha
+            ? String(s.ultimaNotificacionAutoFecha).trim()
+            : null,
+          ultimaNotificacionAutoHora: s.ultimaNotificacionAutoHora
+            ? String(s.ultimaNotificacionAutoHora).trim()
+            : null,
         }))
       : [],
     lapsosEscolares: Array.isArray(raw.lapsosEscolares) ? raw.lapsosEscolares : [],
@@ -733,6 +741,16 @@ async function withWriteLock<T>(fn: (db: DatabaseState) => Promise<T> | T): Prom
   const run = async () => {
     const currentDb = await loadOrInitializeDb();
     const draftDb = structuredClone(currentDb);
+    if (pendingRoutineAuditLogs.length > 0) {
+      const queued = pendingRoutineAuditLogs.splice(0, pendingRoutineAuditLogs.length);
+      for (const item of queued) {
+        appendAuditLogInMemory(draftDb, item);
+      }
+    }
+    if (routineAuditFlushTimer) {
+      clearTimeout(routineAuditFlushTimer);
+      routineAuditFlushTimer = null;
+    }
     const result = await fn(draftDb);
     await persistDbAtomic(draftDb);
     cachedDb = draftDb;
@@ -1413,6 +1431,8 @@ export async function createSalida(data: {
       descripcion: data.descripcion?.trim() || null,
       ultimaNotificacionFecha: null,
       ultimaNotificacionHora: null,
+      ultimaNotificacionAutoFecha: null,
+      ultimaNotificacionAutoHora: null,
     };
     db.salidasInstitucionales.push(nueva);
     const anoName = cleanIdAno
@@ -1481,7 +1501,8 @@ export async function deleteSalida(idSalida: number): Promise<void> {
 export async function markSalidaNotified(
   idSalida: number,
   fechaYmd: string,
-  horaHhmm: string
+  horaHhmm: string,
+  trigger: 'auto' | 'manual' = 'manual'
 ): Promise<void> {
   await withWriteLock((db) => {
     const idx = db.salidasInstitucionales.findIndex((s) => s.idSalida === Number(idSalida));
@@ -1490,6 +1511,12 @@ export async function markSalidaNotified(
         ...db.salidasInstitucionales[idx],
         ultimaNotificacionFecha: fechaYmd,
         ultimaNotificacionHora: horaHhmm,
+        ...(trigger === 'auto'
+          ? {
+              ultimaNotificacionAutoFecha: fechaYmd,
+              ultimaNotificacionAutoHora: horaHhmm,
+            }
+          : {}),
       };
     }
   });
@@ -3296,11 +3323,20 @@ export async function updateEstudiante(
 }
 
 export async function deleteEstudiante(idEstudiante: number): Promise<void> {
+  const targetId = Number(idEstudiante);
   return withWriteLock((db) => {
-    db.estudiantes = db.estudiantes.filter((e) => e.idEstudiante !== Number(idEstudiante));
-    db.asistencia = db.asistencia.filter((a) => a.idEstudiante !== Number(idEstudiante));
-    db.resumenesAsistencia = db.resumenesAsistencia.filter(
-      (r) => r.estudianteId !== Number(idEstudiante)
+    db.estudiantes = db.estudiantes.filter((e) => e.idEstudiante !== targetId);
+    db.asistencia = db.asistencia.filter((a) => a.idEstudiante !== targetId);
+    // Preservar y anonimizar resúmenes históricos compactados para mantener integridad estadística sin PII
+    db.resumenesAsistencia = db.resumenesAsistencia.map((r) =>
+      r.estudianteId === targetId
+        ? {
+            ...r,
+            estudianteCedula: 'HISTORICO',
+            estudianteNombre: `Estudiante Archivado (#${targetId})`,
+            estadoAcademico: 'RETIRADO',
+          }
+        : r
     );
   });
 }
@@ -3643,7 +3679,13 @@ export async function getAsistencia(filter: {
   idAno?: number;
   lapsoId?: number;
   allowedAnos?: number[];
-  suplenciaRestrictions?: Array<{ idMateria: number; idAno: number; idSeccion?: number | null }>;
+  suplenciaRestrictions?: Array<{
+    idMateria: number;
+    idAno: number;
+    idSeccion?: number | null;
+    fechaInicio?: string | null;
+    fechaFin?: string | null;
+  }>;
 }): Promise<RegistroAsistencia[]> {
   if (filter.idMaterias && filter.idMaterias.length === 0) {
     return [];
@@ -3692,12 +3734,13 @@ export async function getAsistencia(filter: {
   }
   if (filter.suplenciaRestrictions) {
     list = list.filter((a) =>
-      filter.suplenciaRestrictions!.some(
-        (sup) =>
-          sup.idMateria === a.idMateria &&
-          sup.idAno === a._estIdAno &&
-          (sup.idSeccion == null || sup.idSeccion === a._estIdSeccion)
-      )
+      filter.suplenciaRestrictions!.some((sup) => {
+        if (sup.idMateria !== a.idMateria || sup.idAno !== a._estIdAno) return false;
+        if (sup.idSeccion != null && sup.idSeccion !== a._estIdSeccion) return false;
+        if (sup.fechaInicio && a.fecha < sup.fechaInicio) return false;
+        if (sup.fechaFin && a.fecha > sup.fechaFin) return false;
+        return true;
+      })
     );
   }
   if (filter.lapsoId) {
@@ -4696,19 +4739,86 @@ export async function autoResolveHorarioConflicts(): Promise<AutoResolveResult> 
     }
 
     const DIAS = ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes'];
-    const BLOQUES = [
-      { inicio: '07:00', fin: '07:45' },
-      { inicio: '07:45', fin: '08:30' },
-      { inicio: '08:30', fin: '09:15' },
-      { inicio: '09:45', fin: '10:30' },
-      { inicio: '10:30', fin: '11:15' },
-      { inicio: '11:15', fin: '12:00' },
-    ];
+    const activeRecesos = db.recesosInstitucionales
+      .filter((r) => r.activo)
+      .map((r) => ({
+        startMin: timeToMinutes(r.horaInicio),
+        endMin: timeToMinutes(r.horaFin),
+      }))
+      .filter((r) => r.endMin > r.startMin)
+      .sort((a, b) => a.startMin - b.startMin);
+
+    const activeSalidas = db.salidasInstitucionales
+      .filter((s) => s.activo)
+      .map((s) => ({
+        idAno: s.idAno ?? null,
+        salidaMin: timeToMinutes(s.horaSalida),
+      }));
+    const globalSalidaMin = activeSalidas
+      .filter((s) => s.idAno === null)
+      .reduce((min, s) => Math.min(min, s.salidaMin), 13 * 60);
+    const maxHorarioEnd = allHorarios.reduce(
+      (max, h) => Math.max(max, timeToMinutes(h.horaFin)),
+      12 * 60
+    );
+    const endOfDayMin = Math.max(
+      12 * 60,
+      Math.min(globalSalidaMin > 7 * 60 ? globalSalidaMin : 13 * 60, Math.max(maxHorarioEnd, 12 * 60 + 30))
+    );
+
+    const minsToHHMM = (m: number) =>
+      `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+
+    const BLOQUES: Array<{ inicio: string; fin: string; startMin: number; endMin: number }> = [];
+    let cursorMin = 7 * 60;
+    while (cursorMin + 45 <= endOfDayMin && BLOQUES.length < 12) {
+      const slotEnd = cursorMin + 45;
+      const hitReceso = activeRecesos.find(
+        (r) => cursorMin < r.endMin && r.startMin < slotEnd
+      );
+      if (hitReceso) {
+        cursorMin = Math.max(cursorMin + 15, hitReceso.endMin);
+        continue;
+      }
+      BLOQUES.push({
+        inicio: minsToHHMM(cursorMin),
+        fin: minsToHHMM(slotEnd),
+        startMin: cursorMin,
+        endMin: slotEnd,
+      });
+      cursorMin = slotEnd;
+    }
+
+    if (BLOQUES.length === 0) {
+      BLOQUES.push(
+        { inicio: '07:00', fin: '07:45', startMin: 420, endMin: 465 },
+        { inicio: '07:45', fin: '08:30', startMin: 465, endMin: 510 },
+        { inicio: '08:30', fin: '09:15', startMin: 510, endMin: 555 },
+        { inicio: '09:45', fin: '10:30', startMin: 585, endMin: 630 },
+        { inicio: '10:30', fin: '11:15', startMin: 630, endMin: 675 },
+        { inicio: '11:15', fin: '12:00', startMin: 675, endMin: 720 }
+      );
+    }
+
+    const blocksPerDay = BLOQUES.length;
+    const totalSlots = DIAS.length * blocksPerDay;
 
     function getSlotIdx(dia: string, inicio: string): number {
-      const dIdx = DIAS.indexOf(dia);
-      const bIdx = BLOQUES.findIndex((b) => b.inicio === inicio);
-      return Math.max(0, dIdx * 6 + (bIdx >= 0 ? bIdx : 0));
+      const dIdx = Math.max(0, DIAS.indexOf(dia));
+      let bIdx = BLOQUES.findIndex((b) => b.inicio === inicio);
+      if (bIdx < 0) {
+        const targetMin = timeToMinutes(inicio);
+        let bestDist = Infinity;
+        bIdx = 0;
+        for (let i = 0; i < BLOQUES.length; i++) {
+          const dist = Math.abs(BLOQUES[i].startMin - targetMin);
+          if (dist < bestDist) {
+            bestDist = dist;
+            bIdx = i;
+          }
+        }
+      }
+      return dIdx * blocksPerDay + bIdx;
     }
 
     interface Block {
@@ -4733,8 +4843,25 @@ export async function autoResolveHorarioConflicts(): Promise<AutoResolveResult> 
       slotIdx: getSlotIdx(h.diaSemana, h.horaInicio),
     }));
 
-    const slotTeacherCounts: Map<number, number>[] = Array.from({ length: 30 }, () => new Map());
-    const slotRoomCounts: Map<string, number>[] = Array.from({ length: 30 }, () => new Map());
+    const slotTeacherCounts: Map<number, number>[] = Array.from({ length: totalSlots }, () => new Map());
+    const slotRoomCounts: Map<string, number>[] = Array.from({ length: totalSlots }, () => new Map());
+    const slotSalidaPenaltyByAno = new Map<string, number>();
+
+    for (const s of activeSalidas) {
+      for (let bIdx = 0; bIdx < blocksPerDay; bIdx++) {
+        if (BLOQUES[bIdx].endMin > s.salidaMin) {
+          slotSalidaPenaltyByAno.set(`${s.idAno ?? 'all'}:${bIdx}`, 100);
+        }
+      }
+    }
+
+    const getSalidaPenaltyForBlock = (block: Block, sIdx: number): number => {
+      const bIdx = sIdx % blocksPerDay;
+      return (
+        (slotSalidaPenaltyByAno.get(`${block.idAno}:${bIdx}`) || 0) +
+        (slotSalidaPenaltyByAno.get(`all:${bIdx}`) || 0)
+      );
+    };
 
     for (const b of blocks) {
       if (b.teacherId > 0) {
@@ -4759,7 +4886,8 @@ export async function autoResolveHorarioConflicts(): Promise<AutoResolveResult> 
     }
 
     let totalScore = 0;
-    for (let s = 0; s < 30; s++) totalScore += slotScore(s);
+    for (let s = 0; s < totalSlots; s++) totalScore += slotScore(s);
+    for (const b of blocks) totalScore += getSalidaPenaltyForBlock(b, b.slotIdx);
     const initialConflicts = totalScore;
 
     if (totalScore === 0) {
@@ -4800,7 +4928,11 @@ export async function autoResolveHorarioConflicts(): Promise<AutoResolveResult> 
       const sB = bB.slotIdx;
       if (sA === sB) continue;
 
-      const pre = slotScore(sA) + slotScore(sB);
+      const pre =
+        slotScore(sA) +
+        slotScore(sB) +
+        getSalidaPenaltyForBlock(bA, sA) +
+        getSalidaPenaltyForBlock(bB, sB);
 
       if (bA.teacherId > 0) slotTeacherCounts[sA].set(bA.teacherId, slotTeacherCounts[sA].get(bA.teacherId)! - 1);
       if (bA.room) slotRoomCounts[sA].set(bA.room, slotRoomCounts[sA].get(bA.room)! - 1);
@@ -4812,7 +4944,11 @@ export async function autoResolveHorarioConflicts(): Promise<AutoResolveResult> 
       if (bB.teacherId > 0) slotTeacherCounts[sA].set(bB.teacherId, (slotTeacherCounts[sA].get(bB.teacherId) || 0) + 1);
       if (bB.room) slotRoomCounts[sA].set(bB.room, (slotRoomCounts[sA].get(bB.room) || 0) + 1);
 
-      const post = slotScore(sA) + slotScore(sB);
+      const post =
+        slotScore(sA) +
+        slotScore(sB) +
+        getSalidaPenaltyForBlock(bA, sB) +
+        getSalidaPenaltyForBlock(bB, sA);
       const delta = post - pre;
 
       if (delta <= 0 || Math.random() < Math.exp(-delta / temp)) {
@@ -4834,8 +4970,8 @@ export async function autoResolveHorarioConflicts(): Promise<AutoResolveResult> 
 
     if (totalScore < initialConflicts) {
       db.horarios = blocks.map((b, i) => {
-        const dIdx = Math.floor(b.slotIdx / 6);
-        const bIdx = b.slotIdx % 6;
+        const dIdx = Math.min(DIAS.length - 1, Math.floor(b.slotIdx / blocksPerDay));
+        const bIdx = b.slotIdx % blocksPerDay;
         return {
           idHorario: b.idHorario || i + 1,
           idAno: b.idAno,
@@ -4856,7 +4992,7 @@ export async function autoResolveHorarioConflicts(): Promise<AutoResolveResult> 
       finalConflicts: totalScore,
       message:
         totalScore === 0
-          ? 'Todos los choques y conflictos de horarios, aulas y docentes fueron resueltos con éxito (0 conflictos).'
+          ? 'Todos los choques y conflictos de horarios, aulas, recesos y salidas fueron resueltos con éxito (0 conflictos).'
           : `Se optimizó la malla horaria reduciendo los conflictos de ${initialConflicts} a ${totalScore}.`,
     };
   });
@@ -5120,8 +5256,33 @@ function appendAuditLogInMemory(db: DatabaseState, entry: AuditLogInput): AuditL
   return logEntry;
 }
 
+export async function flushPendingAuditLogs(): Promise<void> {
+  if (pendingRoutineAuditLogs.length === 0) return;
+  try {
+    await withWriteLock(() => {
+      // withWriteLock ya vacía pendingRoutineAuditLogs automáticamente al construir draftDb
+    });
+  } catch (err) {
+    console.error('[LocalDB] Error flushing buffered audit logs:', err);
+  }
+}
+
 export async function logAuditEvent(entry: AuditLogInput): Promise<AuditLog | null> {
   try {
+    const actionKey = String(entry.accion || '').trim().toUpperCase();
+    if (ROUTINE_AUDIT_ACTIONS.has(actionKey)) {
+      pendingRoutineAuditLogs.push(entry);
+      if (pendingRoutineAuditLogs.length >= 25) {
+        await flushPendingAuditLogs();
+      } else if (!routineAuditFlushTimer) {
+        routineAuditFlushTimer = setTimeout(() => {
+          routineAuditFlushTimer = null;
+          void flushPendingAuditLogs();
+        }, 2500);
+        routineAuditFlushTimer.unref?.();
+      }
+      return null;
+    }
     return await withWriteLock((db) => appendAuditLogInMemory(db, entry));
   } catch (err) {
     console.error('[LocalDB] Error logging audit event:', err);
@@ -5462,7 +5623,7 @@ export async function getBackupLogsPaginated(params: {
     if (fs.existsSync(BACKUPS_DIR)) {
       const entries = await fs.promises.readdir(BACKUPS_DIR, { withFileTypes: true });
       for (const entry of entries) {
-        if (entry.isFile() && CIERRE_BACKUP_FILENAME_RE.test(entry.name)) {
+        if (entry.isFile() && ANY_BACKUP_FILENAME_RE.test(entry.name)) {
           existingDiskFiles.add(entry.name);
         }
       }
@@ -5492,7 +5653,7 @@ export async function getBackupLogsPaginated(params: {
       descargableEnServidor: Boolean(
         log.estado === 'exitoso' &&
           log.archivoNombre &&
-          CIERRE_BACKUP_FILENAME_RE.test(log.archivoNombre) &&
+          ANY_BACKUP_FILENAME_RE.test(log.archivoNombre) &&
           existingDiskFiles.has(log.archivoNombre)
       ),
     });
@@ -5532,7 +5693,7 @@ export async function readBackupFileByLogId(
     err.statusCode = 404;
     throw err;
   }
-  if (!log.archivoNombre || !CIERRE_BACKUP_FILENAME_RE.test(log.archivoNombre)) {
+  if (!log.archivoNombre || !ANY_BACKUP_FILENAME_RE.test(log.archivoNombre)) {
     const err = new Error(
       'Este respaldo fue descargado directamente en el navegador y no posee copia archivada en disco del servidor.'
     ) as Error & { statusCode?: number };
@@ -5561,7 +5722,7 @@ export async function createFullDatabaseBackup(authorInfo?: {
   ipOrigen?: string | null;
   userAgent?: string | null;
 }) {
-  return withWriteLock((db) => {
+  return withWriteLock(async (db) => {
     const nowIso = new Date().toISOString();
     const archivoSugerido = `backup_eduasist_${nowIso.slice(0, 10)}_${Date.now()}.json`;
 
@@ -5633,7 +5794,43 @@ export async function createFullDatabaseBackup(authorInfo?: {
       data,
     };
 
-    const tamanoBytes = Buffer.byteLength(JSON.stringify(backupPayload, null, 2), 'utf8');
+    const serialized = JSON.stringify(backupPayload, null, 2);
+    const tamanoBytes = Buffer.byteLength(serialized, 'utf8');
+
+    // Persistir copia completa en BACKUPS_DIR con rotación (últimas 5 copias) para descarga desde Bitácora
+    try {
+      const targetPath = resolveConfinedBackupPath(archivoSugerido);
+      await fs.promises.mkdir(BACKUPS_DIR, { recursive: true });
+      const tmpPath = `${targetPath}.${process.pid}.${Date.now()}.tmp`;
+      let fh: fs.promises.FileHandle | null = null;
+      try {
+        fh = await fs.promises.open(tmpPath, 'w');
+        await fh.writeFile(serialized, 'utf-8');
+        await fh.sync();
+        await fh.close();
+        fh = null;
+        await fs.promises.rename(tmpPath, targetPath);
+      } catch (writeErr) {
+        if (fh) await fh.close().catch(() => {});
+        await fs.promises.unlink(tmpPath).catch(() => {});
+        throw writeErr;
+      }
+
+      const entries = await fs.promises.readdir(BACKUPS_DIR, { withFileTypes: true });
+      const fullFiles: Array<{ name: string; mtimeMs: number }> = [];
+      for (const entry of entries) {
+        if (entry.isFile() && FULL_BACKUP_FILENAME_RE.test(entry.name)) {
+          const stat = await fs.promises.stat(path.join(BACKUPS_DIR, entry.name)).catch(() => null);
+          if (stat) fullFiles.push({ name: entry.name, mtimeMs: stat.mtimeMs });
+        }
+      }
+      fullFiles.sort((a, b) => b.mtimeMs - a.mtimeMs);
+      for (const old of fullFiles.slice(5)) {
+        await fs.promises.unlink(resolveConfinedBackupPath(old.name)).catch(() => {});
+      }
+    } catch (diskErr) {
+      console.warn('[LocalDB] No se pudo archivar respaldo completo en BACKUPS_DIR:', diskErr);
+    }
 
     const backupLogEntry = appendBackupLogInMemory(db, {
       fechaHora: nowIso,
@@ -5712,16 +5909,40 @@ export async function restoreFullDatabaseBackup(
         ? db.users.find((u) => u.email.toLowerCase() === operatorContext.email!.toLowerCase())
         : undefined;
 
+    // Política explícita de colecciones auxiliares:
+    // - Si el respaldo trae la colección, se restaura filtrando huérfanos contra representantes vigentes.
+    // - backupLogs actuales del servidor se fusionan para no perder trazabilidad de copias locales en disco.
+    const backupData = backupPayload.data;
+    const restoredRepIds = new Set(
+      Array.isArray(backupData.representantes)
+        ? backupData.representantes.map((r: any) => Number(r.idRepresentante))
+        : []
+    );
+    const mergedBackupLogsMap = new Map<string, BackupLog>();
+    for (const item of [...(Array.isArray(backupData.backupLogs) ? backupData.backupLogs : []), ...db.backupLogs]) {
+      if (!item) continue;
+      const key = `${item.fechaHora}|${item.archivoNombre || item.id}`;
+      if (!mergedBackupLogsMap.has(key)) {
+        mergedBackupLogsMap.set(key, item);
+      }
+    }
+
     const normalized = await normalizeAndEnsureIntegrity({
-      ...backupPayload.data,
-      auditLogs: backupPayload.data.auditLogs ?? db.auditLogs,
-      backupLogs: backupPayload.data.backupLogs ?? db.backupLogs,
-      pushSubscriptions: backupPayload.data.pushSubscriptions ?? db.pushSubscriptions,
-      milestoneDispatches: backupPayload.data.milestoneDispatches ?? db.milestoneDispatches,
-      notificacionesRepresentante:
-        backupPayload.data.notificacionesRepresentante ?? db.notificacionesRepresentante,
-      resumenesAsistencia:
-        backupPayload.data.resumenesAsistencia ?? db.resumenesAsistencia,
+      ...backupData,
+      auditLogs: Array.isArray(backupData.auditLogs) ? backupData.auditLogs : db.auditLogs,
+      backupLogs: Array.from(mergedBackupLogsMap.values()).slice(0, 500),
+      pushSubscriptions: Array.isArray(backupData.pushSubscriptions)
+        ? backupData.pushSubscriptions.filter((p: any) => restoredRepIds.has(Number(p.idRepresentante)))
+        : db.pushSubscriptions.filter((p) => restoredRepIds.has(p.idRepresentante)),
+      milestoneDispatches: Array.isArray(backupData.milestoneDispatches)
+        ? backupData.milestoneDispatches
+        : db.milestoneDispatches,
+      notificacionesRepresentante: Array.isArray(backupData.notificacionesRepresentante)
+        ? backupData.notificacionesRepresentante.filter((n: any) => restoredRepIds.has(Number(n.idRepresentante)))
+        : db.notificacionesRepresentante.filter((n) => restoredRepIds.has(n.idRepresentante)),
+      resumenesAsistencia: Array.isArray(backupData.resumenesAsistencia)
+        ? backupData.resumenesAsistencia
+        : db.resumenesAsistencia,
     });
 
     // Preservar al Director activo que ejecuta la restauración para evitar pérdida de acceso o sesión vigente
@@ -5802,6 +6023,11 @@ export async function restoreFullDatabaseBackup(
 }
 
 export async function resetDatabaseToMasterSeed() {
+  pendingRoutineAuditLogs = [];
+  if (routineAuditFlushTimer) {
+    clearTimeout(routineAuditFlushTimer);
+    routineAuditFlushTimer = null;
+  }
   return withWriteLock(async (db) => {
     const adminHash = await bcrypt.hash('admin1234', 10);
     db.asistencia = [];
@@ -6489,6 +6715,8 @@ export async function getResumenesAsistencia(filters?: {
 }
 
 const CIERRE_BACKUP_FILENAME_RE = /^cierre-[a-zA-Z0-9._-]+\.json$/;
+const FULL_BACKUP_FILENAME_RE = /^backup_eduasist_[a-zA-Z0-9._-]+\.json$/;
+const ANY_BACKUP_FILENAME_RE = /^(?:cierre-|backup_eduasist_)[a-zA-Z0-9._-]+\.json$/;
 
 function resolveConfinedBackupPath(filename: string): string {
   const safeName = String(filename || '').trim();
@@ -6497,9 +6725,9 @@ function resolveConfinedBackupPath(filename: string): string {
     safeName.includes('..') ||
     safeName.includes('/') ||
     safeName.includes('\\') ||
-    !CIERRE_BACKUP_FILENAME_RE.test(safeName)
+    !ANY_BACKUP_FILENAME_RE.test(safeName)
   ) {
-    throw new Error('Nombre de archivo de respaldo de cierre inválido.');
+    throw new Error('Nombre de archivo de respaldo inválido.');
   }
   const baseDir = path.resolve(BACKUPS_DIR);
   const resolved = path.resolve(baseDir, safeName);

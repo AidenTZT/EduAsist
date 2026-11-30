@@ -167,6 +167,12 @@ self.addEventListener('notificationclick', (event) => {
         for (const client of windowClients) {
           if ('focus' in client) {
             return client.focus().then((focused) => {
+              if (focused && typeof focused.postMessage === 'function') {
+                focused.postMessage({
+                  type: 'EDUASIST_OPEN_REPRESENTANTE_PORTAL',
+                  url: targetUrl,
+                });
+              }
               if (focused && 'navigate' in focused && typeof focused.navigate === 'function') {
                 return focused.navigate(targetUrl).catch(() => focused);
               }

@@ -78,18 +78,33 @@ function setStoredToken(token: string | null): void {
   }
 }
 
-async function apiFetch<T>(
-  path: string,
-  options: RequestInit = {}
-): Promise<T> {
+function buildAuthHeaders(headersInit?: HeadersInit, body?: BodyInit | null): Headers {
   const token = getStoredToken();
-  const headers = new Headers(options.headers || {});
-  if (!headers.has('Content-Type') && options.body && !(options.body instanceof FormData)) {
+  const headers = new Headers(headersInit || {});
+  if (!headers.has('Content-Type') && body && !(body instanceof FormData)) {
     headers.set('Content-Type', 'application/json');
   }
   if (token && !headers.has('Authorization')) {
     headers.set('Authorization', `Bearer ${token}`);
   }
+  return headers;
+}
+
+function notifyUnauthorized(): void {
+  try {
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('eduasist:unauthorized'));
+    }
+  } catch {
+    // Ignorar en entornos sin window
+  }
+}
+
+async function apiFetch<T>(
+  path: string,
+  options: RequestInit = {}
+): Promise<T> {
+  const headers = buildAuthHeaders(options.headers, options.body);
 
   const method = (options.method || 'GET').toUpperCase();
   const res = await fetch(`/api${path}`, {
@@ -101,6 +116,9 @@ async function apiFetch<T>(
 
   if (res.status === 401 && path !== '/auth/login') {
     setStoredToken(null);
+    if (path !== '/auth/me') {
+      notifyUnauthorized();
+    }
   }
 
   const text = await res.text();
@@ -960,17 +978,18 @@ export async function downloadBackupByLogId(
   logId: number,
   fallbackFilename?: string | null
 ): Promise<string> {
-  const token = getStoredToken();
-  const headers = new Headers();
-  if (token) {
-    headers.set('Authorization', `Bearer ${token}`);
-  }
+  const headers = buildAuthHeaders();
 
   const res = await fetch(`/api/backup/logs/${logId}/download`, {
     method: 'GET',
     headers,
     credentials: 'include',
   });
+
+  if (res.status === 401) {
+    setStoredToken(null);
+    notifyUnauthorized();
+  }
 
   if (!res.ok) {
     let message = `Error HTTP ${res.status}`;

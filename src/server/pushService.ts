@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import fs from 'fs';
 import https from 'https';
 import path from 'path';
@@ -79,8 +80,10 @@ function isValidVapidKeyPair(publicKey?: string, privateKey?: string): boolean {
     if (pubBuf.length !== 65 || pubBuf[0] !== 0x04 || privBuf.length !== 32) {
       return false;
     }
-    webPush.setVapidDetails('mailto:notificaciones@eduasist.edu', publicKey.trim(), privateKey.trim());
-    return true;
+    const ecdh = crypto.createECDH('prime256v1');
+    ecdh.setPrivateKey(privBuf);
+    const derivedPub = ecdh.getPublicKey();
+    return Buffer.compare(derivedPub, pubBuf) === 0;
   } catch {
     return false;
   }

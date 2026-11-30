@@ -76,13 +76,34 @@ export const SuplenciasPanel: React.FC<SuplenciasPanelProps> = ({
     [staffUsers]
   );
 
-  const eligibleTitulares = useMemo(
-    () =>
-      staffUsers
-        .filter((u) => u.rol === 'docente' && u.activo !== false)
-        .sort((a, b) => `${a.nombre} ${a.apellidos}`.localeCompare(`${b.nombre} ${b.apellidos}`)),
-    [staffUsers]
-  );
+  const allowedAnoIdSet = useMemo(() => new Set(anos.map((a) => a.idAno)), [anos]);
+
+  const [modalOpen, setModalOpen] = useState<boolean>(false);
+  const [editingSuplencia, setEditingSuplencia] = useState<SuplenciaDocente | null>(null);
+
+  const eligibleTitulares = useMemo(() => {
+    const baseTitulares = staffUsers.filter((u) => u.rol === 'docente' && u.activo !== false);
+    const scoped = isCoordinadorSeccional
+      ? baseTitulares.filter((u) => {
+          if (editingSuplencia && editingSuplencia.idDocenteTitular === u.id) return true;
+          const titMatIds = new Set(
+            docenteMaterias.filter((dm) => dm.idUsuario === u.id).map((dm) => dm.idMateria)
+          );
+          if (titMatIds.size === 0) return false;
+          return materias.some((m) => titMatIds.has(m.idMateria) && allowedAnoIdSet.has(m.idAno));
+        })
+      : baseTitulares;
+    return scoped.sort((a, b) =>
+      `${a.nombre} ${a.apellidos}`.localeCompare(`${b.nombre} ${b.apellidos}`)
+    );
+  }, [
+    staffUsers,
+    isCoordinadorSeccional,
+    docenteMaterias,
+    materias,
+    allowedAnoIdSet,
+    editingSuplencia,
+  ]);
 
   const [horarios, setHorarios] = useState<Horario[]>([]);
   const [reloading, setReloading] = useState<boolean>(false);
@@ -99,12 +120,51 @@ export const SuplenciasPanel: React.FC<SuplenciasPanelProps> = ({
     loadHorariosList().catch(() => {});
   }, [docenteMaterias, loadHorariosList]);
 
+  const getTitularSubjects = useCallback(
+    (titularId: number): Materia[] => {
+      if (!titularId) return [];
+      const materiaIds = new Set(
+        docenteMaterias.filter((dm) => dm.idUsuario === titularId).map((dm) => dm.idMateria)
+      );
+      return materias
+        .filter((m) => materiaIds.has(m.idMateria))
+        .sort((a, b) => {
+          if (a.idAno !== b.idAno) return a.idAno - b.idAno;
+          return a.nombreMateria.localeCompare(b.nombreMateria);
+        });
+    },
+    [docenteMaterias, materias]
+  );
+
+  const getTitularScheduledSections = useCallback(
+    (titularId: number): Seccion[] => {
+      if (!titularId) return [];
+      const titMateriaIds = new Set(
+        docenteMaterias.filter((dm) => dm.idUsuario === titularId).map((dm) => dm.idMateria)
+      );
+      const secIds = new Set(
+        horarios
+          .filter(
+            (h) =>
+              h.idDocente === titularId ||
+              (!h.idDocente && titMateriaIds.has(h.idMateria))
+          )
+          .map((h) => h.idSeccion)
+      );
+      return secciones
+        .filter((s) => secIds.has(s.idSeccion))
+        .sort((a, b) => {
+          if (a.idAno !== b.idAno) return a.idAno - b.idAno;
+          return a.nombreSeccion.localeCompare(b.nombreSeccion);
+        });
+    },
+    [docenteMaterias, horarios, secciones]
+  );
+
   const [searchTerm, setSearchTerm] = useState<string>('');
   const [estadoFiltro, setEstadoFiltro] = useState<'todas' | 'activas' | 'inactivas'>('todas');
   const [filterSuplenteId, setFilterSuplenteId] = useState<number>(0);
 
-  const [modalOpen, setModalOpen] = useState<boolean>(false);
-  const [editingSuplencia, setEditingSuplencia] = useState<SuplenciaDocente | null>(null);
   const [form, setForm] = useState({
     idSuplente: 0,
     idDocenteTitular: 0,
@@ -120,6 +180,7 @@ export const SuplenciasPanel: React.FC<SuplenciasPanelProps> = ({
   const [saving, setSaving] = useState<boolean>(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [modalError, setModalError] = useState<string | null>(null);
 
   const handleReloadSuplencias = async () => {
     setReloading(true);
@@ -136,27 +197,9 @@ export const SuplenciasPanel: React.FC<SuplenciasPanelProps> = ({
     }
   };
 
-  const allowedAnoIdSet = useMemo(() => new Set(anos.map((a) => a.idAno)), [anos]);
-
-  const getTitularSubjects = (idTitular: number): Materia[] => {
-    const matIds = new Set(
-      docenteMaterias.filter((dm) => dm.idUsuario === idTitular).map((dm) => dm.idMateria)
-    );
-    return materias.filter((m) => matIds.has(m.idMateria));
-  };
-
-  const getTitularScheduledSections = (idTitular: number): Seccion[] => {
-    const titMatIds = new Set(
-      docenteMaterias.filter((dm) => dm.idUsuario === idTitular).map((dm) => dm.idMateria)
-    );
-    const secIds = new Set(
-      horarios.filter((h) => titMatIds.has(h.idMateria)).map((h) => h.idSeccion)
-    );
-    return secciones.filter((s) => secIds.has(s.idSeccion));
-  };
-
   const openCreateModal = (preselectedSuplenteId?: number) => {
     setFeedback(null);
+    setModalError(null);
     setEditingSuplencia(null);
     const activeSuplentes = eligibleSuplentes.filter((s) => s.activo !== false);
     const defaultSupId =
@@ -182,6 +225,7 @@ export const SuplenciasPanel: React.FC<SuplenciasPanelProps> = ({
 
   const openEditModal = (sup: SuplenciaDocente) => {
     setFeedback(null);
+    setModalError(null);
     setEditingSuplencia(sup);
     const isFull = Boolean(sup.alcanceCompleto || sup.idMateria == null);
     const titSubjects = getTitularSubjects(sup.idDocenteTitular);
@@ -222,25 +266,17 @@ export const SuplenciasPanel: React.FC<SuplenciasPanelProps> = ({
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    setModalError(null);
     if (!form.idSuplente || !form.idDocenteTitular) {
-      setFeedback({
-        type: 'error',
-        text: 'Debe seleccionar el Docente Suplente y el Docente Titular al cual va a sustituir.',
-      });
+      setModalError('Debe seleccionar el Docente Suplente y el Docente Titular al cual va a sustituir.');
       return;
     }
     if (!form.alcanceCompleto && !form.idMateria) {
-      setFeedback({
-        type: 'error',
-        text: 'Seleccione una materia específica o active "Todas las materias del titular".',
-      });
+      setModalError('Seleccione una materia específica o active "Todas las materias del titular".');
       return;
     }
     if (form.fechaInicio && form.fechaFin && form.fechaInicio > form.fechaFin) {
-      setFeedback({
-        type: 'error',
-        text: 'La fecha de inicio no puede ser posterior a la fecha de fin.',
-      });
+      setModalError('La fecha de inicio no puede ser posterior a la fecha de fin.');
       return;
     }
 
@@ -286,7 +322,7 @@ export const SuplenciasPanel: React.FC<SuplenciasPanelProps> = ({
       setEditingSuplencia(null);
       await onRefreshData();
     } catch (err: any) {
-      setFeedback({ type: 'error', text: err.message || 'No se pudo guardar la suplencia.' });
+      setModalError(err.message || 'No se pudo guardar la suplencia.');
     } finally {
       setSaving(false);
     }
@@ -853,6 +889,13 @@ export const SuplenciasPanel: React.FC<SuplenciasPanelProps> = ({
                 <X className="w-5 h-5" />
               </button>
             </div>
+
+            {modalError && (
+              <div className="mb-4 p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-xs font-semibold text-rose-700 dark:text-rose-300 flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{modalError}</span>
+              </div>
+            )}
 
             <form onSubmit={handleSave} className="space-y-4">
               {/* Selección Suplente + Titular */}

@@ -15,6 +15,8 @@ import {
   Lock,
   Sparkles,
   HardDriveDownload,
+  ChevronLeft,
+  ChevronRight,
 } from 'lucide-react';
 import type {
   Usuario,
@@ -32,6 +34,7 @@ import {
   fetchCierreBackupSnapshot,
 } from '../lib/api.ts';
 import { ReloadTableButton } from './ReloadTableButton.tsx';
+import { formatDateTimeCaracas, getLocalTodayDateString } from '../lib/utils.ts';
 
 interface DataLifecycleManagerProps {
   currentUser: Usuario | null;
@@ -84,6 +87,7 @@ export const DataLifecycleManager: React.FC<DataLifecycleManagerProps> = ({
   const [executingClosure, setExecutingClosure] = useState<boolean>(false);
   const [showClosureModal, setShowClosureModal] = useState<boolean>(false);
   const [closureConfirmText, setClosureConfirmText] = useState<string>('');
+  const [closureModalError, setClosureModalError] = useState<string | null>(null);
   const [lastSnapshot, setLastSnapshot] = useState<{
     filename: string;
     snapshot: CierreAnioEscolarSnapshot;
@@ -141,6 +145,7 @@ export const DataLifecycleManager: React.FC<DataLifecycleManagerProps> = ({
   const [loadingRetentionPreview, setLoadingRetentionPreview] = useState<boolean>(false);
   const [executingRetention, setExecutingRetention] = useState<boolean>(false);
   const [showRetentionModal, setShowRetentionModal] = useState<boolean>(false);
+  const [retentionModalError, setRetentionModalError] = useState<string | null>(null);
 
   const retentionReqIdRef = useRef<number>(0);
 
@@ -179,6 +184,7 @@ export const DataLifecycleManager: React.FC<DataLifecycleManagerProps> = ({
   const [loadingResumenes, setLoadingResumenes] = useState<boolean>(false);
   const [resumenSearch, setResumenSearch] = useState<string>('');
   const [resumenAnioFilter, setResumenAnioFilter] = useState<string>('');
+  const [resumenPage, setResumenPage] = useState<number>(1);
 
   const loadClosurePreview = useCallback(async () => {
     if (!isDirector) return;
@@ -357,25 +363,17 @@ export const DataLifecycleManager: React.FC<DataLifecycleManagerProps> = ({
   };
 
   const handleConfirmClosure = async () => {
+    setClosureModalError(null);
     if (!isClosurePreviewSynced) {
-      setFeedback({
-        type: 'error',
-        text: 'La vista previa está recalculándose o desactualizada. Espere a que coincida con los parámetros actuales.',
-      });
+      setClosureModalError('La vista previa está recalculándose o desactualizada. Espere a que coincida con los parámetros actuales.');
       return;
     }
     if (isNuevoAnoSameAsActive) {
-      setFeedback({
-        type: 'error',
-        text: 'El nuevo año lectivo coincide con el año activo actual. Indique un período distinto o déjelo vacío.',
-      });
+      setClosureModalError('El nuevo año lectivo coincide con el año activo actual. Indique un período distinto o déjelo vacío.');
       return;
     }
     if (closureConfirmText.trim().toUpperCase() !== 'COMPACTAR') {
-      setFeedback({
-        type: 'error',
-        text: 'Debe escribir la palabra COMPACTAR exactamente para confirmar el cierre y compactación.',
-      });
+      setClosureModalError('Debe escribir la palabra COMPACTAR exactamente para confirmar el cierre y compactación.');
       return;
     }
 
@@ -395,12 +393,13 @@ export const DataLifecycleManager: React.FC<DataLifecycleManagerProps> = ({
       if (res.respaldoSnapshot) {
         const filename =
           res.respaldoArchivoId ||
-          `cierre_anio_eduasist_${(anioObjetivo || res.metricas.anoLectivoActivoActual || 'historico').replace(/[^a-zA-Z0-9_-]/g, '-')}_${new Date().toISOString().split('T')[0]}.json`;
+          `cierre_anio_eduasist_${(anioObjetivo || res.metricas.anoLectivoActivoActual || 'historico').replace(/[^a-zA-Z0-9_-]/g, '-')}_${getLocalTodayDateString()}.json`;
         downloadJsonFile(res.respaldoSnapshot, filename);
         setLastSnapshot({ filename, snapshot: res.respaldoSnapshot });
       }
 
       setShowClosureModal(false);
+      setClosureModalError(null);
       setClosureConfirmText('');
       setNuevoAnoLectivo('');
       setSelectedLapsoIds([]);
@@ -412,21 +411,16 @@ export const DataLifecycleManager: React.FC<DataLifecycleManagerProps> = ({
       await Promise.all([loadClosurePreview(), loadResumenes(), loadServerBackups()]);
       await onDataChanged?.();
     } catch (err: any) {
-      setFeedback({
-        type: 'error',
-        text: err?.message || 'Error al ejecutar el cierre de año lectivo y compactación.',
-      });
+      setClosureModalError(err?.message || 'Error al ejecutar el cierre de año lectivo y compactación.');
     } finally {
       setExecutingClosure(false);
     }
   };
 
   const handleConfirmRetentionCleanup = async () => {
+    setRetentionModalError(null);
     if (!isRetentionPreviewSynced) {
-      setFeedback({
-        type: 'error',
-        text: 'La vista previa de retención aún no está sincronizada con los parámetros actuales.',
-      });
+      setRetentionModalError('La vista previa de retención aún no está sincronizada con los parámetros actuales.');
       return;
     }
 
@@ -446,6 +440,7 @@ export const DataLifecycleManager: React.FC<DataLifecycleManagerProps> = ({
         confirmado: true,
       });
       setShowRetentionModal(false);
+      setRetentionModalError(null);
       setFeedback({
         type: 'success',
         text: res.mensaje,
@@ -453,10 +448,7 @@ export const DataLifecycleManager: React.FC<DataLifecycleManagerProps> = ({
       await loadRetentionPreview();
       await onDataChanged?.();
     } catch (err: any) {
-      setFeedback({
-        type: 'error',
-        text: err?.message || 'Error al ejecutar limpieza de datos antiguos.',
-      });
+      setRetentionModalError(err?.message || 'Error al ejecutar limpieza de datos antiguos.');
     } finally {
       setExecutingRetention(false);
     }
@@ -481,6 +473,18 @@ export const DataLifecycleManager: React.FC<DataLifecycleManagerProps> = ({
       return nombre.includes(term) || cedula.includes(term) || lapso.includes(term);
     });
   }, [resumenes, resumenSearch, resumenAnioFilter]);
+
+  const RESUMEN_PAGE_SIZE = 15;
+  const totalResumenPages = Math.max(1, Math.ceil(filteredResumenes.length / RESUMEN_PAGE_SIZE));
+  const safeResumenPage = Math.min(resumenPage, totalResumenPages);
+  const paginatedResumenes = useMemo(() => {
+    const start = (safeResumenPage - 1) * RESUMEN_PAGE_SIZE;
+    return filteredResumenes.slice(start, start + RESUMEN_PAGE_SIZE);
+  }, [filteredResumenes, safeResumenPage]);
+
+  useEffect(() => {
+    setResumenPage(1);
+  }, [resumenSearch, resumenAnioFilter]);
 
   if (!isDirector) {
     return (
@@ -751,6 +755,7 @@ export const DataLifecycleManager: React.FC<DataLifecycleManagerProps> = ({
               type="button"
               onClick={() => {
                 setClosureConfirmText('');
+                setClosureModalError(null);
                 setShowClosureModal(true);
               }}
               disabled={
@@ -787,7 +792,7 @@ export const DataLifecycleManager: React.FC<DataLifecycleManagerProps> = ({
                     </p>
                     <p className="text-[11px] font-mono text-slate-500 dark:text-zinc-400">
                       {(b.sizeBytes / 1024).toFixed(1)} KB ·{' '}
-                      {new Date(b.createdAt).toLocaleString('es-VE')}
+                      {formatDateTimeCaracas(b.createdAt)}
                     </p>
                   </div>
                   <button
@@ -1041,7 +1046,10 @@ export const DataLifecycleManager: React.FC<DataLifecycleManagerProps> = ({
         <div className="flex justify-end pt-2 border-t border-slate-100 dark:border-[#27272A]">
           <button
             type="button"
-            onClick={() => setShowRetentionModal(true)}
+            onClick={() => {
+              setRetentionModalError(null);
+              setShowRetentionModal(true);
+            }}
             disabled={
               executingRetention ||
               !isRetentionPreviewSynced ||
@@ -1121,76 +1129,107 @@ export const DataLifecycleManager: React.FC<DataLifecycleManagerProps> = ({
             </p>
           </div>
         ) : (
-          <div className="overflow-x-auto border border-slate-200 dark:border-[#27272A] rounded-xl">
-            <table className="w-full text-left border-collapse text-xs">
-              <thead>
-                <tr className="bg-slate-50 dark:bg-[#181818] border-b border-slate-200 dark:border-[#27272A] text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                  <th className="py-2.5 px-3">Estudiante</th>
-                  <th className="py-2.5 px-3">Estado</th>
-                  <th className="py-2.5 px-3">Año Lectivo / Lapso</th>
-                  <th className="py-2.5 px-3 text-center">Total</th>
-                  <th className="py-2.5 px-3 text-center text-emerald-600 dark:text-emerald-400">Pres.</th>
-                  <th className="py-2.5 px-3 text-center text-amber-600 dark:text-amber-400">Tardes</th>
-                  <th className="py-2.5 px-3 text-center text-rose-600 dark:text-rose-400">Aus.</th>
-                  <th className="py-2.5 px-3 text-center text-indigo-600 dark:text-indigo-400">Just./Rep.</th>
-                  <th className="py-2.5 px-3 text-right">% Asist.</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-[#27272A]">
-                {filteredResumenes.map((r) => (
-                  <tr key={r.idResumen} className="hover:bg-slate-50/70 dark:hover:bg-[#181818]/70">
-                    <td className="py-2.5 px-3">
-                      <div className="font-bold text-slate-900 dark:text-[#F4F4F5]">
-                        {r.estudianteNombre || `ID #${r.estudianteId}`}
-                      </div>
-                      <div className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
-                        {r.estudianteCedula || '--'}
-                      </div>
-                    </td>
-                    <td className="py-2.5 px-3">
-                      <span
-                        className={`inline-block px-2 py-0.5 rounded-md font-bold text-[10px] ${
-                          r.estadoAcademico === 'EGRESADO'
-                            ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800'
-                            : r.estadoAcademico === 'RETIRADO'
-                            ? 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800'
-                            : 'bg-slate-100 dark:bg-[#181818] text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-[#27272A]'
-                        }`}
-                      >
-                        {r.estadoAcademico || 'ACTIVO'}
-                      </span>
-                    </td>
-                    <td className="py-2.5 px-3">
-                      <div className="font-mono font-bold text-slate-800 dark:text-slate-200">
-                        {r.anioLectivo}
-                      </div>
-                      <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                        {r.lapsoNombre || r.nombreNivel || 'General'}
-                      </div>
-                    </td>
-                    <td className="py-2.5 px-3 text-center font-mono font-bold tabular-nums">
-                      {r.totalRegistros}
-                    </td>
-                    <td className="py-2.5 px-3 text-center font-mono font-bold text-emerald-600 dark:text-emerald-400 tabular-nums">
-                      {r.presentes}
-                    </td>
-                    <td className="py-2.5 px-3 text-center font-mono font-bold text-amber-600 dark:text-amber-400 tabular-nums">
-                      {r.tardes}
-                    </td>
-                    <td className="py-2.5 px-3 text-center font-mono font-bold text-rose-600 dark:text-rose-400 tabular-nums">
-                      {r.ausentes}
-                    </td>
-                    <td className="py-2.5 px-3 text-center font-mono font-bold text-indigo-600 dark:text-indigo-400 tabular-nums">
-                      {r.justificados + r.reposoMedico}
-                    </td>
-                    <td className="py-2.5 px-3 text-right font-mono font-black text-slate-900 dark:text-[#F4F4F5] tabular-nums">
-                      {r.porcentajeAsistencia.toFixed(1)}%
-                    </td>
+          <>
+            <div className="overflow-x-auto border border-slate-200 dark:border-[#27272A] rounded-xl">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="bg-slate-50 dark:bg-[#181818] border-b border-slate-200 dark:border-[#27272A] text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    <th className="py-2.5 px-3">Estudiante</th>
+                    <th className="py-2.5 px-3">Estado</th>
+                    <th className="py-2.5 px-3">Año Lectivo / Lapso</th>
+                    <th className="py-2.5 px-3 text-center">Total</th>
+                    <th className="py-2.5 px-3 text-center text-emerald-600 dark:text-emerald-400">Pres.</th>
+                    <th className="py-2.5 px-3 text-center text-amber-600 dark:text-amber-400">Tardes</th>
+                    <th className="py-2.5 px-3 text-center text-rose-600 dark:text-rose-400">Aus.</th>
+                    <th className="py-2.5 px-3 text-center text-indigo-600 dark:text-indigo-400">Just./Rep.</th>
+                    <th className="py-2.5 px-3 text-right">% Asist.</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-[#27272A]">
+                  {paginatedResumenes.map((r) => (
+                    <tr key={r.idResumen} className="hover:bg-slate-50/70 dark:hover:bg-[#181818]/70">
+                      <td className="py-2.5 px-3">
+                        <div className="font-bold text-slate-900 dark:text-[#F4F4F5]">
+                          {r.estudianteNombre || `ID #${r.estudianteId}`}
+                        </div>
+                        <div className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                          {r.estudianteCedula || '--'}
+                        </div>
+                      </td>
+                      <td className="py-2.5 px-3">
+                        <span
+                          className={`inline-block px-2 py-0.5 rounded-md font-bold text-[10px] ${
+                            r.estadoAcademico === 'EGRESADO'
+                              ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800'
+                              : r.estadoAcademico === 'RETIRADO'
+                              ? 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800'
+                              : 'bg-slate-100 dark:bg-[#181818] text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-[#27272A]'
+                          }`}
+                        >
+                          {r.estadoAcademico || 'ACTIVO'}
+                        </span>
+                      </td>
+                      <td className="py-2.5 px-3">
+                        <div className="font-mono font-bold text-slate-800 dark:text-slate-200">
+                          {r.anioLectivo}
+                        </div>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                          {r.lapsoNombre || r.nombreNivel || 'General'}
+                        </div>
+                      </td>
+                      <td className="py-2.5 px-3 text-center font-mono font-bold tabular-nums">
+                        {r.totalRegistros}
+                      </td>
+                      <td className="py-2.5 px-3 text-center font-mono font-bold text-emerald-600 dark:text-emerald-400 tabular-nums">
+                        {r.presentes}
+                      </td>
+                      <td className="py-2.5 px-3 text-center font-mono font-bold text-amber-600 dark:text-amber-400 tabular-nums">
+                        {r.tardes}
+                      </td>
+                      <td className="py-2.5 px-3 text-center font-mono font-bold text-rose-600 dark:text-rose-400 tabular-nums">
+                        {r.ausentes}
+                      </td>
+                      <td className="py-2.5 px-3 text-center font-mono font-bold text-indigo-600 dark:text-indigo-400 tabular-nums">
+                        {r.justificados + r.reposoMedico}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono font-black text-slate-900 dark:text-[#F4F4F5] tabular-nums">
+                        {r.porcentajeAsistencia.toFixed(1)}%
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            {filteredResumenes.length > RESUMEN_PAGE_SIZE && (
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-[#27272A] text-xs">
+                <p className="text-slate-500 dark:text-slate-400">
+                  Página <strong className="text-slate-800 dark:text-slate-200">{safeResumenPage}</strong> de{' '}
+                  <strong className="text-slate-800 dark:text-slate-200">{totalResumenPages}</strong> ({filteredResumenes.length} resúmenes)
+                </p>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setResumenPage((p) => Math.max(1, p - 1))}
+                    disabled={safeResumenPage <= 1}
+                    className="px-3 py-1.5 rounded-xl text-xs font-bold bg-slate-100 dark:bg-[#181818] hover:bg-slate-200 dark:hover:bg-[#202024] text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-[#27272A] flex items-center gap-1 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                  >
+                    <ChevronLeft className="w-3.5 h-3.5" />
+                    <span>Anterior</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setResumenPage((p) => Math.min(totalResumenPages, p + 1))}
+                    disabled={safeResumenPage >= totalResumenPages}
+                    className="px-3 py-1.5 rounded-xl text-xs font-bold bg-slate-100 dark:bg-[#181818] hover:bg-slate-200 dark:hover:bg-[#202024] text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-[#27272A] flex items-center gap-1 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                  >
+                    <span>Siguiente</span>
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            )}
+          </>
         )}
       </div>
 
@@ -1222,6 +1261,13 @@ export const DataLifecycleManager: React.FC<DataLifecycleManagerProps> = ({
               </div>
             </div>
 
+            {closureModalError && (
+              <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-xs font-semibold text-rose-700 dark:text-rose-300 flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{closureModalError}</span>
+              </div>
+            )}
+
             <div className="space-y-1.5">
               <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
                 Escriba <span className="text-indigo-600 dark:text-indigo-400 font-mono">COMPACTAR</span> para confirmar:
@@ -1240,6 +1286,7 @@ export const DataLifecycleManager: React.FC<DataLifecycleManagerProps> = ({
                 type="button"
                 onClick={() => {
                   setShowClosureModal(false);
+                  setClosureModalError(null);
                   setClosureConfirmText('');
                 }}
                 disabled={executingClosure}
@@ -1279,6 +1326,13 @@ export const DataLifecycleManager: React.FC<DataLifecycleManagerProps> = ({
               </h3>
             </div>
 
+            {retentionModalError && (
+              <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-xs font-semibold text-rose-700 dark:text-rose-300 flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{retentionModalError}</span>
+              </div>
+            )}
+
             <div className="bg-slate-50 dark:bg-[#181818] p-3.5 rounded-2xl border border-slate-200 dark:border-[#27272A] font-mono text-[11px] space-y-1 text-slate-700 dark:text-slate-300">
               <p>• Suscripciones Push a eliminar: {previewRetention.pushEliminadas}</p>
               <p>• Suscripciones Push protegidas: {previewRetention.pushConservadas}</p>
@@ -1293,7 +1347,10 @@ export const DataLifecycleManager: React.FC<DataLifecycleManagerProps> = ({
             <div className="flex items-center justify-end space-x-3 pt-3 border-t border-slate-100 dark:border-[#27272A]">
               <button
                 type="button"
-                onClick={() => setShowRetentionModal(false)}
+                onClick={() => {
+                  setShowRetentionModal(false);
+                  setRetentionModalError(null);
+                }}
                 disabled={executingRetention}
                 className="px-4 py-2 rounded-xl text-xs font-bold text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white cursor-pointer"
               >

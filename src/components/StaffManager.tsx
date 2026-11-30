@@ -39,7 +39,7 @@ import {
   toggleSuplencia,
   deleteSuplencia,
 } from '../lib/api.ts';
-import { validateNoNumbersInName } from '../lib/validation.ts';
+import { isValidCedula, validateNoNumbersInName } from '../lib/validation.ts';
 import { formatCedula } from '../lib/utils.ts';
 import { ReloadTableButton } from './ReloadTableButton.tsx';
 
@@ -246,9 +246,12 @@ export const StaffManager: React.FC<StaffManagerProps> = ({
   };
 
   const handleDeleteQuickSuplencia = async (idSuplencia: number) => {
+    if (deletingQuickSuplenciaId === idSuplencia) return;
+    setDeletingQuickSuplenciaId(idSuplencia);
     setSuplenciaModalMsg(null);
     try {
       await deleteSuplencia(idSuplencia);
+      setConfirmDeleteQuickSuplenciaId(null);
       setSuplenciaModalMsg({ type: 'success', text: 'Suplencia eliminada.' });
       await onRefreshData();
     } catch (err: any) {
@@ -256,11 +259,14 @@ export const StaffManager: React.FC<StaffManagerProps> = ({
         type: 'error',
         text: err.message || 'No se pudo eliminar la suplencia.',
       });
+    } finally {
+      setDeletingQuickSuplenciaId(null);
     }
   };
 
   const openModal = (userToEdit?: Usuario) => {
     setMessage(null);
+    setModalError(null);
     setValidationErrors({});
     setShowPassword(false);
     if (userToEdit) {
@@ -323,12 +329,21 @@ export const StaffManager: React.FC<StaffManagerProps> = ({
   };
 
   const [confirmDeleteUserId, setConfirmDeleteUserId] = useState<number | null>(null);
+  const [deletingUserId, setDeletingUserId] = useState<number | null>(null);
+  const [modalError, setModalError] = useState<string | null>(null);
+  const [confirmDeleteQuickSuplenciaId, setConfirmDeleteQuickSuplenciaId] = useState<number | null>(null);
+  const [deletingQuickSuplenciaId, setDeletingQuickSuplenciaId] = useState<number | null>(null);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
 
     const nombreCheck = validateNoNumbersInName(form.nombre, 'Nombre');
     const apellidosCheck = validateNoNumbersInName(form.apellidos, 'Apellidos');
+    const cedulaTrim = form.cedula.trim();
+    const cedulaErr =
+      cedulaTrim.length > 0 && !isValidCedula(cedulaTrim)
+        ? 'Ingrese una cédula válida (6 a 9 dígitos, ej: V-11234567).'
+        : '';
     const usuarioTrim = form.usuario.trim();
     const usuarioErr =
       usuarioTrim.length > 0 && usuarioTrim.length < 3
@@ -346,10 +361,11 @@ export const StaffManager: React.FC<StaffManagerProps> = ({
         ? 'Debe asignar al menos un año escolar al Coordinador Seccional.'
         : '';
 
-    if (!nombreCheck.valid || !apellidosCheck.valid || usuarioErr || passwordErr || anosErr) {
+    if (!nombreCheck.valid || !apellidosCheck.valid || cedulaErr || usuarioErr || passwordErr || anosErr) {
       setValidationErrors({
         nombre: nombreCheck.error || '',
         apellidos: apellidosCheck.error || '',
+        cedula: cedulaErr,
         usuario: usuarioErr,
         password: passwordErr,
         anosAsignados: anosErr,
@@ -358,6 +374,7 @@ export const StaffManager: React.FC<StaffManagerProps> = ({
     }
 
     setSaving(true);
+    setModalError(null);
     setMessage(null);
 
     try {
@@ -394,7 +411,7 @@ export const StaffManager: React.FC<StaffManagerProps> = ({
       setModalOpen(false);
       await onRefreshData();
     } catch (err: any) {
-      setMessage({ type: 'error', text: err.message || 'Error al guardar usuario' });
+      setModalError(err.message || 'Error al guardar usuario');
     } finally {
       setSaving(false);
     }
@@ -440,6 +457,8 @@ export const StaffManager: React.FC<StaffManagerProps> = ({
       return;
     }
 
+    if (deletingUserId === user.id) return;
+    setDeletingUserId(user.id);
     try {
       await deleteUser(user.id);
       setConfirmDeleteUserId(null);
@@ -447,6 +466,8 @@ export const StaffManager: React.FC<StaffManagerProps> = ({
       await onRefreshData();
     } catch (err: any) {
       setMessage({ type: 'error', text: err.message || 'Error al eliminar usuario' });
+    } finally {
+      setDeletingUserId(null);
     }
   };
 
@@ -843,9 +864,19 @@ export const StaffManager: React.FC<StaffManagerProps> = ({
                     type="text"
                     placeholder="Ej: V-11234567"
                     value={form.cedula}
-                    onChange={(e) => setForm({ ...form, cedula: e.target.value })}
+                    onChange={(e) => {
+                      setForm({ ...form, cedula: e.target.value });
+                      if (validationErrors.cedula) {
+                        setValidationErrors((prev) => ({ ...prev, cedula: '' }));
+                      }
+                    }}
                     className="w-full bg-slate-50 dark:bg-[#181818] border border-slate-200 dark:border-[#27272A] text-slate-900 dark:text-[#F4F4F5] rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
                   />
+                  {validationErrors.cedula && (
+                    <p className="text-[11px] text-rose-600 dark:text-rose-400 mt-1 font-semibold">
+                      {validationErrors.cedula}
+                    </p>
+                  )}
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Teléfono</label>
@@ -1046,6 +1077,13 @@ export const StaffManager: React.FC<StaffManagerProps> = ({
                 El personal ingresa mediante <strong>usuario, correo o cédula</strong> junto con su contraseña cifrada con <strong>bcrypt</strong> en nuestra base de datos.
               </div>
 
+              {modalError && (
+                <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 text-rose-700 dark:text-rose-300 text-xs font-semibold flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>{modalError}</span>
+                </div>
+              )}
+
               <div className="flex justify-end space-x-2 pt-2 border-t border-slate-100 dark:border-[#27272A]">
                 <button
                   type="button"
@@ -1186,14 +1224,34 @@ export const StaffManager: React.FC<StaffManagerProps> = ({
                             >
                               {sup.activo ? 'Activa' : 'Inactiva'}
                             </button>
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteQuickSuplencia(sup.idSuplencia)}
-                              className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
-                              title="Eliminar suplencia"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
+                            {confirmDeleteQuickSuplenciaId === sup.idSuplencia ? (
+                              <div className="inline-flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  disabled={deletingQuickSuplenciaId === sup.idSuplencia}
+                                  onClick={() => handleDeleteQuickSuplencia(sup.idSuplencia)}
+                                  className="px-2 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[10px] font-bold cursor-pointer disabled:opacity-50"
+                                >
+                                  {deletingQuickSuplenciaId === sup.idSuplencia ? '...' : 'Borrar'}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteQuickSuplenciaId(null)}
+                                  className="px-1.5 py-1 rounded-lg bg-slate-200 dark:bg-[#27272A] text-slate-700 dark:text-slate-300 text-[10px] font-bold cursor-pointer"
+                                >
+                                  ✕
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteQuickSuplenciaId(sup.idSuplencia)}
+                                className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
+                                title="Eliminar suplencia"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
                           </div>
                         </div>
                       ))}

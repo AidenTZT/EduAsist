@@ -23,6 +23,7 @@ import {
 import { PWAInstallButton } from './PWAInstallButton.tsx';
 import { InstallPWAButton } from './InstallPWAButton.tsx';
 import type { Usuario, RolUsuario } from '../types.ts';
+import { getLocalNowTimeHHMMSS } from '../lib/utils.ts';
 
 type DocenteNavTab =
   | 'asistencia'
@@ -142,8 +143,7 @@ export const Navbar: React.FC<NavbarProps> = ({
 
   useEffect(() => {
     const updateClock = () => {
-      const now = new Date();
-      setServerTime(now.toLocaleTimeString('es-VE', { hour12: false }));
+      setServerTime(getLocalNowTimeHHMMSS());
     };
     updateClock();
     const interval = setInterval(updateClock, 1000);

@@ -40,7 +40,12 @@ import {
   fetchRecesos,
   verificarDiaNoLaborable,
 } from '../lib/api.ts';
-import { formatCedula, sortStudentsByCedula, getLocalTodayDateString } from '../lib/utils.ts';
+import {
+  formatCedula,
+  getLocalNowTimeHHMMSS,
+  getLocalTodayDateString,
+  sortStudentsByCedula,
+} from '../lib/utils.ts';
 import { SchoolScheduleStatusBanner } from './SchoolScheduleStatusBanner.tsx';
 import { QuickCardsView, type AttendanceRecordState } from './attendance/QuickCardsView.tsx';
 import { FocusedStudentView } from './attendance/FocusedStudentView.tsx';
@@ -379,6 +384,7 @@ export const AttendanceManager: React.FC<AttendanceManagerProps> = ({
   const [reloadingTable, setReloadingTable] = useState<boolean>(false);
   const preserveStatusAfterReloadRef = useRef<boolean>(false);
   const attendanceSeqRef = useRef<number>(0);
+  const lastContextKeyRef = useRef<string>('');
 
   // Load existing attendance
   useEffect(() => {
@@ -386,6 +392,9 @@ export const AttendanceManager: React.FC<AttendanceManagerProps> = ({
 
     let isMounted = true;
     const seq = ++attendanceSeqRef.current;
+    const contextKey = `${selectedAnoId}-${selectedSeccionId}-${selectedMateriaId}-${fecha}-${reloadTick}`;
+    const isSameContext = lastContextKeyRef.current === contextKey;
+
     const loadDayAttendance = async () => {
       if (!currentUser) return;
       setLoading(true);
@@ -403,44 +412,51 @@ export const AttendanceManager: React.FC<AttendanceManagerProps> = ({
 
         if (!isMounted || seq !== attendanceSeqRef.current) return;
 
-        const newMap: Record<
-          number,
-          {
-            estado: EstadoAsistencia;
-            horaEntrada: string;
-            isModified: boolean;
-            lockedByCoordination?: boolean;
-            motivoJustificacion?: string | null;
-            numeroJustificante?: string | null;
-          }
-        > = {};
+        const nowTime = getLocalNowTimeHHMMSS();
 
-        const nowTime = new Date().toTimeString().split(' ')[0];
+        setAttendanceMap((prev) => {
+          const newMap: Record<
+            number,
+            {
+              estado: EstadoAsistencia;
+              horaEntrada: string;
+              isModified: boolean;
+              lockedByCoordination?: boolean;
+              motivoJustificacion?: string | null;
+              numeroJustificante?: string | null;
+            }
+          > = {};
 
-        sortedStudents.forEach((student) => {
-          const found = records.find((r) => r.idEstudiante === student.idEstudiante);
-          if (found) {
-            const isCoordinatedLeave =
-              found.estado === 'Justificado' || found.estado === 'Reposo Médico';
-            newMap[student.idEstudiante] = {
-              estado: found.estado,
-              horaEntrada: found.horaEntrada,
-              isModified: false,
-              lockedByCoordination: isDocente && isCoordinatedLeave,
-              motivoJustificacion: found.motivoJustificacion ?? null,
-              numeroJustificante: found.numeroJustificante ?? null,
-            };
-          } else {
-            newMap[student.idEstudiante] = {
-              estado: 'Presente',
-              horaEntrada: nowTime,
-              isModified: false,
-              lockedByCoordination: false,
-            };
-          }
+          sortedStudents.forEach((student) => {
+            if (isSameContext && prev[student.idEstudiante]?.isModified) {
+              newMap[student.idEstudiante] = prev[student.idEstudiante];
+              return;
+            }
+            const found = records.find((r) => r.idEstudiante === student.idEstudiante);
+            if (found) {
+              const isCoordinatedLeave =
+                found.estado === 'Justificado' || found.estado === 'Reposo Médico';
+              newMap[student.idEstudiante] = {
+                estado: found.estado,
+                horaEntrada: found.horaEntrada,
+                isModified: false,
+                lockedByCoordination: isDocente && isCoordinatedLeave,
+                motivoJustificacion: found.motivoJustificacion ?? null,
+                numeroJustificante: found.numeroJustificante ?? null,
+              };
+            } else {
+              newMap[student.idEstudiante] = {
+                estado: 'Presente',
+                horaEntrada: nowTime,
+                isModified: false,
+                lockedByCoordination: false,
+              };
+            }
+          });
+
+          return newMap;
         });
-
-        setAttendanceMap(newMap);
+        lastContextKeyRef.current = contextKey;
       } catch (err: any) {
         if (!isMounted || seq !== attendanceSeqRef.current) return;
         if (err?.message?.includes('Acceso no autenticado') || !currentUser) {
@@ -488,7 +504,7 @@ export const AttendanceManager: React.FC<AttendanceManagerProps> = ({
             idSeccion: selectedSeccionId || undefined,
           }).then((records) => {
             if (seq !== attendanceSeqRef.current) return;
-            const nowTime = new Date().toTimeString().split(' ')[0];
+            const nowTime = getLocalNowTimeHHMMSS();
             const newMap: Record<number, AttendanceRecordState> = {};
             sortedStudents.forEach((student) => {
               const found = records.find((r) => r.idEstudiante === student.idEstudiante);
@@ -545,7 +561,7 @@ export const AttendanceManager: React.FC<AttendanceManagerProps> = ({
     if (isDocente && (estado === 'Justificado' || estado === 'Reposo Médico')) {
       return;
     }
-    const nowTime = new Date().toTimeString().split(' ')[0];
+    const nowTime = getLocalNowTimeHHMMSS();
     setAttendanceMap((prev) => ({
       ...prev,
       [idEstudiante]: {
@@ -577,7 +593,7 @@ export const AttendanceManager: React.FC<AttendanceManagerProps> = ({
     if (isDocente && (estado === 'Justificado' || estado === 'Reposo Médico')) {
       return;
     }
-    const nowTime = new Date().toTimeString().split(' ')[0];
+    const nowTime = getLocalNowTimeHHMMSS();
     const updated = { ...attendanceMap };
     sortedStudents.forEach((s) => {
       if (updated[s.idEstudiante]?.lockedByCoordination) {
@@ -618,7 +634,7 @@ export const AttendanceManager: React.FC<AttendanceManagerProps> = ({
       const recordsToSubmit = sortedStudents.map((s) => {
         const item = attendanceMap[s.idEstudiante] || {
           estado: 'Presente' as EstadoAsistencia,
-          horaEntrada: new Date().toTimeString().split(' ')[0],
+          horaEntrada: getLocalNowTimeHHMMSS(),
         };
         return {
           idEstudiante: s.idEstudiante,
@@ -654,15 +670,23 @@ export const AttendanceManager: React.FC<AttendanceManagerProps> = ({
     }
   };
 
-  const counts = {
-    total: sortedStudents.length,
-    presentes: Object.values(attendanceMap).filter((v) => v.estado === 'Presente').length,
-    tardes: Object.values(attendanceMap).filter((v) => v.estado === 'Tarde').length,
-    ausentes: Object.values(attendanceMap).filter((v) => v.estado === 'Ausente').length,
-    justificados: Object.values(attendanceMap).filter(
-      (v) => v.estado === 'Justificado' || v.estado === 'Reposo Médico'
-    ).length,
-  };
+  const counts = sortedStudents.reduce(
+    (acc, st) => {
+      const stEstado = attendanceMap[st.idEstudiante]?.estado || 'Presente';
+      if (stEstado === 'Presente') acc.presentes += 1;
+      else if (stEstado === 'Tarde') acc.tardes += 1;
+      else if (stEstado === 'Ausente') acc.ausentes += 1;
+      else if (stEstado === 'Justificado' || stEstado === 'Reposo Médico') acc.justificados += 1;
+      return acc;
+    },
+    {
+      total: sortedStudents.length,
+      presentes: 0,
+      tardes: 0,
+      ausentes: 0,
+      justificados: 0,
+    }
+  );
 
   if (!canTakeAttendance) {
     return (

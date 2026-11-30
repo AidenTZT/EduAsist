@@ -5,6 +5,7 @@ import { z, ZodError, type ZodSchema } from 'zod';
 
 // Regex estricto para validar nombres y apellidos venezolanos sin números
 export const NAME_REGEX = /^[A-Za-zÁÉÍÓÚáéíóúÑñÄËÏÖÜäëïöü\s'-]+$/;
+export const TIME_24H_REGEX = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
 
 const emptyToUndefined = (val: unknown) =>
   typeof val === 'string' && val.trim() === '' ? undefined : val;
@@ -171,7 +172,10 @@ export const asistenciaRecordItemSchema = z.object({
 export const asistenciaBatchSchema = z.object({
   idMateria: z.coerce.number().positive('ID de materia inválido'),
   fecha: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Formato de fecha inválido. Utilice YYYY-MM-DD'),
-  records: z.array(asistenciaRecordItemSchema).min(1, 'Debe enviar al menos un registro de estudiante'),
+  records: z
+    .array(asistenciaRecordItemSchema)
+    .min(1, 'Debe enviar al menos un registro de estudiante')
+    .max(200, 'No se pueden procesar más de 200 registros de estudiantes en un solo lote.'),
 });
 
 export const updateAsistenciaJustificacionSchema = z.object({
@@ -197,29 +201,44 @@ export const updateAsistenciaJustificacionSchema = z.object({
     .or(z.literal('')),
 });
 
-export const createHorarioSchema = z.object({
+const horarioBaseObject = z.object({
   idAno: z.coerce.number().int().positive(),
   idSeccion: z.coerce.number().int().positive(),
   idMateria: z.coerce.number().int().positive(),
   diaSemana: z.enum(['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes']),
-  horaInicio: z.string().regex(/^\d{2}:\d{2}$/, 'Formato HH:MM requerido para horaInicio'),
-  horaFin: z.string().regex(/^\d{2}:\d{2}$/, 'Formato HH:MM requerido para horaFin'),
+  horaInicio: z.string().regex(TIME_24H_REGEX, 'Formato 24h HH:MM requerido para horaInicio'),
+  horaFin: z.string().regex(TIME_24H_REGEX, 'Formato 24h HH:MM requerido para horaFin'),
   aula: z.string().trim().max(50).optional().nullable(),
   forceIgnoreConflict: z.boolean().optional(),
 });
 
-export const updateHorarioSchema = createHorarioSchema.partial();
-
-export const validateHorarioConflictSchema = z.object({
-  idHorario: z.preprocess(emptyToUndefined, z.coerce.number().int().positive().optional()),
-  idAno: z.coerce.number().int().positive(),
-  idSeccion: z.coerce.number().int().positive(),
-  idMateria: z.coerce.number().int().positive(),
-  diaSemana: z.enum(['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes']),
-  horaInicio: z.string().regex(/^\d{2}:\d{2}$/, 'Formato HH:MM requerido para horaInicio'),
-  horaFin: z.string().regex(/^\d{2}:\d{2}$/, 'Formato HH:MM requerido para horaFin'),
-  aula: z.string().trim().max(50).optional().nullable(),
+export const createHorarioSchema = horarioBaseObject.refine((d) => d.horaInicio < d.horaFin, {
+  message: 'La hora de culminación debe ser posterior a la hora de inicio.',
+  path: ['horaFin'],
 });
+
+export const updateHorarioSchema = horarioBaseObject
+  .partial()
+  .refine((d) => !d.horaInicio || !d.horaFin || d.horaInicio < d.horaFin, {
+    message: 'La hora de culminación debe ser posterior a la hora de inicio.',
+    path: ['horaFin'],
+  });
+
+export const validateHorarioConflictSchema = z
+  .object({
+    idHorario: z.preprocess(emptyToUndefined, z.coerce.number().int().positive().optional()),
+    idAno: z.coerce.number().int().positive(),
+    idSeccion: z.coerce.number().int().positive(),
+    idMateria: z.coerce.number().int().positive(),
+    diaSemana: z.enum(['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes']),
+    horaInicio: z.string().regex(TIME_24H_REGEX, 'Formato 24h HH:MM requerido para horaInicio'),
+    horaFin: z.string().regex(TIME_24H_REGEX, 'Formato 24h HH:MM requerido para horaFin'),
+    aula: z.string().trim().max(50).optional().nullable(),
+  })
+  .refine((d) => d.horaInicio < d.horaFin, {
+    message: 'La hora de culminación debe ser posterior a la hora de inicio.',
+    path: ['horaFin'],
+  });
 
 export const suggestSlotsSchema = z.object({
   idAno: z.coerce.number().int().positive(),
@@ -241,15 +260,25 @@ export const configuracionEntrySchema = z.object({
   descripcion: z.string().trim().max(300).optional().nullable(),
 });
 
-export const recesoSchema = z.object({
+const recesoBaseObject = z.object({
   nombre: z.string().trim().min(2, 'El nombre del receso es obligatorio'),
-  horaInicio: z.string().regex(/^\d{2}:\d{2}$/, 'Formato HH:MM requerido'),
-  horaFin: z.string().regex(/^\d{2}:\d{2}$/, 'Formato HH:MM requerido'),
+  horaInicio: z.string().regex(TIME_24H_REGEX, 'Formato 24h HH:MM requerido'),
+  horaFin: z.string().regex(TIME_24H_REGEX, 'Formato 24h HH:MM requerido'),
   activo: z.boolean().optional(),
   descripcion: z.string().trim().max(250).optional().nullable(),
 });
 
-export const updateRecesoSchema = recesoSchema.partial();
+export const recesoSchema = recesoBaseObject.refine((d) => d.horaInicio < d.horaFin, {
+  message: 'La hora de fin del receso debe ser posterior a la hora de inicio.',
+  path: ['horaFin'],
+});
+
+export const updateRecesoSchema = recesoBaseObject
+  .partial()
+  .refine((d) => !d.horaInicio || !d.horaFin || d.horaInicio < d.horaFin, {
+    message: 'La hora de fin del receso debe ser posterior a la hora de inicio.',
+    path: ['horaFin'],
+  });
 
 export const createAnoSchema = z.object({
   nombreNivel: z.string().trim().min(2, 'El nombre del nivel es obligatorio').max(80),
@@ -350,7 +379,7 @@ export const salidaSchema = z.object({
     .trim()
     .min(2, 'El nombre de la hora de salida es obligatorio')
     .max(80, 'El nombre no puede exceder los 80 caracteres'),
-  horaSalida: z.string().regex(/^\d{2}:\d{2}$/, 'Formato HH:MM requerido para la hora de salida'),
+  horaSalida: z.string().regex(TIME_24H_REGEX, 'Formato 24h HH:MM requerido para la hora de salida'),
   idAno: z.preprocess(
     (v) => (v === '' || v === null || v === undefined || Number(v) === 0 ? null : Number(v)),
     z.number().int().positive().nullable().optional()
@@ -633,9 +662,9 @@ export const pushUnsubscribeSchema = z.object({
 
 export const updateHorariosConfigSchema = z
   .object({
-    horaRecesoInicio: z.string().regex(/^\d{2}:\d{2}$/, 'Formato HH:MM requerido para inicio de receso'),
-    horaRecesoFin: z.string().regex(/^\d{2}:\d{2}$/, 'Formato HH:MM requerido para fin de receso'),
-    horaSalida: z.string().regex(/^\d{2}:\d{2}$/, 'Formato HH:MM requerido para hora de salida'),
+    horaRecesoInicio: z.string().regex(TIME_24H_REGEX, 'Formato 24h HH:MM requerido para inicio de receso'),
+    horaRecesoFin: z.string().regex(TIME_24H_REGEX, 'Formato 24h HH:MM requerido para fin de receso'),
+    horaSalida: z.string().regex(TIME_24H_REGEX, 'Formato 24h HH:MM requerido para hora de salida'),
     alertaRecesoActiva: z.boolean(),
     alertaSalidaActiva: z.boolean(),
   })
