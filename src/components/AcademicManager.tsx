@@ -32,6 +32,7 @@ import { SchoolScheduleStatusBanner } from './SchoolScheduleStatusBanner.tsx';
 import { StudentPromotionManager } from './StudentPromotionManager.tsx';
 import { NonWorkingDaysManager } from './NonWorkingDaysManager.tsx';
 import { SuplenciasPanel } from './SuplenciasPanel.tsx';
+import { ReloadTableButton } from './ReloadTableButton.tsx';
 import type {
   AnoEscolar,
   Seccion,
@@ -189,7 +190,9 @@ export const AcademicManager: React.FC<AcademicManagerProps> = ({
   const [removingAsignacionId, setRemovingAsignacionId] = useState<number | null>(null);
 
   const [saving, setSaving] = useState<boolean>(false);
+  const [reloadingTable, setReloadingTable] = useState<boolean>(false);
   const [message, setMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const horariosSeqRef = useRef<number>(0);
 
   useEffect(() => {
     if (
@@ -309,11 +312,36 @@ export const AcademicManager: React.FC<AcademicManagerProps> = ({
     loadHorariosAndPushStatus();
   }, [canManageHorariosConfig]);
 
+  const refreshHorariosCatalog = useCallback(async () => {
+    const seq = ++horariosSeqRef.current;
+    const data = await fetchHorarios();
+    if (seq !== horariosSeqRef.current) return;
+    setHorarios(data);
+  }, []);
+
   useEffect(() => {
-    fetchHorarios()
-      .then((data) => setHorarios(data))
-      .catch((e) => console.error('Error loading horarios in AcademicManager:', e));
-  }, [docenteMaterias]);
+    refreshHorariosCatalog().catch((e) =>
+      console.error('Error loading horarios in AcademicManager:', e)
+    );
+  }, [docenteMaterias, refreshHorariosCatalog]);
+
+  const handleReloadAcademic = async () => {
+    setReloadingTable(true);
+    setMessage(null);
+    try {
+      await Promise.all([Promise.resolve(onRefreshData()), refreshHorariosCatalog()]);
+      if (activeTab === 'configuracion') {
+        loadHorariosAndPushStatus();
+      }
+    } catch (err: any) {
+      setMessage({
+        type: 'error',
+        text: err?.message || 'No se pudieron recargar los datos académicos desde el servidor.',
+      });
+    } finally {
+      setReloadingTable(false);
+    }
+  };
 
   // Helper to shorten level name (e.g. "1er Año - Educación Media General" -> "1er Año")
   const formatNivelCorto = (nivel?: string) => {
@@ -1448,13 +1476,20 @@ export const AcademicManager: React.FC<AcademicManagerProps> = ({
       {/* 1. SECCIONES TAB */}
       {activeTab === 'secciones' && (
         <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-xs">
-          <div className="p-4 bg-slate-50/70 border-b border-slate-200 flex items-center justify-between">
-            <span className="font-bold text-sm text-slate-800">
-              Listado de Secciones por Año
-            </span>
-            <span className="text-xs text-slate-500">
-              Permite agrupar a los estudiantes para el pase de lista y asignación docente
-            </span>
+          <div className="p-4 bg-slate-50/70 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <span className="font-bold text-sm text-slate-800 block">
+                Listado de Secciones por Año ({secciones.length})
+              </span>
+              <span className="text-xs text-slate-500">
+                Permite agrupar a los estudiantes para el pase de lista y asignación docente
+              </span>
+            </div>
+            <ReloadTableButton
+              variant="light"
+              onReload={handleReloadAcademic}
+              loading={reloadingTable}
+            />
           </div>
 
           <div className="overflow-x-auto">
@@ -1504,13 +1539,20 @@ export const AcademicManager: React.FC<AcademicManagerProps> = ({
       {/* 2. MATERIAS TAB */}
       {activeTab === 'materias' && (
         <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-xs">
-          <div className="p-4 bg-slate-50/70 border-b border-slate-200 flex items-center justify-between">
-            <span className="font-bold text-sm text-slate-800">
-              Pensum Oficial de Asignaturas (Educación Media General)
-            </span>
-            <span className="text-xs text-slate-500 font-medium">
-              Total materias registradas: {materias.length}
-            </span>
+          <div className="p-4 bg-slate-50/70 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <span className="font-bold text-sm text-slate-800 block">
+                Pensum Oficial de Asignaturas (Educación Media General)
+              </span>
+              <span className="text-xs text-slate-500 font-medium">
+                Total materias registradas: {materias.length}
+              </span>
+            </div>
+            <ReloadTableButton
+              variant="light"
+              onReload={handleReloadAcademic}
+              loading={reloadingTable}
+            />
           </div>
 
           <div className="overflow-x-auto">
@@ -1585,14 +1627,17 @@ export const AcademicManager: React.FC<AcademicManagerProps> = ({
                   Carga fija exclusiva para docentes titulares. El personal con rol <strong>Docente Suplente</strong> no requiere materias aquí y se asigna en el <strong>Panel de Suplencias</strong>.
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => openCreateModal('asignacion')}
-                className="px-3.5 py-2 rounded-xl text-xs font-bold bg-purple-600 hover:bg-purple-700 text-white flex items-center justify-center space-x-1.5 shadow-sm shadow-purple-100 dark:shadow-none transition-colors cursor-pointer shrink-0"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>Asignar Múltiples Materias</span>
-              </button>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <ReloadTableButton onReload={handleReloadAcademic} loading={reloadingTable} />
+                <button
+                  type="button"
+                  onClick={() => openCreateModal('asignacion')}
+                  className="px-3.5 py-2 rounded-xl text-xs font-bold bg-purple-600 hover:bg-purple-700 text-white flex items-center justify-center space-x-1.5 shadow-sm shadow-purple-100 dark:shadow-none transition-colors cursor-pointer shrink-0"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Asignar Múltiples Materias</span>
+                </button>
+              </div>
             </div>
 
             {/* Search & Filter Controls */}
@@ -2072,15 +2117,22 @@ export const AcademicManager: React.FC<AcademicManagerProps> = ({
       {/* 4. AÑOS ESCOLARES TAB */}
       {activeTab === 'anos' && (
         <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-xs">
-          <div className="p-4 bg-slate-50/70 border-b border-slate-200 flex items-center justify-between">
-            <span className="font-bold text-sm text-slate-800">
-              Años Escolares / Niveles
-            </span>
-            <span className="text-xs text-slate-500 font-medium">
-              {canManageHorariosConfig
-                ? 'Estructura formal de la institución'
-                : 'Años asignados a su Coordinación Seccional (Solo lectura)'}
-            </span>
+          <div className="p-4 bg-slate-50/70 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <span className="font-bold text-sm text-slate-800 block">
+                Años Escolares / Niveles ({anos.length})
+              </span>
+              <span className="text-xs text-slate-500 font-medium">
+                {canManageHorariosConfig
+                  ? 'Estructura formal de la institución'
+                  : 'Años asignados a su Coordinación Seccional (Solo lectura)'}
+              </span>
+            </div>
+            <ReloadTableButton
+              variant="light"
+              onReload={handleReloadAcademic}
+              loading={reloadingTable}
+            />
           </div>
 
           <div className="overflow-x-auto">

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   CalendarOff,
   Plus,
@@ -18,6 +18,7 @@ import {
   fetchLapsos,
 } from '../lib/api.ts';
 import { formatDateEs, getLocalTodayDateString } from '../lib/utils.ts';
+import { ReloadTableButton } from './ReloadTableButton.tsx';
 
 interface NonWorkingDaysManagerProps {
   currentUser?: Usuario | null;
@@ -41,9 +42,11 @@ export const NonWorkingDaysManager: React.FC<NonWorkingDaysManagerProps> = ({
   const [dias, setDias] = useState<DiaNoLaborable[]>([]);
   const [lapsos, setLapsos] = useState<LapsoEscolar[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
+  const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
   const [saving, setSaving] = useState<boolean>(false);
   const [deletingId, setDeletingId] = useState<number | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
+  const reqSeqRef = useRef<number>(0);
 
   const [fechaInicio, setFechaInicio] = useState<string>(() => getLocalTodayDateString());
   const [fechaFin, setFechaFin] = useState<string>(() => getLocalTodayDateString());
@@ -52,27 +55,42 @@ export const NonWorkingDaysManager: React.FC<NonWorkingDaysManagerProps> = ({
 
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
-  const loadData = async () => {
-    setLoading(true);
+  const loadData = async (isManualRefresh = false) => {
+    const seq = ++reqSeqRef.current;
+    if (isManualRefresh) {
+      setIsRefreshing(true);
+      setFeedback(null);
+    } else {
+      setLoading(true);
+    }
     try {
       const [diasList, lapsosList] = await Promise.all([
         fetchDiasNoLaborables(),
         fetchLapsos().catch(() => [] as LapsoEscolar[]),
       ]);
+      if (seq !== reqSeqRef.current) return;
       setDias(diasList);
       setLapsos(lapsosList);
     } catch (err: any) {
+      if (seq !== reqSeqRef.current) return;
       setFeedback({
         type: 'error',
         text: err?.message || 'No se pudo cargar el calendario de días no laborables.',
       });
     } finally {
-      setLoading(false);
+      if (seq === reqSeqRef.current) {
+        setLoading(false);
+        setIsRefreshing(false);
+      }
     }
   };
 
+  const handleReload = async () => {
+    await Promise.all([loadData(true), Promise.resolve(onRefreshData?.())]);
+  };
+
   useEffect(() => {
-    loadData();
+    loadData(false);
   }, []);
 
   const handleCreate = async (e: React.FormEvent) => {
@@ -304,16 +322,17 @@ export const NonWorkingDaysManager: React.FC<NonWorkingDaysManagerProps> = ({
 
       {/* Listado de Días No Laborables */}
       <div className="bg-white dark:bg-[#121212] rounded-2xl border border-slate-200 dark:border-[#27272A] shadow-xs overflow-hidden">
-        <div className="p-4 bg-slate-50/70 dark:bg-[#181818] border-b border-slate-200 dark:border-[#27272A] flex items-center justify-between">
+        <div className="p-4 bg-slate-50/70 dark:bg-[#181818] border-b border-slate-200 dark:border-[#27272A] flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <CalendarRange className="w-4 h-4 text-amber-600 dark:text-amber-400" />
             <span className="font-bold text-sm text-slate-900 dark:text-[#F4F4F5]">
               Fechas Sin Actividad Escolar ({dias.length})
             </span>
           </div>
+          <ReloadTableButton onReload={handleReload} loading={loading || isRefreshing} />
         </div>
 
-        {loading ? (
+        {loading && dias.length === 0 ? (
           <div className="p-8 text-center text-xs text-slate-500 dark:text-zinc-400">
             Cargando calendario institucional...
           </div>

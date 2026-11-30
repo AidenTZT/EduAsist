@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   BookOpen,
@@ -31,6 +31,7 @@ import {
   toggleSuplencia,
   updateSuplencia,
 } from '../lib/api.ts';
+import { ReloadTableButton } from './ReloadTableButton.tsx';
 
 interface SuplenciasPanelProps {
   anos: AnoEscolar[];
@@ -84,11 +85,19 @@ export const SuplenciasPanel: React.FC<SuplenciasPanelProps> = ({
   );
 
   const [horarios, setHorarios] = useState<Horario[]>([]);
+  const [reloading, setReloading] = useState<boolean>(false);
+  const horariosSeqRef = useRef<number>(0);
+
+  const loadHorariosList = useCallback(async () => {
+    const seq = ++horariosSeqRef.current;
+    const data = await fetchHorarios();
+    if (seq !== horariosSeqRef.current) return;
+    setHorarios(data);
+  }, []);
+
   useEffect(() => {
-    fetchHorarios()
-      .then((data) => setHorarios(data))
-      .catch(() => {});
-  }, [docenteMaterias]);
+    loadHorariosList().catch(() => {});
+  }, [docenteMaterias, loadHorariosList]);
 
   const [searchTerm, setSearchTerm] = useState<string>('');
   const [estadoFiltro, setEstadoFiltro] = useState<'todas' | 'activas' | 'inactivas'>('todas');
@@ -111,6 +120,21 @@ export const SuplenciasPanel: React.FC<SuplenciasPanelProps> = ({
   const [saving, setSaving] = useState<boolean>(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+
+  const handleReloadSuplencias = async () => {
+    setReloading(true);
+    setFeedback(null);
+    try {
+      await Promise.all([Promise.resolve(onRefreshData()), loadHorariosList()]);
+    } catch (err: any) {
+      setFeedback({
+        type: 'error',
+        text: err?.message || 'No se pudo recargar el listado de suplencias desde el servidor.',
+      });
+    } finally {
+      setReloading(false);
+    }
+  };
 
   const allowedAnoIdSet = useMemo(() => new Set(anos.map((a) => a.idAno)), [anos]);
 
@@ -361,16 +385,19 @@ export const SuplenciasPanel: React.FC<SuplenciasPanelProps> = ({
               </div>
             </div>
 
-            {canManage && (
-              <button
-                type="button"
-                onClick={() => openCreateModal()}
-                className="px-4 py-2.5 rounded-xl text-xs font-bold bg-amber-600 hover:bg-amber-700 text-white flex items-center justify-center gap-1.5 shadow-sm transition-colors cursor-pointer shrink-0"
-              >
-                <Plus className="w-4 h-4" />
-                <span>Nueva Suplencia</span>
-              </button>
-            )}
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <ReloadTableButton onReload={handleReloadSuplencias} loading={reloading} />
+              {canManage && (
+                <button
+                  type="button"
+                  onClick={() => openCreateModal()}
+                  className="px-4 py-2.5 rounded-xl text-xs font-bold bg-amber-600 hover:bg-amber-700 text-white flex items-center justify-center gap-1.5 shadow-sm transition-colors cursor-pointer shrink-0"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>Nueva Suplencia</span>
+                </button>
+              )}
+            </div>
           </div>
         </div>
       )}
@@ -551,16 +578,19 @@ export const SuplenciasPanel: React.FC<SuplenciasPanelProps> = ({
                 Cada registro habilita al Docente Suplente a cubrir la carga del Docente Titular indicado.
               </p>
             </div>
-            {canManage && embedded && (
-              <button
-                type="button"
-                onClick={() => openCreateModal()}
-                className="px-3.5 py-2 rounded-xl text-xs font-bold bg-amber-600 hover:bg-amber-700 text-white flex items-center justify-center gap-1.5 shadow-sm transition-colors cursor-pointer shrink-0"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>Nueva Suplencia</span>
-              </button>
-            )}
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <ReloadTableButton onReload={handleReloadSuplencias} loading={reloading} />
+              {canManage && embedded && (
+                <button
+                  type="button"
+                  onClick={() => openCreateModal()}
+                  className="px-3.5 py-2 rounded-xl text-xs font-bold bg-amber-600 hover:bg-amber-700 text-white flex items-center justify-center gap-1.5 shadow-sm transition-colors cursor-pointer shrink-0"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Nueva Suplencia</span>
+                </button>
+              )}
+            </div>
           </div>
 
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">

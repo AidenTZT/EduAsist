@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Clock,
   Calendar,
@@ -52,12 +52,14 @@ import {
   getLocalTodayDateString,
 } from '../lib/utils.ts';
 import { generateGeneralAttendancePDF } from '../lib/pdfGenerator.ts';
+import { ReloadTableButton } from './ReloadTableButton.tsx';
 
 interface AttendanceAuditProps {
   anos?: AnoEscolar[];
   secciones?: Seccion[];
   materias: Materia[];
   currentUser?: Usuario | null;
+  onRefreshData?: () => Promise<void> | void;
 }
 
 const MODAL_ESTADOS: Array<{
@@ -265,6 +267,7 @@ export const AttendanceAudit: React.FC<AttendanceAuditProps> = ({
   secciones = [],
   materias,
   currentUser,
+  onRefreshData,
 }) => {
   // Restricción RBAC: Acceso reservado a Director, Coordinador y Coordinador Seccional (acotado a sus años)
   const isAuthorized =
@@ -337,6 +340,9 @@ export const AttendanceAudit: React.FC<AttendanceAuditProps> = ({
   const [logLimit, setLogLimit] = useState<number>(25);
   const [logPagination, setLogPagination] = useState<PaginationMeta>(EMPTY_PAGINATION);
   const [selectedLogDetail, setSelectedLogDetail] = useState<AuditLog | null>(null);
+  const [reloadingData, setReloadingData] = useState<boolean>(false);
+  const attendanceSeqRef = useRef<number>(0);
+  const logsSeqRef = useRef<number>(0);
 
   useEffect(() => {
     fetchConfiguracion()
@@ -412,21 +418,24 @@ export const AttendanceAudit: React.FC<AttendanceAuditProps> = ({
       return;
     }
 
+    const seq = ++attendanceSeqRef.current;
     if (!options?.silent) {
       setLoadingAsistencia(true);
     }
     setAttendanceError(null);
     try {
       const res = await fetchAsistenciaGeneral(buildAttendanceFilters());
+      if (seq !== attendanceSeqRef.current) return;
       setRecords(res.data);
       setPagination(res.pagination);
       setSummary(res.summary || EMPTY_SUMMARY);
       setLapsoBreakdown(res.lapsoBreakdown || []);
     } catch (err: any) {
+      if (seq !== attendanceSeqRef.current) return;
       console.error('Error fetching general attendance:', err);
       setAttendanceError(err?.message || 'Error al consultar el historial de asistencia.');
     } finally {
-      if (!options?.silent) {
+      if (seq === attendanceSeqRef.current && !options?.silent) {
         setLoadingAsistencia(false);
       }
     }
@@ -446,6 +455,7 @@ export const AttendanceAudit: React.FC<AttendanceAuditProps> = ({
       return;
     }
 
+    const seq = ++logsSeqRef.current;
     setLoadingLogs(true);
     setLogsError(null);
     try {
@@ -457,14 +467,47 @@ export const AttendanceAudit: React.FC<AttendanceAuditProps> = ({
         startDate: logStartDate || undefined,
         endDate: logEndDate || undefined,
       });
+      if (seq !== logsSeqRef.current) return;
       setAuditLogs(res.data);
       setLogPagination(res.pagination);
     } catch (err: any) {
+      if (seq !== logsSeqRef.current) return;
       console.warn('Registro de auditoría no disponible en sesión actual:', err?.message || err);
       setLogsError(err?.message || 'No se pudieron consultar los logs de auditoría.');
-      setAuditLogs([]);
     } finally {
-      setLoadingLogs(false);
+      if (seq === logsSeqRef.current) {
+        setLoadingLogs(false);
+      }
+    }
+  };
+
+  const handleReloadAudit = async () => {
+    setReloadingData(true);
+    try {
+      if (subTab === 'asistencias') {
+        await Promise.all([
+          loadGeneralAttendance(),
+          fetchLapsos()
+            .then((list) => setLapsos(list))
+            .catch(() => {}),
+          Promise.resolve(onRefreshData?.()).catch((err: any) => {
+            setAttendanceError(
+              err?.message || 'No se pudo sincronizar el catálogo institucional desde el servidor.'
+            );
+          }),
+        ]);
+      } else {
+        await Promise.all([
+          loadSecurityLogs(),
+          Promise.resolve(onRefreshData?.()).catch((err: any) => {
+            setLogsError(
+              err?.message || 'No se pudo sincronizar el catálogo institucional desde el servidor.'
+            );
+          }),
+        ]);
+      }
+    } finally {
+      setReloadingData(false);
     }
   };
 
@@ -716,18 +759,12 @@ export const AttendanceAudit: React.FC<AttendanceAuditProps> = ({
             </button>
           )}
 
-          <button
-            type="button"
-            onClick={() => (subTab === 'asistencias' ? loadGeneralAttendance() : loadSecurityLogs())}
-            className="px-3.5 py-2 rounded-xl text-xs font-semibold bg-slate-100 dark:bg-[#181818] text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-[#27272A] border border-slate-200 dark:border-[#27272A] transition-colors flex items-center justify-center space-x-1.5 cursor-pointer whitespace-nowrap"
-          >
-            <RefreshCw
-              className={`w-3.5 h-3.5 shrink-0 ${
-                (subTab === 'asistencias' ? loadingAsistencia : loadingLogs) ? 'animate-spin' : ''
-              }`}
-            />
-            <span>Actualizar</span>
-          </button>
+          <ReloadTableButton
+            size="md"
+            label="Recargar tabla"
+            onReload={handleReloadAudit}
+            loading={reloadingData || (subTab === 'asistencias' ? loadingAsistencia : loadingLogs)}
+          />
         </div>
       </div>
 

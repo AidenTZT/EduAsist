@@ -91,8 +91,10 @@ async function apiFetch<T>(
     headers.set('Authorization', `Bearer ${token}`);
   }
 
+  const method = (options.method || 'GET').toUpperCase();
   const res = await fetch(`/api${path}`, {
     ...options,
+    cache: options.cache ?? (method === 'GET' ? 'no-store' : undefined),
     headers,
     credentials: 'include',
   });

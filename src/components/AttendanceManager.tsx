@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   CalendarCheck,
   CheckCircle2,
@@ -44,6 +44,7 @@ import { formatCedula, sortStudentsByCedula, getLocalTodayDateString } from '../
 import { SchoolScheduleStatusBanner } from './SchoolScheduleStatusBanner.tsx';
 import { QuickCardsView, type AttendanceRecordState } from './attendance/QuickCardsView.tsx';
 import { FocusedStudentView } from './attendance/FocusedStudentView.tsx';
+import { ReloadTableButton } from './ReloadTableButton.tsx';
 
 type AttendanceViewMode = 'table' | 'cards' | 'focused';
 const VIEW_MODE_STORAGE_KEY = 'eduasist_attendance_view_mode';
@@ -56,7 +57,7 @@ interface AttendanceManagerProps {
   suplencias?: SuplenciaDocente[];
   estudiantes: Estudiante[];
   currentUser: Usuario | null;
-  onRefreshData: () => void;
+  onRefreshData: () => Promise<void> | void;
   preselectedTarget?: {
     idAno?: number;
     idSeccion?: number;
@@ -375,13 +376,16 @@ export const AttendanceManager: React.FC<AttendanceManagerProps> = ({
   const sortedStudents = sortStudentsByCedula(filteredStudents);
 
   const [reloadTick, setReloadTick] = useState<number>(0);
-  const preserveStatusAfterReloadRef = React.useRef<boolean>(false);
+  const [reloadingTable, setReloadingTable] = useState<boolean>(false);
+  const preserveStatusAfterReloadRef = useRef<boolean>(false);
+  const attendanceSeqRef = useRef<number>(0);
 
   // Load existing attendance
   useEffect(() => {
     if (!selectedMateriaId || !fecha || !currentUser) return;
 
     let isMounted = true;
+    const seq = ++attendanceSeqRef.current;
     const loadDayAttendance = async () => {
       if (!currentUser) return;
       setLoading(true);
@@ -397,7 +401,7 @@ export const AttendanceManager: React.FC<AttendanceManagerProps> = ({
           idSeccion: selectedSeccionId || undefined,
         });
 
-        if (!isMounted) return;
+        if (!isMounted || seq !== attendanceSeqRef.current) return;
 
         const newMap: Record<
           number,
@@ -438,12 +442,21 @@ export const AttendanceManager: React.FC<AttendanceManagerProps> = ({
 
         setAttendanceMap(newMap);
       } catch (err: any) {
+        if (!isMounted || seq !== attendanceSeqRef.current) return;
         if (err?.message?.includes('Acceso no autenticado') || !currentUser) {
           return;
         }
         console.error('Error fetching attendance records:', err);
+        setStatusMessage({
+          type: 'error',
+          text:
+            err?.message ||
+            'No se pudo recargar la asistencia desde el servidor. Se conservan los datos mostrados.',
+        });
       } finally {
-        if (isMounted) setLoading(false);
+        if (isMounted && seq === attendanceSeqRef.current) {
+          setLoading(false);
+        }
       }
     };
 
@@ -453,6 +466,66 @@ export const AttendanceManager: React.FC<AttendanceManagerProps> = ({
       isMounted = false;
     };
   }, [selectedMateriaId, selectedSeccionId, fecha, selectedAnoId, estudiantes, currentUser, reloadTick]);
+
+  const handleReloadAttendance = async () => {
+    setReloadingTable(true);
+    setStatusMessage(null);
+    try {
+      const promises: Array<Promise<any>> = [Promise.resolve(onRefreshData())];
+      if (fecha && /^\d{4}-\d{2}-\d{2}$/.test(fecha)) {
+        promises.push(
+          verificarDiaNoLaborable(fecha)
+            .then((res) => setNonWorkingDay(res))
+            .catch(() => {})
+        );
+      }
+      if (selectedMateriaId && fecha && currentUser) {
+        const seq = ++attendanceSeqRef.current;
+        promises.push(
+          fetchAsistencia({
+            idMateria: selectedMateriaId,
+            fecha,
+            idSeccion: selectedSeccionId || undefined,
+          }).then((records) => {
+            if (seq !== attendanceSeqRef.current) return;
+            const nowTime = new Date().toTimeString().split(' ')[0];
+            const newMap: Record<number, AttendanceRecordState> = {};
+            sortedStudents.forEach((student) => {
+              const found = records.find((r) => r.idEstudiante === student.idEstudiante);
+              if (found) {
+                const isCoordinatedLeave =
+                  found.estado === 'Justificado' || found.estado === 'Reposo Médico';
+                newMap[student.idEstudiante] = {
+                  estado: found.estado,
+                  horaEntrada: found.horaEntrada,
+                  isModified: false,
+                  lockedByCoordination: isDocente && isCoordinatedLeave,
+                  motivoJustificacion: found.motivoJustificacion ?? null,
+                  numeroJustificante: found.numeroJustificante ?? null,
+                };
+              } else {
+                newMap[student.idEstudiante] = {
+                  estado: 'Presente',
+                  horaEntrada: nowTime,
+                  isModified: false,
+                  lockedByCoordination: false,
+                };
+              }
+            });
+            setAttendanceMap(newMap);
+          })
+        );
+      }
+      await Promise.all(promises);
+    } catch (err: any) {
+      setStatusMessage({
+        type: 'error',
+        text: err?.message || 'No se pudo recargar la tabla de asistencia desde el servidor.',
+      });
+    } finally {
+      setReloadingTable(false);
+    }
+  };
 
   useEffect(() => {
     setFocusedIndex(0);
@@ -660,7 +733,10 @@ export const AttendanceManager: React.FC<AttendanceManagerProps> = ({
 
           {/* Quick Mark Actions */}
           <div className="flex flex-wrap items-center gap-2">
-
+            <ReloadTableButton
+              onReload={handleReloadAttendance}
+              loading={loading || reloadingTable}
+            />
             <button
               type="button"
               onClick={() => handleMarkAll('Presente')}
@@ -891,7 +967,7 @@ export const AttendanceManager: React.FC<AttendanceManagerProps> = ({
       )}
 
       {/* Main Content Area: Tactile Cards (Mobile-first) vs Table (Desktop) */}
-      {loading ? (
+      {loading && Object.keys(attendanceMap).length === 0 ? (
         <div className="bg-white dark:bg-[#121212] rounded-2xl p-12 text-center border border-slate-200 dark:border-[#27272A]">
           <RefreshCw className="w-6 h-6 animate-spin mx-auto mb-2 text-indigo-600 dark:text-indigo-400" />
           <p className="text-xs font-semibold text-slate-600 dark:text-slate-300">
@@ -924,58 +1000,64 @@ export const AttendanceManager: React.FC<AttendanceManagerProps> = ({
               </span>
             </div>
 
-            {/* Conmutador Segmentado (Segmented Control) accesible en móvil, tablet y escritorio */}
-            <div
-              role="tablist"
-              aria-label="Modo de vista del pase de asistencia"
-              className="grid grid-cols-3 sm:inline-flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-[#000000] border border-slate-200 dark:border-[#27272A]"
-            >
-              <button
-                type="button"
-                role="tab"
-                aria-selected={viewMode === 'table'}
-                onClick={() => handleChangeViewMode('table')}
-                className={`min-h-[40px] sm:min-h-[36px] px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-all whitespace-nowrap shrink-0 cursor-pointer ${
-                  viewMode === 'table'
-                    ? 'bg-white dark:bg-[#181818] text-indigo-700 dark:text-indigo-300 shadow-xs border border-slate-200/80 dark:border-[#27272A]'
-                    : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-100 border border-transparent'
-                }`}
+            <div className="flex flex-wrap items-center justify-between sm:justify-end gap-2">
+              <ReloadTableButton
+                onReload={handleReloadAttendance}
+                loading={loading || reloadingTable}
+              />
+              {/* Conmutador Segmentado (Segmented Control) accesible en móvil, tablet y escritorio */}
+              <div
+                role="tablist"
+                aria-label="Modo de vista del pase de asistencia"
+                className="grid grid-cols-3 sm:inline-flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-[#000000] border border-slate-200 dark:border-[#27272A]"
               >
-                <Table className="w-3.5 h-3.5 shrink-0" />
-                <span>Tabla</span>
-              </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={viewMode === 'table'}
+                  onClick={() => handleChangeViewMode('table')}
+                  className={`min-h-[40px] sm:min-h-[36px] px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                    viewMode === 'table'
+                      ? 'bg-white dark:bg-[#181818] text-indigo-700 dark:text-indigo-300 shadow-xs border border-slate-200/80 dark:border-[#27272A]'
+                      : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-100 border border-transparent'
+                  }`}
+                >
+                  <Table className="w-3.5 h-3.5 shrink-0" />
+                  <span>Tabla</span>
+                </button>
 
-              <button
-                type="button"
-                role="tab"
-                aria-selected={viewMode === 'cards'}
-                onClick={() => handleChangeViewMode('cards')}
-                className={`min-h-[40px] sm:min-h-[36px] px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-all whitespace-nowrap shrink-0 cursor-pointer ${
-                  viewMode === 'cards'
-                    ? 'bg-white dark:bg-[#181818] text-indigo-700 dark:text-indigo-300 shadow-xs border border-slate-200/80 dark:border-[#27272A]'
-                    : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-100 border border-transparent'
-                }`}
-              >
-                <LayoutList className="w-3.5 h-3.5 shrink-0" />
-                <span className="sm:hidden">Tarjetas</span>
-                <span className="hidden sm:inline">Tarjetas Rápidas</span>
-              </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={viewMode === 'cards'}
+                  onClick={() => handleChangeViewMode('cards')}
+                  className={`min-h-[40px] sm:min-h-[36px] px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                    viewMode === 'cards'
+                      ? 'bg-white dark:bg-[#181818] text-indigo-700 dark:text-indigo-300 shadow-xs border border-slate-200/80 dark:border-[#27272A]'
+                      : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-100 border border-transparent'
+                  }`}
+                >
+                  <LayoutList className="w-3.5 h-3.5 shrink-0" />
+                  <span className="sm:hidden">Tarjetas</span>
+                  <span className="hidden sm:inline">Tarjetas Rápidas</span>
+                </button>
 
-              <button
-                type="button"
-                role="tab"
-                aria-selected={viewMode === 'focused'}
-                onClick={() => handleChangeViewMode('focused')}
-                className={`min-h-[40px] sm:min-h-[36px] px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-all whitespace-nowrap shrink-0 cursor-pointer ${
-                  viewMode === 'focused'
-                    ? 'bg-white dark:bg-[#181818] text-indigo-700 dark:text-indigo-300 shadow-xs border border-slate-200/80 dark:border-[#27272A]'
-                    : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-100 border border-transparent'
-                }`}
-              >
-                <Layers className="w-3.5 h-3.5 shrink-0" />
-                <span className="sm:hidden">1 a 1</span>
-                <span className="hidden sm:inline">Enfocada (1 a 1)</span>
-              </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={viewMode === 'focused'}
+                  onClick={() => handleChangeViewMode('focused')}
+                  className={`min-h-[40px] sm:min-h-[36px] px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                    viewMode === 'focused'
+                      ? 'bg-white dark:bg-[#181818] text-indigo-700 dark:text-indigo-300 shadow-xs border border-slate-200/80 dark:border-[#27272A]'
+                      : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-100 border border-transparent'
+                  }`}
+                >
+                  <Layers className="w-3.5 h-3.5 shrink-0" />
+                  <span className="sm:hidden">1 a 1</span>
+                  <span className="hidden sm:inline">Enfocada (1 a 1)</span>
+                </button>
+              </div>
             </div>
           </div>
 

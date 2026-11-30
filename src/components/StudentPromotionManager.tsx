@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import {
   GraduationCap,
   ArrowRight,
@@ -23,6 +23,7 @@ import type {
 } from '../types.ts';
 import { fetchEstadoPromocionesCiclo, promoverEstudiantes } from '../lib/api.ts';
 import { formatCedula, sortStudentsByCedula } from '../lib/utils.ts';
+import { ReloadTableButton } from './ReloadTableButton.tsx';
 
 interface StudentPromotionManagerProps {
   anos: AnoEscolar[];
@@ -77,22 +78,48 @@ export const StudentPromotionManager: React.FC<StudentPromotionManagerProps> = (
 
   const [estadoCiclo, setEstadoCiclo] = useState<EstadoPromocionesCicloResponse | null>(null);
   const [loadingEstado, setLoadingEstado] = useState<boolean>(false);
+  const [reloadingTable, setReloadingTable] = useState<boolean>(false);
+  const estadoSeqRef = useRef<number>(0);
+  const lastOriginGroupRef = useRef<string>('');
 
-  const loadEstadoCiclo = useCallback(async () => {
+  const loadEstadoCiclo = useCallback(async (throwOnError = false) => {
     if (!isAuthorized) return;
+    const seq = ++estadoSeqRef.current;
     setLoadingEstado(true);
     try {
       const data = await fetchEstadoPromocionesCiclo();
+      if (seq !== estadoSeqRef.current) return;
       setEstadoCiclo(data);
-    } catch {
-      // Silencioso; la validación principal también se ejecuta en servidor
+    } catch (err: any) {
+      if (seq !== estadoSeqRef.current) return;
+      if (throwOnError) {
+        throw err;
+      }
+      // Silencioso en carga automática; la validación principal también se ejecuta en servidor
     } finally {
-      setLoadingEstado(false);
+      if (seq === estadoSeqRef.current) {
+        setLoadingEstado(false);
+      }
     }
   }, [isAuthorized]);
 
+  const handleReload = async () => {
+    setReloadingTable(true);
+    setFeedback(null);
+    try {
+      await Promise.all([Promise.resolve(onRefreshData()), loadEstadoCiclo(true)]);
+    } catch (err: any) {
+      setFeedback({
+        type: 'error',
+        text: err?.message || 'No se pudo recargar la nómina de promoción desde el servidor.',
+      });
+    } finally {
+      setReloadingTable(false);
+    }
+  };
+
   useEffect(() => {
-    loadEstadoCiclo();
+    loadEstadoCiclo(false);
   }, [loadEstadoCiclo]);
 
   // Sincronizar año origen inicial si cambia catálogo
@@ -171,13 +198,20 @@ export const StudentPromotionManager: React.FC<StudentPromotionManagerProps> = (
     return sortStudentsByCedula(filtered);
   }, [estudiantes, anioOrigenId, seccionOrigenId]);
 
-  // Marcar todos por defecto cuando cambia la lista de origen
+  // Marcar todos por defecto cuando cambia el grupo origen; preservar selección manual al recargar
   useEffect(() => {
-    setSelectedIds(originStudents.map((s) => s.idEstudiante));
+    const groupKey = `${anioOrigenId}-${seccionOrigenId}`;
+    const validIds = new Set(originStudents.map((s) => s.idEstudiante));
+    if (lastOriginGroupRef.current !== groupKey) {
+      lastOriginGroupRef.current = groupKey;
+      setSelectedIds(originStudents.map((s) => s.idEstudiante));
+    } else {
+      setSelectedIds((prev) => prev.filter((id) => validIds.has(id)));
+    }
     setConfirmOpen(false);
     setDoubleConfirmChecked(false);
     setBackendWarnings([]);
-  }, [originStudents]);
+  }, [originStudents, anioOrigenId, seccionOrigenId]);
 
   // Resetear confirmación doble si cambia origen o destino
   useEffect(() => {
@@ -695,6 +729,10 @@ export const StudentPromotionManager: React.FC<StudentPromotionManagerProps> = (
               <Square className="w-3.5 h-3.5" />
               <span>Desmarcar</span>
             </button>
+            <ReloadTableButton
+              onReload={handleReload}
+              loading={reloadingTable || loadingEstado}
+            />
           </div>
         </div>
 
@@ -866,14 +904,17 @@ export const StudentPromotionManager: React.FC<StudentPromotionManagerProps> = (
 
       {/* Historial de Promociones del Ciclo Actual (Auditoría) */}
       <div className="bg-white dark:bg-[#121212] rounded-2xl border border-slate-200 dark:border-[#27272A] shadow-xs p-4 space-y-3">
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <History className="w-4 h-4 text-slate-500 dark:text-zinc-400" />
             <h4 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-[#F4F4F5]">
               Registro de Promociones del Ciclo ({estadoCiclo?.cicloActual || 'Actual'})
             </h4>
           </div>
-          {loadingEstado && <Loader2 className="w-3.5 h-3.5 animate-spin text-slate-400" />}
+          <ReloadTableButton
+            onReload={handleReload}
+            loading={reloadingTable || loadingEstado}
+          />
         </div>
 
         {!estadoCiclo || estadoCiclo.promociones.length === 0 ? (

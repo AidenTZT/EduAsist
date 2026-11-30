@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Users,
   UserPlus,
@@ -45,6 +45,7 @@ import {
 import { generateStudentAttendancePDF } from '../lib/pdfGenerator.ts';
 import { formatCedula, sortStudentsByCedula } from '../lib/utils.ts';
 import { validateNoNumbersInName } from '../lib/validation.ts';
+import { ReloadTableButton } from './ReloadTableButton.tsx';
 
 interface StudentsDirectoryProps {
   anos: AnoEscolar[];
@@ -131,6 +132,9 @@ export const StudentsDirectory: React.FC<StudentsDirectoryProps> = ({
   const [savingCred, setSavingCred] = useState<boolean>(false);
   const [downloadingPdfStudentId, setDownloadingPdfStudentId] = useState<number | null>(null);
 
+  const [reloadingTable, setReloadingTable] = useState<boolean>(false);
+  const reloadSeqRef = useRef<number>(0);
+
   const canEdit =
     currentUser?.rol === 'director' ||
     currentUser?.rol === 'coordinador' ||
@@ -143,6 +147,34 @@ export const StudentsDirectory: React.FC<StudentsDirectoryProps> = ({
       setDirectoryTab('estudiantes');
     }
   }, [canViewRepresentantes, directoryTab]);
+
+  useEffect(() => {
+    if (filterAnoId > 0 && !anos.some((a) => a.idAno === filterAnoId)) {
+      setFilterAnoId(0);
+    }
+    if (filterSeccionId > 0 && !secciones.some((s) => s.idSeccion === filterSeccionId)) {
+      setFilterSeccionId(0);
+    }
+  }, [anos, secciones, filterAnoId, filterSeccionId]);
+
+  const handleReloadTable = async () => {
+    const seq = ++reloadSeqRef.current;
+    setReloadingTable(true);
+    setFeedback(null);
+    try {
+      await onRefreshData();
+    } catch (err: any) {
+      if (seq !== reloadSeqRef.current) return;
+      setFeedback({
+        type: 'error',
+        text: err?.message || 'No se pudo recargar la nómina desde el servidor.',
+      });
+    } finally {
+      if (seq === reloadSeqRef.current) {
+        setReloadingTable(false);
+      }
+    }
+  };
 
   const handleDownloadStudentAttendancePDF = async (st: Estudiante) => {
     setDownloadingPdfStudentId(st.idEstudiante);
@@ -689,6 +721,7 @@ export const StudentsDirectory: React.FC<StudentsDirectoryProps> = ({
                 Orden numérico por Cédula
               </span>
             </div>
+            <ReloadTableButton onReload={handleReloadTable} loading={reloadingTable} />
           </div>
 
           {/* MOBILE & TABLET VIEW (< lg): Responsive Tactile Cards (NO HORIZONTAL OVERFLOW) */}
@@ -979,6 +1012,7 @@ export const StudentsDirectory: React.FC<StudentsDirectoryProps> = ({
                 Acceso al Portal del Representante
               </span>
             </div>
+            <ReloadTableButton onReload={handleReloadTable} loading={reloadingTable} />
           </div>
 
           {/* MOBILE VIEW (< md): Tactile Representative Profile Cards */}

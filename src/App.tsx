@@ -228,9 +228,11 @@ export default function App() {
     portalModeRef.current = portalMode;
   }, [portalMode]);
 
-  const loadAllData = async () => {
+  const loadAllData = async (options?: { throwOnError?: boolean }) => {
     const reqSeq = ++loadSeqRef.current;
-    setError(null);
+    if (!options?.throwOnError) {
+      setError(null);
+    }
     try {
       const [
         anosData,
@@ -267,9 +269,13 @@ export default function App() {
       setRepresentantes(repsData);
       setEstudiantes(estsData);
       setStaffUsers(usersData);
+      setError(null);
     } catch (err: any) {
       if (reqSeq !== loadSeqRef.current) return;
       console.error('Error loading master data:', err);
+      if (options?.throwOnError) {
+        throw err;
+      }
       setError(
         err.message || 'No se pudo conectar con el servidor institucional. Compruebe la conexión.'
       );
@@ -279,6 +285,8 @@ export default function App() {
       }
     }
   };
+
+  const handleRefreshData = () => loadAllData({ throwOnError: true });
 
   useEffect(() => {
     let active = true;
@@ -489,6 +497,7 @@ export default function App() {
                         docenteMaterias={docenteMaterias}
                         suplencias={suplencias}
                         estudiantes={estudiantes}
+                        onRefreshData={handleRefreshData}
                         onSelectClassForAttendance={({ materiaId, seccionId, anoId, fecha }) =>
                           handleGoToAttendanceFromSchedule(materiaId, seccionId, fecha, anoId)
                         }
@@ -506,6 +515,7 @@ export default function App() {
                         docenteMaterias={docenteMaterias}
                         staffUsers={staffUsers}
                         currentUser={activeStaffUser}
+                        onRefreshData={handleRefreshData}
                         onGoToAttendance={handleGoToAttendanceFromSchedule}
                       />
                     </div>
@@ -521,7 +531,7 @@ export default function App() {
                     suplencias={suplencias}
                     estudiantes={estudiantes}
                     currentUser={activeStaffUser}
-                    onRefreshData={loadAllData}
+                    onRefreshData={handleRefreshData}
                     preselectedTarget={attendanceTarget}
                   />
                 )}
@@ -533,7 +543,7 @@ export default function App() {
                     representantes={representantes}
                     estudiantes={estudiantes}
                     currentUser={activeStaffUser}
-                    onRefreshData={loadAllData}
+                    onRefreshData={handleRefreshData}
                   />
                 )}
 
@@ -544,6 +554,7 @@ export default function App() {
                       secciones={secciones}
                       materias={materias}
                       currentUser={activeStaffUser}
+                      onRefreshData={handleRefreshData}
                     />
                   )}
 
@@ -557,7 +568,7 @@ export default function App() {
                       suplencias={suplencias}
                       staffUsers={staffUsers}
                       currentUser={activeStaffUser}
-                      onRefreshData={loadAllData}
+                      onRefreshData={handleRefreshData}
                     />
                   )}
 
@@ -572,7 +583,7 @@ export default function App() {
                       staffUsers={staffUsers}
                       estudiantes={estudiantes}
                       currentUser={activeStaffUser}
-                      onRefreshData={loadAllData}
+                      onRefreshData={handleRefreshData}
                     />
                   )}
 
@@ -586,14 +597,14 @@ export default function App() {
                       materias={materias}
                       docenteMaterias={docenteMaterias}
                       suplencias={suplencias}
-                      onRefreshData={loadAllData}
+                      onRefreshData={handleRefreshData}
                     />
                   )}
 
                 {activeDocenteTab === 'restauracion' && activeStaffUser?.rol === 'director' && (
                   <BackupRestoreManager
                     currentUser={activeStaffUser}
-                    onRefreshData={loadAllData}
+                    onRefreshData={handleRefreshData}
                   />
                 )}
               </div>

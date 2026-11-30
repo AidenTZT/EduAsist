@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   UserCog,
   UserPlus,
@@ -41,6 +41,7 @@ import {
 } from '../lib/api.ts';
 import { validateNoNumbersInName } from '../lib/validation.ts';
 import { formatCedula } from '../lib/utils.ts';
+import { ReloadTableButton } from './ReloadTableButton.tsx';
 
 interface StaffManagerProps {
   currentUser: Usuario | null;
@@ -65,10 +66,32 @@ export const StaffManager: React.FC<StaffManagerProps> = ({
 }) => {
   const [localUsers, setLocalUsers] = useState<Usuario[]>(staffUsers);
   const [loadingLocal, setLoadingLocal] = useState<boolean>(false);
+  const staffSeqRef = useRef<number>(0);
 
   React.useEffect(() => {
     setLocalUsers(staffUsers);
   }, [staffUsers]);
+
+  const handleReloadTable = async () => {
+    const seq = ++staffSeqRef.current;
+    setLoadingLocal(true);
+    setMessage(null);
+    try {
+      const [freshUsers] = await Promise.all([fetchUsers(), Promise.resolve(onRefreshData())]);
+      if (seq !== staffSeqRef.current) return;
+      setLocalUsers(freshUsers);
+    } catch (err: any) {
+      if (seq !== staffSeqRef.current) return;
+      setMessage({
+        type: 'error',
+        text: err?.message || 'No se pudo recargar la tabla de personal desde el servidor.',
+      });
+    } finally {
+      if (seq === staffSeqRef.current) {
+        setLoadingLocal(false);
+      }
+    }
+  };
 
   const activeUsersList = localUsers;
 
@@ -455,7 +478,8 @@ export const StaffManager: React.FC<StaffManagerProps> = ({
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <ReloadTableButton onReload={handleReloadTable} loading={loadingLocal} />
             {currentUser?.rol === 'director' ? (
               <button
                 onClick={() => openModal()}
@@ -535,13 +559,16 @@ export const StaffManager: React.FC<StaffManagerProps> = ({
 
       {/* Staff Table */}
       <div className="bg-white dark:bg-[#121212] rounded-2xl border border-slate-200 dark:border-[#27272A] overflow-hidden shadow-xs transition-colors">
-        <div className="p-4 bg-slate-50/70 dark:bg-[#181818] border-b border-slate-200 dark:border-[#27272A] flex items-center justify-between">
-          <span className="font-bold text-sm text-slate-800 dark:text-[#F4F4F5]">
-            Personal Registrado ({filteredUsers.length})
-          </span>
-          <span className="text-xs text-slate-500 dark:text-slate-400">
-            Validación activa: Nombres estrictamente sin números
-          </span>
+        <div className="p-4 bg-slate-50/70 dark:bg-[#181818] border-b border-slate-200 dark:border-[#27272A] flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <span className="font-bold text-sm text-slate-800 dark:text-[#F4F4F5]">
+              Personal Registrado ({filteredUsers.length})
+            </span>
+            <span className="text-xs text-slate-500 dark:text-slate-400">
+              Validación activa: Nombres estrictamente sin números
+            </span>
+          </div>
+          <ReloadTableButton onReload={handleReloadTable} loading={loadingLocal} />
         </div>
 
         <div className="overflow-x-auto">

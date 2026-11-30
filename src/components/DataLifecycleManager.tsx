@@ -31,6 +31,7 @@ import {
   fetchCierreBackups,
   fetchCierreBackupSnapshot,
 } from '../lib/api.ts';
+import { ReloadTableButton } from './ReloadTableButton.tsx';
 
 interface DataLifecycleManagerProps {
   currentUser: Usuario | null;
@@ -91,6 +92,8 @@ export const DataLifecycleManager: React.FC<DataLifecycleManagerProps> = ({
   const [downloadingBackupName, setDownloadingBackupName] = useState<string | null>(null);
 
   const closureReqIdRef = useRef<number>(0);
+  const resumenesSeqRef = useRef<number>(0);
+  const backupsSeqRef = useRef<number>(0);
 
   const closureParamsKey = useMemo(
     () =>
@@ -267,24 +270,31 @@ export const DataLifecycleManager: React.FC<DataLifecycleManagerProps> = ({
 
   const loadResumenes = useCallback(async () => {
     if (!isDirector) return;
+    const seq = ++resumenesSeqRef.current;
     setLoadingResumenes(true);
     try {
       const data = await fetchResumenesAsistencia();
+      if (seq !== resumenesSeqRef.current) return;
       setResumenes(data);
     } catch (err: any) {
+      if (seq !== resumenesSeqRef.current) return;
       setFeedback({
         type: 'error',
         text: err?.message || 'Error al cargar resúmenes consolidados de asistencia.',
       });
     } finally {
-      setLoadingResumenes(false);
+      if (seq === resumenesSeqRef.current) {
+        setLoadingResumenes(false);
+      }
     }
   }, [isDirector]);
 
   const loadServerBackups = useCallback(async () => {
     if (!isDirector) return;
+    const seq = ++backupsSeqRef.current;
     try {
       const list = await fetchCierreBackups();
+      if (seq !== backupsSeqRef.current) return;
       setServerBackups(list);
     } catch {
       // Silencioso si aún no hay carpeta
@@ -1090,10 +1100,18 @@ export const DataLifecycleManager: React.FC<DataLifecycleManagerProps> = ({
                 </option>
               ))}
             </select>
+
+            <ReloadTableButton
+              onReload={async () => {
+                setFeedback(null);
+                await Promise.all([loadResumenes(), loadServerBackups()]);
+              }}
+              loading={loadingResumenes}
+            />
           </div>
         </div>
 
-        {loadingResumenes ? (
+        {loadingResumenes && resumenes.length === 0 ? (
           <div className="py-8 text-center text-xs text-slate-500">Cargando resúmenes consolidados...</div>
         ) : filteredResumenes.length === 0 ? (
           <div className="py-10 text-center bg-slate-50 dark:bg-[#181818] rounded-xl border border-dashed border-slate-200 dark:border-[#27272A] space-y-2">

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   CalendarRange,
   CheckCircle2,
@@ -24,6 +24,7 @@ import {
   deleteLapso,
 } from '../lib/api.ts';
 import { formatDateEs, getLocalTodayDateString } from '../lib/utils.ts';
+import { ReloadTableButton } from './ReloadTableButton.tsx';
 
 interface LapsosManagerProps {
   currentUser?: Usuario | null;
@@ -86,10 +87,12 @@ export const LapsosManager: React.FC<LapsosManagerProps> = ({
   const [lapsos, setLapsos] = useState<LapsoEscolar[]>([]);
   const [defaultAnioEscolar, setDefaultAnioEscolar] = useState<string>('2025 - 2026');
   const [loading, setLoading] = useState<boolean>(true);
+  const [refreshing, setRefreshing] = useState<boolean>(false);
   const [saving, setSaving] = useState<boolean>(false);
   const [activatingId, setActivatingId] = useState<number | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
   const [deletingId, setDeletingId] = useState<number | null>(null);
+  const reqSeqRef = useRef<number>(0);
 
   const [feedback, setFeedback] = useState<{
     type: 'success' | 'error';
@@ -118,12 +121,18 @@ export const LapsosManager: React.FC<LapsosManagerProps> = ({
 
   const todayYmd = getLocalTodayDateString();
 
-  const loadData = async () => {
+  const loadData = async (isManualRefresh = false) => {
     if (!canManage) {
       setLoading(false);
       return;
     }
-    setLoading(true);
+    const seq = ++reqSeqRef.current;
+    if (isManualRefresh) {
+      setRefreshing(true);
+      setFeedback(null);
+    } else {
+      setLoading(true);
+    }
     try {
       const [lapsosList, cfg] = await Promise.all([
         fetchLapsos(),
@@ -133,23 +142,32 @@ export const LapsosManager: React.FC<LapsosManagerProps> = ({
           raw: [],
         })),
       ]);
+      if (seq !== reqSeqRef.current) return;
       setLapsos(lapsosList);
       if (cfg.anoLectivo) {
         setDefaultAnioEscolar(cfg.anoLectivo);
       }
       onLapsosChanged?.(lapsosList);
     } catch (err: any) {
+      if (seq !== reqSeqRef.current) return;
       setFeedback({
         type: 'error',
         text: err?.message || 'No se pudieron cargar los lapsos escolares.',
       });
     } finally {
-      setLoading(false);
+      if (seq === reqSeqRef.current) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
   };
 
+  const handleReload = async () => {
+    await Promise.all([loadData(true), Promise.resolve(onRefreshData?.())]);
+  };
+
   useEffect(() => {
-    loadData();
+    loadData(false);
   }, [canManage]);
 
   const activeLapso = useMemo(
@@ -358,15 +376,11 @@ export const LapsosManager: React.FC<LapsosManagerProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2 self-start lg:self-auto">
-            <button
-              type="button"
-              onClick={loadData}
-              disabled={loading}
-              className="px-3 py-2 rounded-xl text-xs font-semibold bg-slate-100 dark:bg-[#181818] text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-[#27272A] border border-slate-200 dark:border-[#27272A] flex items-center gap-1.5 cursor-pointer transition-colors disabled:opacity-50"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-              <span>Actualizar</span>
-            </button>
+            <ReloadTableButton
+              size="md"
+              onReload={handleReload}
+              loading={loading || refreshing}
+            />
             <button
               type="button"
               onClick={() => openCreateModal()}
@@ -455,7 +469,7 @@ export const LapsosManager: React.FC<LapsosManagerProps> = ({
       )}
 
       {/* Listado por Año Escolar */}
-      {loading ? (
+      {loading && lapsos.length === 0 ? (
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           {[1, 2, 3].map((n) => (
             <div

@@ -61,6 +61,7 @@ import {
   autoResolveHorarios,
   fetchSuggestedSlots,
 } from '../lib/api.ts';
+import { ReloadTableButton } from './ReloadTableButton.tsx';
 
 interface ScheduleManagerProps {
   anos: AnoEscolar[];
@@ -69,6 +70,7 @@ interface ScheduleManagerProps {
   docenteMaterias: DocenteMateria[];
   staffUsers: Usuario[];
   currentUser: Usuario | null;
+  onRefreshData?: () => Promise<void> | void;
   onGoToAttendance?: (materiaId: number, seccionId: number) => void;
 }
 
@@ -81,13 +83,16 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
   docenteMaterias,
   staffUsers,
   currentUser,
+  onRefreshData,
   onGoToAttendance,
 }) => {
   const [horariosList, setHorariosList] = useState<Horario[]>([]);
   const [recesosList, setRecesosList] = useState<RecesoInstitucional[]>([]);
   const [salidasList, setSalidasList] = useState<SalidaInstitucional[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
+  const [reloading, setReloading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
+  const scheduleSeqRef = useRef<number>(0);
 
   // Filters for Weekly Grid
   const [selectedAnoId, setSelectedAnoId] = useState<number>(anos[0]?.idAno || 1);
@@ -201,8 +206,13 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
   }, []);
 
   // Fetch all schedules, recesses & departure times
-  const loadData = async () => {
-    setLoading(true);
+  const loadData = async (isManualRefresh = false) => {
+    const seq = ++scheduleSeqRef.current;
+    if (isManualRefresh) {
+      setReloading(true);
+    } else {
+      setLoading(true);
+    }
     setError(null);
     try {
       const [hData, rData, sData] = await Promise.all([
@@ -210,19 +220,36 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
         fetchRecesos(),
         fetchSalidas(),
       ]);
+      if (seq !== scheduleSeqRef.current) return;
       setHorariosList(hData);
       setRecesosList(rData);
       setSalidasList(sData);
     } catch (err: any) {
+      if (seq !== scheduleSeqRef.current) return;
       console.error('Error fetching schedules, recesses or departures:', err);
       setError(err.message || 'Error al cargar datos de horarios, recesos y horas de salida');
     } finally {
-      setLoading(false);
+      if (seq === scheduleSeqRef.current) {
+        setLoading(false);
+        setReloading(false);
+      }
+    }
+  };
+
+  const handleReloadSchedule = async () => {
+    setReloading(true);
+    setError(null);
+    try {
+      await Promise.all([loadData(true), Promise.resolve(onRefreshData?.())]);
+    } catch (err: any) {
+      setError(err?.message || 'No se pudo recargar la malla horaria desde el servidor.');
+    } finally {
+      setReloading(false);
     }
   };
 
   useEffect(() => {
-    loadData();
+    loadData(false);
   }, []);
 
   // Filter secciones by selected year
@@ -989,6 +1016,11 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <ReloadTableButton
+              size="md"
+              onReload={handleReloadSchedule}
+              loading={loading || reloading}
+            />
             {canManageGlobalScheduleTools && (
               <>
                 <button
@@ -1257,7 +1289,7 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
         </div>
 
         {/* Loading / Error States */}
-        {loading && (
+        {loading && horariosList.length === 0 && (
           <div className="py-12 text-center text-slate-400 dark:text-slate-500 text-xs">
             Cargando horarios escolares...
           </div>
@@ -1271,7 +1303,7 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
         )}
 
         {/* Weekly Day Columns Grid */}
-        {!loading && (
+        {(!loading || horariosList.length > 0) && (
           <>
             {/* Mobile & Tablet View (< lg): Interactive Day Selector Tabs */}
             <div className="lg:hidden mt-6 space-y-4">

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Database,
   Download,
@@ -33,6 +33,7 @@ import {
   resetDatabaseToMaster,
 } from '../lib/api.ts';
 import { DataLifecycleManager } from './DataLifecycleManager.tsx';
+import { ReloadTableButton } from './ReloadTableButton.tsx';
 
 interface BackupRestoreManagerProps {
   currentUser: Usuario | null;
@@ -76,6 +77,8 @@ export const BackupRestoreManager: React.FC<BackupRestoreManagerProps> = ({
   const [logsSearchInput, setLogsSearchInput] = useState<string>('');
   const [logsSearchQuery, setLogsSearchQuery] = useState<string>('');
   const [downloadingLogId, setDownloadingLogId] = useState<number | null>(null);
+  const statsSeqRef = useRef<number>(0);
+  const logsSeqRef = useRef<number>(0);
 
   const [statusMessage, setStatusMessage] = useState<{
     type: 'success' | 'error' | 'info';
@@ -115,11 +118,14 @@ export const BackupRestoreManager: React.FC<BackupRestoreManagerProps> = ({
 
   const loadStats = async () => {
     if (!currentUser || currentUser.rol !== 'director') return;
+    const seq = ++statsSeqRef.current;
     setLoadingStats(true);
     try {
       const data = await fetchBackupStats();
+      if (seq !== statsSeqRef.current) return;
       setStats(data);
     } catch (err: any) {
+      if (seq !== statsSeqRef.current) return;
       console.warn('Notice loading backup stats:', err?.message);
       if (err?.message?.includes('no encontrado') || err?.message?.includes('autenticado')) {
         setStatusMessage({
@@ -127,7 +133,7 @@ export const BackupRestoreManager: React.FC<BackupRestoreManagerProps> = ({
           text: 'Sesión no válida o desincronizada. Por favor, vuelva a identificarse como Director para gestionar respaldos.',
         });
         if (onRefreshData) {
-          onRefreshData();
+          void Promise.resolve(onRefreshData()).catch(() => {});
         }
       } else {
         setStatusMessage({
@@ -136,12 +142,15 @@ export const BackupRestoreManager: React.FC<BackupRestoreManagerProps> = ({
         });
       }
     } finally {
-      setLoadingStats(false);
+      if (seq === statsSeqRef.current) {
+        setLoadingStats(false);
+      }
     }
   };
 
   const loadBackupLogs = async (overridePage?: number) => {
     if (!currentUser || currentUser.rol !== 'director') return;
+    const seq = ++logsSeqRef.current;
     setLoadingLogs(true);
     try {
       const res = await fetchBackupLogs({
@@ -151,16 +160,20 @@ export const BackupRestoreManager: React.FC<BackupRestoreManagerProps> = ({
         estado: logsEstadoFilter || undefined,
         search: logsSearchQuery || undefined,
       });
+      if (seq !== logsSeqRef.current) return;
       setBackupLogs(res.data);
       setLogsPagination(res.pagination);
     } catch (err: any) {
+      if (seq !== logsSeqRef.current) return;
       console.warn('Notice loading backup logs:', err?.message);
       setStatusMessage({
         type: 'error',
         text: err?.message || 'No se pudo cargar el historial de respaldos.',
       });
     } finally {
-      setLoadingLogs(false);
+      if (seq === logsSeqRef.current) {
+        setLoadingLogs(false);
+      }
     }
   };
 
@@ -387,15 +400,13 @@ export const BackupRestoreManager: React.FC<BackupRestoreManagerProps> = ({
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={loadStats}
-          disabled={loadingStats}
-          className="self-start md:self-auto px-3.5 py-2 rounded-xl text-xs font-bold bg-slate-100 dark:bg-[#181818] hover:bg-slate-200 dark:hover:bg-[#202024] text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-[#27272A] flex items-center gap-1.5 transition-colors cursor-pointer"
-        >
-          <RefreshCw className={`w-3.5 h-3.5 ${loadingStats ? 'animate-spin' : ''}`} />
-          <span>Actualizar Métricas</span>
-        </button>
+        <ReloadTableButton
+          size="md"
+          label="Recargar métricas"
+          onReload={loadStats}
+          loading={loadingStats}
+          className="self-start md:self-auto"
+        />
       </div>
 
       {/* Sub-tab Switcher (Respaldos vs Historial vs Cierre de Año & Retención) */}
@@ -589,15 +600,13 @@ export const BackupRestoreManager: React.FC<BackupRestoreManagerProps> = ({
               </div>
             </div>
 
-            <button
-              type="button"
-              onClick={() => loadBackupLogs()}
-              disabled={loadingLogs}
-              className="self-start lg:self-auto px-3.5 py-2 rounded-xl text-xs font-bold bg-slate-100 dark:bg-[#181818] hover:bg-slate-200 dark:hover:bg-[#202024] text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-[#27272A] flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${loadingLogs ? 'animate-spin' : ''}`} />
-              <span>Actualizar Historial</span>
-            </button>
+            <ReloadTableButton
+              size="md"
+              label="Recargar tabla"
+              onReload={() => loadBackupLogs()}
+              loading={loadingLogs}
+              className="self-start lg:self-auto"
+            />
           </div>
 
           {/* Filter Bar */}
