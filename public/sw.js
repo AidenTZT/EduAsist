@@ -171,10 +171,19 @@ self.addEventListener('notificationclick', (event) => {
                 focused.postMessage({
                   type: 'EDUASIST_OPEN_REPRESENTANTE_PORTAL',
                   url: targetUrl,
+                  data: event.notification.data || {},
                 });
               }
               if (focused && 'navigate' in focused && typeof focused.navigate === 'function') {
-                return focused.navigate(targetUrl).catch(() => focused);
+                try {
+                  const currentPath = new URL(focused.url).pathname;
+                  const targetPath = new URL(targetUrl).pathname;
+                  if (currentPath !== targetPath) {
+                    return focused.navigate(targetUrl).catch(() => focused);
+                  }
+                } catch {
+                  // Ignorar si no se puede parsear la URL del cliente
+                }
               }
               return focused;
             });

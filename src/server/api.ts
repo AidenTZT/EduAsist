@@ -92,6 +92,7 @@ import {
   dispatchHoraLibrePushNotificationsDirect,
   sendTestPushToSubscriptions,
   testPushLoad,
+  runBoundedPushDispatch,
 } from './pushService.ts';
 import {
   getSchoolClockInTimezone,
@@ -103,14 +104,6 @@ import {
 } from './scheduleNotifier.ts';
 
 export { startInstitutionalMilestoneScheduler };
-
-function enqueueDetachedPushJob(label: string, job: () => Promise<void>): void {
-  setImmediate(() => {
-    void job().catch((err) => {
-      console.warn(`[WebPush] Error aislado en tarea asíncrona (${label}):`, err);
-    });
-  });
-}
 
 export const apiRouter = express.Router();
 export const schoolApp = express();
@@ -779,9 +772,9 @@ apiRouter.post(
         });
       }
 
-      // Marcar fecha/hora de despacho y ejecutar el envío masivo por lotes de forma desacoplada
-      await db.markSalidaNotified(payload.salida.idSalida, clock.dateYmd, clock.timeHHMM);
-      enqueueDetachedPushJob(`salida_manual_${idSalida}`, async () => {
+      // Marcar fecha/hora de despacho manual (sin bloquear el disparo automático) y ejecutar envío acotado con await
+      await db.markSalidaNotified(payload.salida.idSalida, clock.dateYmd, clock.timeHHMM, 'manual');
+      const dispatch = await runBoundedPushDispatch(`salida_manual_${idSalida}`, 12_000, async () => {
         const result = await executeSalidaPushNotification(
           idSalida,
           'manual',
@@ -807,7 +800,26 @@ apiRouter.post(
             totalRepresentantes: result.totalRepresentantes,
           },
         });
+        return result;
       });
+
+      if (dispatch.completed && dispatch.result) {
+        const result = dispatch.result;
+        return res.json({
+          success: true,
+          queued: false,
+          salida: result.salida,
+          sent: result.sent,
+          failed: result.failed,
+          totalDispositivos: result.totalDispositivos,
+          totalRepresentantes: result.totalRepresentantes,
+          expiredRemoved: result.expiredRemoved,
+          mensaje:
+            result.sent > 0
+              ? `Alerta de salida enviada a ${result.sent} dispositivo(s) de ${result.totalRepresentantes} representante(s).`
+              : `Alerta de salida registrada en el portal, pero falló la entrega Web Push (${result.failed} fallo(s)${result.lastError ? `: ${result.lastError}` : ''}).`,
+        });
+      }
 
       res.status(202).json({
         success: true,
@@ -822,7 +834,7 @@ apiRouter.post(
         totalDispositivos: payload.subscriptions.length,
         totalRepresentantes: payload.targets.length,
         expiredRemoved: 0,
-        mensaje: `Alerta de salida encolada en segundo plano para ${payload.subscriptions.length} dispositivo(s) de ${payload.targets.length} representante(s).`,
+        mensaje: `Alerta de salida en curso para ${payload.subscriptions.length} dispositivo(s) de ${payload.targets.length} representante(s).`,
       });
     } catch (e: any) {
       res.status(400).json({ error: e.message || 'Error al enviar notificación de hora de salida.' });
@@ -892,10 +904,11 @@ apiRouter.post(
         });
       }
 
-      enqueueDetachedPushJob(
+      const dispatch = await runBoundedPushDispatch(
         `hora_libre_${result.idAno}_${result.idSeccion}_${result.idMateria}`,
-        async () => {
-          await dispatchHoraLibrePushNotificationsDirect({
+        12_000,
+        () =>
+          dispatchHoraLibrePushNotificationsDirect({
             idAno: result.idAno,
             nombreNivel: result.nombreNivel,
             idSeccion: result.idSeccion,
@@ -910,14 +923,28 @@ apiRouter.post(
             targets: result.targets,
             subscriptions: result.subscriptions,
             author,
-          });
-        }
+          })
       );
+
+      if (dispatch.completed && dispatch.result) {
+        const pushRes = dispatch.result;
+        return res.json({
+          ...basePayload,
+          queued: false,
+          sent: pushRes.sent,
+          failed: pushRes.failed,
+          expiredRemoved: pushRes.metrics.eliminados410,
+          mensaje:
+            pushRes.sent > 0
+              ? `Hora libre registrada en auditoría, enviada a la bandeja de ${result.targets.length} representante(s) y entregada por Web Push a ${pushRes.sent} dispositivo(s).`
+              : `Hora libre registrada en auditoría y bandeja interna de ${result.targets.length} representante(s). Web Push no entregó alertas (${pushRes.failed} fallo(s)${pushRes.lastError ? `: ${pushRes.lastError}` : ''}).`,
+        });
+      }
 
       return res.status(202).json({
         ...basePayload,
         queued: true,
-        mensaje: `Hora libre registrada en auditoría, enviada a la bandeja de ${result.targets.length} representante(s) y encolada por Web Push para ${result.subscriptions.length} dispositivo(s).`,
+        mensaje: `Hora libre registrada en auditoría, enviada a la bandeja de ${result.targets.length} representante(s) y en curso por Web Push para ${result.subscriptions.length} dispositivo(s).`,
       });
     } catch (e: any) {
       const statusCode = e?.status === 409 ? 409 : 400;
@@ -2642,15 +2669,19 @@ const handleRegistrarAsistenciaBatch = async (req: Request, res: Response) => {
       buildNotification: buildAttendanceNotificationDetails,
     });
 
-    // Lectura ligera en memoria para despacho Web Push desacoplado (solo registros modificados/creados)
+    // Lectura ligera en memoria para despacho Web Push acotado dentro de la petición HTTP
     const pushPayload = await db.getPushDispatchPayloadForBatch(
       Number(idMateria),
       batchResult.changedRecords
     );
 
-    enqueueDetachedPushJob(`asistencia_batch_${idMateria}`, async () => {
-      if (pushPayload.subscriptions.length > 0 && pushPayload.records.length > 0) {
-        await dispatchAttendancePushNotificationsDirect({
+    let pushSent = 0;
+    let pushFailed = 0;
+    let pushTimedOut = false;
+
+    if (pushPayload.subscriptions.length > 0 && pushPayload.records.length > 0) {
+      const dispatch = await runBoundedPushDispatch(`asistencia_batch_${idMateria}`, 10_000, () =>
+        dispatchAttendancePushNotificationsDirect({
           idMateria: pushPayload.idMateria,
           nombreMateria: pushPayload.nombreMateria,
           fecha,
@@ -2658,9 +2689,15 @@ const handleRegistrarAsistenciaBatch = async (req: Request, res: Response) => {
           subscriptions: pushPayload.subscriptions,
           author,
           context: 'asistencia_batch',
-        });
+        })
+      );
+      if (dispatch.completed && dispatch.result) {
+        pushSent = dispatch.result.sent;
+        pushFailed = dispatch.result.failed;
+      } else {
+        pushTimedOut = dispatch.timedOut;
       }
-    });
+    }
 
     res.json({
       success: true,
@@ -2668,6 +2705,9 @@ const handleRegistrarAsistenciaBatch = async (req: Request, res: Response) => {
       updatedCount: batchResult.updatedCount,
       skippedCount: batchResult.skippedCount,
       skippedStudents: batchResult.skippedStudents,
+      pushSent,
+      pushFailed,
+      pushTimedOut,
     });
   } catch (e: any) {
     res.status(400).json({ error: e.message });
@@ -2736,29 +2776,45 @@ const handleUpdateAsistenciaJustificacion = async (req: Request, res: Response) 
       return res.status(404).json({ error: 'Registro de asistencia no encontrado.' });
     }
 
-    // Lectura ligera en memoria para despacho Web Push desacoplado
+    // Lectura ligera en memoria para despacho Web Push acotado dentro de la petición HTTP
     const pushPayload = await db.getPushDispatchPayloadForBatch(updated.registro.idMateria, [
       updated.registro,
     ]);
 
-    enqueueDetachedPushJob(`asistencia_justificacion_${idAsistencia}`, async () => {
-      if (pushPayload.subscriptions.length > 0 && pushPayload.records.length > 0) {
-        await dispatchAttendancePushNotificationsDirect({
-          idMateria: pushPayload.idMateria,
-          nombreMateria: pushPayload.nombreMateria,
-          fecha: updated.registro.fecha,
-          records: pushPayload.records,
-          subscriptions: pushPayload.subscriptions,
-          author,
-          context: 'asistencia_justificacion',
-        });
+    let pushSent = 0;
+    let pushFailed = 0;
+    let pushTimedOut = false;
+
+    if (pushPayload.subscriptions.length > 0 && pushPayload.records.length > 0) {
+      const dispatch = await runBoundedPushDispatch(
+        `asistencia_justificacion_${idAsistencia}`,
+        10_000,
+        () =>
+          dispatchAttendancePushNotificationsDirect({
+            idMateria: pushPayload.idMateria,
+            nombreMateria: pushPayload.nombreMateria,
+            fecha: updated.registro.fecha,
+            records: pushPayload.records,
+            subscriptions: pushPayload.subscriptions,
+            author,
+            context: 'asistencia_justificacion',
+          })
+      );
+      if (dispatch.completed && dispatch.result) {
+        pushSent = dispatch.result.sent;
+        pushFailed = dispatch.result.failed;
+      } else {
+        pushTimedOut = dispatch.timedOut;
       }
-    });
+    }
 
     res.json({
       success: true,
       mensaje: 'Registro de asistencia actualizado y auditado correctamente.',
       registro: updated.registro,
+      pushSent,
+      pushFailed,
+      pushTimedOut,
     });
   } catch (e: any) {
     res.status(400).json({ error: e.message || 'Error al actualizar el registro de asistencia.' });
@@ -3407,12 +3463,18 @@ apiRouter.get('/push/vapid-public-key', async (_req: Request, res: Response) => 
 
 apiRouter.get('/push/status', requireAuth, async (req: Request, res: Response) => {
   if (req.authType !== 'representante' || !req.representante) {
-    return res.json({ activeDevices: 0 });
+    return res.json({
+      activeDevices: 0,
+      currentEndpointActive: false,
+      otherAccountsOnEndpoint: 0,
+    });
   }
-  const activeDevices = await db.getPushSubscriptionsCountForRep(
-    req.representante.idRepresentante
+  const rawEndpoint = typeof req.query.endpoint === 'string' ? req.query.endpoint.trim() : '';
+  const status = await db.getPushSubscriptionStatusForRep(
+    req.representante.idRepresentante,
+    rawEndpoint || undefined
   );
-  res.json({ activeDevices });
+  res.json(status);
 });
 
 apiRouter.post(
@@ -3504,13 +3566,17 @@ apiRouter.post(
   validateBody(pushUnsubscribeSchema),
   async (req: Request, res: Response) => {
     if (req.authType !== 'representante' || !req.representante) {
-      return res.json({ success: false, removed: false });
+      return res.json({ success: false, removed: false, remainingOnEndpoint: 0 });
     }
     const removed = await db.deactivatePushSubscriptionForRep(
       req.body.endpoint,
       req.representante.idRepresentante
     );
-    res.json({ success: true, removed });
+    const remainingOnEndpoint = await db.countActiveSubscriptionsForEndpoint(
+      req.body.endpoint,
+      req.representante.idRepresentante
+    );
+    res.json({ success: true, removed, remainingOnEndpoint });
   }
 );
 

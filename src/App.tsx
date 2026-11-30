@@ -145,9 +145,7 @@ export default function App() {
         const handleHashChange = () => {
           const hashVal = window.location.hash.replace('#', '').trim().toLowerCase();
           if (hashVal === 'portal-representante') {
-            if (!activeStaffUserRef.current) {
-              setPortalMode('representante');
-            }
+            setPortalMode('representante');
             return;
           }
           const hashTab = hashVal as DocenteTab;
@@ -269,7 +267,8 @@ export default function App() {
 
     const sw = typeof navigator !== 'undefined' ? navigator.serviceWorker : undefined;
     const handleSwMessage = (event: MessageEvent) => {
-      if (event.data?.type === 'EDUASIST_OPEN_REPRESENTANTE_PORTAL' && !activeStaffUserRef.current) {
+      if (event.data?.type === 'EDUASIST_OPEN_REPRESENTANTE_PORTAL') {
+        setMobileMoreDrawerOpen(false);
         setPortalMode('representante');
         try {
           window.location.hash = '#portal-representante';
@@ -367,10 +366,13 @@ export default function App() {
 
         if (currentAuth.authenticated) {
           if (currentAuth.type === 'staff' && currentAuth.user) {
+            const openedForRepPortal =
+              typeof window !== 'undefined' &&
+              window.location.hash.replace('#', '').trim().toLowerCase() === 'portal-representante';
             setActiveStaffUser(currentAuth.user);
             setCurrentRepresentante(null);
             setActiveDocenteTab((prev) => sanitizeTabForRole(prev, currentAuth.user?.rol));
-            setPortalMode('staff');
+            setPortalMode(openedForRepPortal ? 'representante' : 'staff');
             await loadAllData({ skipAuthCheck: true });
           } else if (currentAuth.type === 'representante' && currentAuth.representante) {
             setCurrentRepresentante(currentAuth.representante);

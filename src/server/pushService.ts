@@ -22,15 +22,22 @@ const MIN_CHUNK_DELAY_MS = 50;
 const MAX_CHUNK_DELAY_MS = 100;
 const DEFAULT_CHUNK_DELAY_MS = 75;
 
-const DEFAULT_PUSH_TIMEOUT_MS = 5000;
+const DEFAULT_PUSH_TIMEOUT_MS = 7000;
 const DEFAULT_RETRY_429_BACKOFF_MS = 250;
+const DEFAULT_RETRY_NET_BACKOFF_MS = 180;
 
 // Pool de sockets HTTPS reutilizables para evitar agotamiento de descriptores bajo alta concurrencia
 const sharedPushHttpsAgent = new https.Agent({
   keepAlive: true,
-  keepAliveMsecs: 10_000,
+  keepAliveMsecs: 5_000,
   maxSockets: MAX_CHUNK_SIZE,
-  maxFreeSockets: 15,
+  maxFreeSockets: 10,
+  timeout: DEFAULT_PUSH_TIMEOUT_MS + 1000,
+});
+
+const freshPushHttpsAgent = new https.Agent({
+  keepAlive: false,
+  maxSockets: MAX_CHUNK_SIZE,
   timeout: DEFAULT_PUSH_TIMEOUT_MS + 1000,
 });
 
@@ -89,6 +96,14 @@ function isValidVapidKeyPair(publicKey?: string, privateKey?: string): boolean {
   }
 }
 
+function writeFileAtomicSecure(filePath: string, content: string): void {
+  const dir = path.dirname(filePath);
+  fs.mkdirSync(dir, { recursive: true });
+  const tmpFile = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmpFile, content, { encoding: 'utf-8', mode: 0o600 });
+  fs.renameSync(tmpFile, filePath);
+}
+
 function readPersistedVapidKeys(): { publicKey: string; privateKey: string } | null {
   for (const filePath of [PERSISTENT_VAPID_FILE, FALLBACK_TMP_VAPID_FILE]) {
     try {
@@ -112,26 +127,33 @@ function readPersistedVapidKeys(): { publicKey: string; privateKey: string } | n
   return null;
 }
 
-function writePersistedVapidKeys(publicKey: string, privateKey: string): void {
+function writePersistedVapidKeys(publicKey: string, privateKey: string): boolean {
   const payload = JSON.stringify({ publicKey, privateKey }, null, 2);
+  let persistedInDataDir = false;
   try {
-    fs.mkdirSync(path.dirname(PERSISTENT_VAPID_FILE), { recursive: true });
-    fs.writeFileSync(PERSISTENT_VAPID_FILE, payload, 'utf-8');
-  } catch {
-    // Fallback a /tmp si data/ no es escribible
+    writeFileAtomicSecure(PERSISTENT_VAPID_FILE, payload);
+    persistedInDataDir = true;
+  } catch (err) {
+    console.warn(
+      `[WebPush] No se pudo escribir vapid-keys.json en EDUASIST_DATA_DIR (${PERSISTENT_VAPID_FILE}):`,
+      err
+    );
   }
-  try {
-    fs.writeFileSync(FALLBACK_TMP_VAPID_FILE, payload, 'utf-8');
-  } catch {
-    // Ignorar si /tmp no es escribible
+  if (!persistedInDataDir) {
+    try {
+      writeFileAtomicSecure(FALLBACK_TMP_VAPID_FILE, payload);
+    } catch {
+      // Ignorar si /tmp no es escribible
+    }
   }
+  return persistedInDataDir;
 }
 
 /**
  * Resuelve e inicializa las llaves VAPID para Web Push:
  * 1. Prioriza variables de entorno VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY y VAPID_SUBJECT si son válidas.
  * 2. Si faltan o tienen valores inválidos/placeholder, reutiliza o genera un par ECDSA P-256 válido
- *    y lo persiste en data/vapid-keys.json.
+ *    y lo persiste atómicamente en EDUASIST_DATA_DIR/vapid-keys.json.
  */
 async function ensureVapidConfigured(): Promise<VapidConfig> {
   if (cachedVapidConfig) {
@@ -168,8 +190,12 @@ async function ensureVapidConfigured(): Promise<VapidConfig> {
         const generated = webPush.generateVAPIDKeys();
         publicKey = generated.publicKey;
         privateKey = generated.privateKey;
-        writePersistedVapidKeys(publicKey, privateKey);
-        console.log('[WebPush] Par de llaves VAPID ECDSA P-256 generado y persistido.');
+        const savedInDataDir = writePersistedVapidKeys(publicKey, privateKey);
+        console.log(
+          savedInDataDir
+            ? `[WebPush] Par de llaves VAPID ECDSA P-256 generado y persistido en ${PERSISTENT_VAPID_FILE}.`
+            : '[WebPush] Par de llaves VAPID ECDSA P-256 generado en almacenamiento temporal (/tmp).'
+        );
       }
     }
 
@@ -216,10 +242,72 @@ export interface PushDispatchMetrics {
   totalObjetivos: number;
   enviadosExitosos: number;
   eliminados410: number;
+  fallidosAuth401_403: number;
   fallidosRed: number;
   reintentos429: number;
   reintentosExitosos429: number;
+  reintentosRed?: number;
+  reintentosExitososRed?: number;
   duracionMs: number;
+}
+
+function emptyPushMetrics(): PushDispatchMetrics {
+  return {
+    totalObjetivos: 0,
+    enviadosExitosos: 0,
+    eliminados410: 0,
+    fallidosAuth401_403: 0,
+    fallidosRed: 0,
+    reintentos429: 0,
+    reintentosExitosos429: 0,
+    reintentosRed: 0,
+    reintentosExitososRed: 0,
+    duracionMs: 0,
+  };
+}
+
+export async function runBoundedPushDispatch<T>(
+  label: string,
+  timeoutMs: number,
+  job: () => Promise<T>
+): Promise<{ completed: boolean; timedOut: boolean; result?: T; error?: string }> {
+  const TIMEOUT_SENTINEL = Symbol('PUSH_DISPATCH_TIMEOUT');
+  let timer: NodeJS.Timeout | null = null;
+
+  const trackedJob = job().catch((err) => {
+    console.warn(`[WebPush:${label}] Error ejecutando despacho Push:`, err);
+    throw err;
+  });
+
+  try {
+    const outcome = await Promise.race([
+      trackedJob,
+      new Promise<typeof TIMEOUT_SENTINEL>((resolve) => {
+        timer = setTimeout(() => resolve(TIMEOUT_SENTINEL), Math.max(1500, timeoutMs));
+        if (typeof timer.unref === 'function') {
+          timer.unref();
+        }
+      }),
+    ]);
+
+    if (outcome === TIMEOUT_SENTINEL) {
+      void trackedJob.catch(() => {});
+      return { completed: false, timedOut: true };
+    }
+
+    return { completed: true, timedOut: false, result: outcome };
+  } catch (err: any) {
+    return {
+      completed: false,
+      timedOut: false,
+      error: err?.message || 'Error en despacho Web Push.',
+    };
+  } finally {
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+  }
 }
 
 export interface ResilientPushDispatchResult {
@@ -247,12 +335,34 @@ export interface DispatchBatchOptions {
 interface SingleSendOutcome {
   ok: boolean;
   statusCode?: number;
+  errorCode?: string;
   errorMessage?: string;
   isTimeout?: boolean;
 }
 
+const TRANSIENT_NET_ERROR_CODES = new Set([
+  'ECONNRESET',
+  'ETIMEDOUT',
+  'ESOCKETTIMEDOUT',
+  'EPIPE',
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'ECONNREFUSED',
+  'UND_ERR_SOCKET',
+  'UND_ERR_CONNECT_TIMEOUT',
+]);
+
+function isTransientNetworkFailure(outcome: SingleSendOutcome): boolean {
+  if (outcome.isTimeout) return true;
+  if (outcome.errorCode && TRANSIENT_NET_ERROR_CODES.has(outcome.errorCode)) return true;
+  if (outcome.statusCode && outcome.statusCode >= 500 && outcome.statusCode !== 501 && outcome.statusCode !== 505) {
+    return true;
+  }
+  return false;
+}
+
 /**
- * Envuelve una llamada individual a `webPush.sendNotification` (con timeout de 5000ms)
+ * Envuelve una llamada individual a `webPush.sendNotification` (con timeout acotado)
  * garantizando aislamiento total de errores y liberación determinística de temporizadores.
  */
 async function sendSingleTaskIsolated(
@@ -268,6 +378,8 @@ async function sendSingleTaskIsolated(
       return {
         ok: false,
         statusCode: 400,
+        errorCode: ssrfErr?.code ? String(ssrfErr.code) : undefined,
+        isTimeout: Boolean(ssrfErr?.isTimeout),
         errorMessage:
           ssrfErr?.message || 'Endpoint Web Push bloqueado por política de seguridad HTTPS.',
       };
@@ -275,13 +387,20 @@ async function sendSingleTaskIsolated(
   }
   let guardTimer: NodeJS.Timeout | null = null;
   try {
+    // En reintentos (attempt > 1), usar agente sin keep-alive para evitar sockets cerrados por el balanceador
+    const agentOption = isHttpsEndpoint(task.endpoint)
+      ? attempt > 1
+        ? freshPushHttpsAgent
+        : sharedPushHttpsAgent
+      : undefined;
+
     const sendPromise = customSender
       ? customSender(task, timeoutMs, attempt)
       : webPush.sendNotification(task.subscription, task.payload, {
           timeout: timeoutMs,
           TTL: task.TTL ?? 3600,
           urgency: task.urgency ?? 'normal',
-          ...(isHttpsEndpoint(task.endpoint) ? { agent: sharedPushHttpsAgent } : {}),
+          ...(agentOption ? { agent: agentOption } : {}),
         });
 
     const timeoutGuardPromise = new Promise<never>((_, reject) => {
@@ -304,12 +423,16 @@ async function sendSingleTaskIsolated(
   } catch (err: any) {
     const rawStatus = Number(err?.statusCode ?? err?.status ?? 0);
     const statusCode = Number.isFinite(rawStatus) && rawStatus > 0 ? rawStatus : undefined;
-    const isTimeout = Boolean(err?.isTimeout || err?.code === 'ETIMEDOUT' || err?.code === 'ESOCKETTIMEDOUT');
+    const errorCode = err?.code ? String(err.code).toUpperCase() : undefined;
+    const isTimeout = Boolean(
+      err?.isTimeout || errorCode === 'ETIMEDOUT' || errorCode === 'ESOCKETTIMEDOUT'
+    );
     const errorMessage =
       err?.body || err?.message || (statusCode ? `HTTP ${statusCode}` : 'Error de red Web Push');
     return {
       ok: false,
       statusCode,
+      errorCode,
       errorMessage: String(errorMessage),
       isTimeout,
     };
@@ -323,8 +446,8 @@ async function sendSingleTaskIsolated(
 
 /**
  * Despacha notificaciones en tandas controladas (25-50 por lote) con Promise.allSettled,
- * pausa entre lotes (50-100ms), reintento único no bloqueante para HTTP 429,
- * eliminación automática de tokens 410/404 y registro de métricas en auditLogs.
+ * pausa entre lotes (50-100ms), reintento único para HTTP 429 y errores transitorios de red,
+ * eliminación automática únicamente de tokens 410/404 y trazabilidad de fallos 401/403 y red en auditLogs.
  */
 export async function dispatchPushTasksResilient(
   tasks: ResilientPushTask[],
@@ -337,15 +460,7 @@ export async function dispatchPushTasksResilient(
       sent: 0,
       failed: 0,
       expiredEndpoints: [],
-      metrics: {
-        totalObjetivos: 0,
-        enviadosExitosos: 0,
-        eliminados410: 0,
-        fallidosRed: 0,
-        reintentos429: 0,
-        reintentosExitosos429: 0,
-        duracionMs: 0,
-      },
+      metrics: emptyPushMetrics(),
     };
   }
 
@@ -363,26 +478,48 @@ export async function dispatchPushTasksResilient(
 
   let enviadosExitosos = 0;
   let eliminados410 = 0;
+  let fallidosAuth401_403 = 0;
   let fallidosRed = 0;
-  let otherInvalidCount = 0;
   let reintentos429 = 0;
   let reintentosExitosos429 = 0;
+  let reintentosRed = 0;
+  let reintentosExitososRed = 0;
   let lastError: string | undefined;
 
   const expiredEndpointsSet = new Set<string>();
   const succeededEndpointsSet = new Set<string>();
   const retry429Queue: ResilientPushTask[] = [];
+  const retryNetQueue: ResilientPushTask[] = [];
+  const errorSamples: Array<{ tipo: string; statusCode?: number; code?: string; mensaje: string }> = [];
+
+  const pushErrorSample = (tipo: string, outcome: SingleSendOutcome) => {
+    if (errorSamples.length >= 5) return;
+    const msg = String(outcome.errorMessage || 'Error').slice(0, 180);
+    const already = errorSamples.some(
+      (s) => s.tipo === tipo && s.statusCode === outcome.statusCode && s.mensaje === msg
+    );
+    if (!already) {
+      errorSamples.push({
+        tipo,
+        ...(outcome.statusCode ? { statusCode: outcome.statusCode } : {}),
+        ...(outcome.errorCode ? { code: outcome.errorCode } : {}),
+        mensaje: msg,
+      });
+    }
+  };
 
   const handleOutcome = (
     task: ResilientPushTask,
     outcome: SingleSendOutcome,
-    allowRetry429: boolean
+    retryMode: 'first' | 'retry429' | 'retryNet'
   ) => {
     if (outcome.ok) {
       enviadosExitosos += 1;
       succeededEndpointsSet.add(task.endpoint);
-      if (!allowRetry429) {
+      if (retryMode === 'retry429') {
         reintentosExitosos429 += 1;
+      } else if (retryMode === 'retryNet') {
+        reintentosExitososRed += 1;
       }
       return;
     }
@@ -392,31 +529,43 @@ export async function dispatchPushTasksResilient(
       lastError = outcome.errorMessage;
     }
 
-    // 410 Gone o 404 Not Found -> suscripción muerta/caducada para auto-limpieza
+    // 410 Gone o 404 Not Found -> suscripción permanentemente caducada para auto-limpieza
     if (status === 410 || status === 404) {
       eliminados410 += 1;
       expiredEndpointsSet.add(task.endpoint);
       return;
     }
 
-    // 401/403 VAPID mismatch -> suscripción irrecuperable con las llaves actuales
+    // 401/403 VAPID mismatch o autorización rechazada -> NO borrar en silencio; auditar y registrar en consola
     if (status === 401 || status === 403) {
-      otherInvalidCount += 1;
-      expiredEndpointsSet.add(task.endpoint);
+      fallidosAuth401_403 += 1;
+      pushErrorSample('AUTH_VAPID', outcome);
+      if (!dryRun) {
+        console.warn(
+          `[WebPush:${options.context}] Fallo de autorización VAPID/Push (${status}): ${outcome.errorMessage}`
+        );
+      }
       return;
     }
 
-    // 429 Too Many Requests -> encolar para máximo 1 reintento sin bloquear el lote actual
-    if (status === 429 && allowRetry429) {
+    // 429 Too Many Requests -> encolar para máximo 1 reintento
+    if (status === 429 && retryMode === 'first') {
       retry429Queue.push(task);
       return;
     }
 
-    // Errores de red, timeout o 429 en segundo intento
+    // Fallo transitorio de red/socket/timeout -> reintento único con conexión fresca
+    if (retryMode === 'first' && isTransientNetworkFailure(outcome)) {
+      retryNetQueue.push(task);
+      return;
+    }
+
+    // Errores definitivos o fallidos tras reintento
     fallidosRed += 1;
+    pushErrorSample(outcome.isTimeout ? 'TIMEOUT' : outcome.errorCode || 'RED', outcome);
     if (!dryRun) {
       console.warn(
-        `[WebPush:${options.context}] Fallo aislado (${status || (outcome.isTimeout ? 'TIMEOUT' : 'NET')}): ${outcome.errorMessage}`
+        `[WebPush:${options.context}] Fallo definitivo (${status || outcome.errorCode || (outcome.isTimeout ? 'TIMEOUT' : 'NET')}): ${outcome.errorMessage}`
       );
     }
   };
@@ -431,7 +580,7 @@ export async function dispatchPushTasksResilient(
     settled.forEach((entry, idx) => {
       const task = chunk[idx];
       if (entry.status === 'fulfilled') {
-        handleOutcome(task, entry.value, true);
+        handleOutcome(task, entry.value, 'first');
       } else {
         fallidosRed += 1;
         lastError = String(entry.reason?.message || entry.reason || 'Error inesperado en lote push');
@@ -457,7 +606,7 @@ export async function dispatchPushTasksResilient(
       settledRetry.forEach((entry, idx) => {
         const task = retryChunk[idx];
         if (entry.status === 'fulfilled') {
-          handleOutcome(task, entry.value, false);
+          handleOutcome(task, entry.value, 'retry429');
         } else {
           fallidosRed += 1;
           lastError = String(entry.reason?.message || entry.reason || 'Error en reintento 429');
@@ -470,6 +619,33 @@ export async function dispatchPushTasksResilient(
     }
   }
 
+  // FASE 3: Reintento único con socket fresco para errores transitorios de red (ECONNRESET, ETIMEDOUT, 5xx)
+  if (retryNetQueue.length > 0) {
+    reintentosRed = retryNetQueue.length;
+    await sleep(DEFAULT_RETRY_NET_BACKOFF_MS);
+
+    for (let i = 0; i < retryNetQueue.length; i += chunkSize) {
+      const retryChunk = retryNetQueue.slice(i, i + chunkSize);
+      const settledRetry = await Promise.allSettled(
+        retryChunk.map((task) => sendSingleTaskIsolated(task, timeoutMs, 2, options.customSender))
+      );
+
+      settledRetry.forEach((entry, idx) => {
+        const task = retryChunk[idx];
+        if (entry.status === 'fulfilled') {
+          handleOutcome(task, entry.value, 'retryNet');
+        } else {
+          fallidosRed += 1;
+          lastError = String(entry.reason?.message || entry.reason || 'Error en reintento de red');
+        }
+      });
+
+      if (i + chunkSize < retryNetQueue.length) {
+        await sleep(chunkDelayMs);
+      }
+    }
+  }
+
   const expiredEndpoints = Array.from(expiredEndpointsSet);
   const succeededEndpoints = !dryRun ? Array.from(succeededEndpointsSet) : [];
   const duracionMs = Math.max(1, Math.round(performance.now() - startedAt));
@@ -477,9 +653,12 @@ export async function dispatchPushTasksResilient(
     totalObjetivos: tasks.length,
     enviadosExitosos,
     eliminados410,
+    fallidosAuth401_403,
     fallidosRed,
     reintentos429,
     reintentosExitosos429,
+    reintentosRed,
+    reintentosExitososRed,
     duracionMs,
   };
 
@@ -502,6 +681,7 @@ export async function dispatchPushTasksResilient(
               chunkSize,
               chunkDelayMs,
               ...metrics,
+              ...(errorSamples.length > 0 ? { muestrasError: errorSamples } : {}),
               ...(options.auditMeta || {}),
             },
           }
@@ -513,7 +693,7 @@ export async function dispatchPushTasksResilient(
 
   return {
     sent: enviadosExitosos,
-    failed: eliminados410 + otherInvalidCount + fallidosRed,
+    failed: eliminados410 + fallidosAuth401_403 + fallidosRed,
     expiredEndpoints,
     lastError,
     metrics,
@@ -580,6 +760,7 @@ function buildAttendanceNotificationPayload(params: {
   estado: string;
   fecha: string;
   horaEntrada: string;
+  idRepresentante: number;
   idEstudiante: number;
   idMateria: number;
   motivoJustificacion?: string | null;
@@ -596,6 +777,8 @@ function buildAttendanceNotificationPayload(params: {
     requireInteraction: params.estado === 'Ausente',
     data: {
       url: '/#portal-representante',
+      tipo: 'asistencia',
+      idRepresentante: params.idRepresentante,
       idEstudiante: params.idEstudiante,
       idMateria: params.idMateria,
       fecha: params.fecha,
@@ -643,15 +826,7 @@ export async function dispatchAttendancePushNotificationsDirect(
       sent: 0,
       failed: 0,
       expiredEndpoints: [],
-      metrics: {
-        totalObjetivos: 0,
-        enviadosExitosos: 0,
-        eliminados410: 0,
-        fallidosRed: 0,
-        reintentos429: 0,
-        reintentosExitosos429: 0,
-        duracionMs: 0,
-      },
+      metrics: emptyPushMetrics(),
     };
   }
 
@@ -678,6 +853,7 @@ export async function dispatchAttendancePushNotificationsDirect(
       estado: record.estado,
       fecha: params.fecha,
       horaEntrada: record.horaEntrada || '',
+      idRepresentante: record.idRepresentante,
       idEstudiante: record.idEstudiante,
       idMateria: params.idMateria,
       motivoJustificacion: record.motivoJustificacion,
@@ -727,15 +903,7 @@ export async function sendTestPushToSubscriptions(
       sent: 0,
       failed: 0,
       expiredEndpoints: [],
-      metrics: {
-        totalObjetivos: 0,
-        enviadosExitosos: 0,
-        eliminados410: 0,
-        fallidosRed: 0,
-        reintentos429: 0,
-        reintentosExitosos429: 0,
-        duracionMs: 0,
-      },
+      metrics: emptyPushMetrics(),
     };
   }
 
@@ -828,15 +996,7 @@ export async function dispatchDeparturePushNotificationsDirect(
       sent: 0,
       failed: 0,
       expiredEndpoints: [],
-      metrics: {
-        totalObjetivos: 0,
-        enviadosExitosos: 0,
-        eliminados410: 0,
-        fallidosRed: 0,
-        reintentos429: 0,
-        reintentosExitosos429: 0,
-        duracionMs: 0,
-      },
+      metrics: emptyPushMetrics(),
     };
   }
 
@@ -877,6 +1037,7 @@ export async function dispatchDeparturePushNotificationsDirect(
       data: {
         url: '/#portal-representante',
         tipo: 'salida',
+        idRepresentante: target.idRepresentante,
         idSalida: params.idSalida,
         horaSalida: horaCorta,
         fecha: params.fecha,
@@ -965,15 +1126,7 @@ export async function dispatchHoraLibrePushNotificationsDirect(
       sent: 0,
       failed: 0,
       expiredEndpoints: [],
-      metrics: {
-        totalObjetivos: 0,
-        enviadosExitosos: 0,
-        eliminados410: 0,
-        fallidosRed: 0,
-        reintentos429: 0,
-        reintentosExitosos429: 0,
-        duracionMs: 0,
-      },
+      metrics: emptyPushMetrics(),
     };
   }
 
@@ -1013,6 +1166,7 @@ export async function dispatchHoraLibrePushNotificationsDirect(
       data: {
         url: '/#portal-representante',
         tipo: 'hora_libre',
+        idRepresentante: target.idRepresentante,
         idAno: params.idAno,
         idSeccion: params.idSeccion,
         idMateria: params.idMateria,
@@ -1112,15 +1266,7 @@ export async function dispatchMilestonePushNotifications(
       sent: 0,
       failed: 0,
       expiredEndpoints: [],
-      metrics: {
-        totalObjetivos: 0,
-        enviadosExitosos: 0,
-        eliminados410: 0,
-        fallidosRed: 0,
-        reintentos429: 0,
-        reintentosExitosos429: 0,
-        duracionMs: 0,
-      },
+      metrics: emptyPushMetrics(),
     };
   }
 

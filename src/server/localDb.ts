@@ -6121,27 +6121,47 @@ export async function upsertPushSubscription(params: {
   userAgent?: string | null;
 }): Promise<PushSubscriptionRecord> {
   return withWriteLock((db) => {
-    const idx = db.pushSubscriptions.findIndex((s) => s.endpoint === params.endpoint);
+    const repId = Number(params.idRepresentante);
+    const nowIso = new Date().toISOString();
+    // Si existen otras cuentas compartiendo el mismo endpoint físico, sincronizar llaves vigentes sin robar su idRepresentante
+    for (let i = 0; i < db.pushSubscriptions.length; i++) {
+      const existing = db.pushSubscriptions[i];
+      if (existing.endpoint === params.endpoint && existing.idRepresentante !== repId) {
+        if (existing.p256dh !== params.p256dh || existing.auth !== params.auth) {
+          db.pushSubscriptions[i] = {
+            ...existing,
+            p256dh: params.p256dh,
+            auth: params.auth,
+            userAgent: params.userAgent || existing.userAgent || null,
+          };
+        }
+      }
+    }
+
+    const idx = db.pushSubscriptions.findIndex(
+      (s) => s.endpoint === params.endpoint && s.idRepresentante === repId
+    );
     if (idx !== -1) {
       db.pushSubscriptions[idx] = {
         ...db.pushSubscriptions[idx],
-        idRepresentante: Number(params.idRepresentante),
         p256dh: params.p256dh,
         auth: params.auth,
         userAgent: params.userAgent || null,
         activa: true,
+        lastUsed: nowIso,
       };
       return db.pushSubscriptions[idx];
     }
     const created: PushSubscriptionRecord = {
       idSubscription: nextNumericId(db.pushSubscriptions, (s) => s.idSubscription),
-      idRepresentante: Number(params.idRepresentante),
+      idRepresentante: repId,
       endpoint: params.endpoint,
       p256dh: params.p256dh,
       auth: params.auth,
       userAgent: params.userAgent || null,
       activa: true,
-      createdAt: new Date().toISOString(),
+      createdAt: nowIso,
+      lastUsed: nowIso,
     };
     db.pushSubscriptions.push(created);
     return created;
@@ -6159,6 +6179,51 @@ export async function deactivatePushSubscriptionForRep(
     );
     return db.pushSubscriptions.length < before;
   });
+}
+
+export async function countActiveSubscriptionsForEndpoint(
+  endpoint: string,
+  excludeRepId?: number
+): Promise<number> {
+  const db = await readDb();
+  return db.pushSubscriptions.filter(
+    (s) =>
+      s.activa &&
+      s.endpoint === endpoint &&
+      (excludeRepId === undefined || s.idRepresentante !== Number(excludeRepId))
+  ).length;
+}
+
+export async function getPushSubscriptionStatusForRep(
+  idRepresentante: number,
+  endpoint?: string | null
+): Promise<{
+  activeDevices: number;
+  currentEndpointActive: boolean;
+  otherAccountsOnEndpoint: number;
+}> {
+  const db = await readDb();
+  const repId = Number(idRepresentante);
+  const activeForRep = db.pushSubscriptions.filter(
+    (s) => s.activa && s.idRepresentante === repId
+  );
+  const cleanEndpoint = endpoint?.trim() || '';
+  const currentEndpointActive = cleanEndpoint
+    ? activeForRep.some((s) => s.endpoint === cleanEndpoint)
+    : false;
+  const otherAccountsOnEndpoint = cleanEndpoint
+    ? new Set(
+        db.pushSubscriptions
+          .filter((s) => s.activa && s.endpoint === cleanEndpoint && s.idRepresentante !== repId)
+          .map((s) => s.idRepresentante)
+      ).size
+    : 0;
+
+  return {
+    activeDevices: activeForRep.length,
+    currentEndpointActive,
+    otherAccountsOnEndpoint,
+  };
 }
 
 export async function deletePushSubscriptionsByEndpoints(endpoints: string[]): Promise<void> {
@@ -6184,60 +6249,68 @@ export async function rotatePushSubscriptionByPreviousKeys(params: {
   newAuth: string;
   userAgent?: string | null;
   expectedRepId?: number;
-}): Promise<{ rotated: boolean; idRepresentante?: number; idSubscription?: number }> {
+}): Promise<{ rotated: boolean; idRepresentante?: number; idSubscription?: number; rotatedCount?: number }> {
   return withWriteLock((db) => {
-    const existingIdx = db.pushSubscriptions.findIndex(
-      (s) => s.endpoint === params.oldEndpoint && s.activa
+    const activeRepIds = new Set(
+      db.representantes.filter((r) => r.activo !== false).map((r) => r.idRepresentante)
     );
-    if (existingIdx === -1) {
-      return { rotated: false };
-    }
-    const existing = db.pushSubscriptions[existingIdx];
-    if (
-      params.expectedRepId !== undefined &&
-      existing.idRepresentante !== Number(params.expectedRepId)
-    ) {
+    const matchingRecords = db.pushSubscriptions.filter(
+      (s) =>
+        s.endpoint === params.oldEndpoint &&
+        s.activa &&
+        activeRepIds.has(s.idRepresentante) &&
+        timingSafeEqualStr(s.p256dh, params.oldP256dh) &&
+        timingSafeEqualStr(s.auth, params.oldAuth)
+    );
+
+    if (matchingRecords.length === 0) {
       return { rotated: false };
     }
 
-    if (
-      !timingSafeEqualStr(existing.p256dh, params.oldP256dh) ||
-      !timingSafeEqualStr(existing.auth, params.oldAuth)
-    ) {
-      return { rotated: false };
-    }
+    // Si hay sesión de representante autenticada y existen registros que coinciden en llaves previas,
+    // priorizamos el registro del representante autenticado pero mantenemos actualizados los demás del mismo dispositivo físico.
+    const primaryRecord =
+      params.expectedRepId !== undefined
+        ? matchingRecords.find((r) => r.idRepresentante === Number(params.expectedRepId)) ||
+          matchingRecords[0]
+        : matchingRecords[0];
 
-    const rep = db.representantes.find((r) => r.idRepresentante === existing.idRepresentante);
-    if (!rep || rep.activo === false) {
-      return { rotated: false };
-    }
-
+    const rotatedIds = new Set(matchingRecords.map((r) => r.idSubscription));
+    const rotatedRepIds = new Set(matchingRecords.map((r) => r.idRepresentante));
     const nowIso = new Date().toISOString();
-    // Si ya existía otra entrada con el nuevo endpoint, limpiarla antes de actualizar
+
+    // Evitar duplicados (idRepresentante, newEndpoint) si ya existía otra entrada para ese nuevo endpoint
     db.pushSubscriptions = db.pushSubscriptions.filter(
-      (s, idx) => idx === existingIdx || s.endpoint !== params.newEndpoint
+      (s) =>
+        rotatedIds.has(s.idSubscription) ||
+        !(s.endpoint === params.newEndpoint && rotatedRepIds.has(s.idRepresentante))
     );
-    const updatedIdx = db.pushSubscriptions.findIndex(
-      (s) => s.idSubscription === existing.idSubscription
-    );
-    if (updatedIdx === -1) {
-      return { rotated: false };
+
+    let rotatedCount = 0;
+    for (let i = 0; i < db.pushSubscriptions.length; i++) {
+      const s = db.pushSubscriptions[i];
+      if (!rotatedIds.has(s.idSubscription)) continue;
+      db.pushSubscriptions[i] = {
+        ...s,
+        endpoint: params.newEndpoint,
+        p256dh: params.newP256dh,
+        auth: params.newAuth,
+        userAgent: params.userAgent || s.userAgent || null,
+        activa: true,
+        lastUsed: nowIso,
+      };
+      rotatedCount += 1;
     }
 
-    db.pushSubscriptions[updatedIdx] = {
-      ...db.pushSubscriptions[updatedIdx],
-      endpoint: params.newEndpoint,
-      p256dh: params.newP256dh,
-      auth: params.newAuth,
-      userAgent: params.userAgent || db.pushSubscriptions[updatedIdx].userAgent || null,
-      activa: true,
-      lastUsed: nowIso,
-    };
+    if (rotatedCount === 0) {
+      return { rotated: false };
+    }
 
     return {
       rotated: true,
-      idRepresentante: existing.idRepresentante,
-      idSubscription: existing.idSubscription,
+      idRepresentante: primaryRecord.idRepresentante,
+      idSubscription: primaryRecord.idSubscription,
+      rotatedCount,
     };
   });
 }
@@ -6344,7 +6417,7 @@ export async function getPushDispatchPayloadForBatch(
   const subscriptions = Array.from(
     new Map(
       rawSubs.map((s) => [
-        s.endpoint,
+        `${s.idRepresentante}::${s.endpoint}`,
         {
           idRepresentante: s.idRepresentante,
           endpoint: s.endpoint,
@@ -6421,7 +6494,7 @@ export async function getSalidasPushDispatchPayload(idSalida: number) {
   const subscriptions = Array.from(
     new Map(
       rawSubs.map((s) => [
-        s.endpoint,
+        `${s.idRepresentante}::${s.endpoint}`,
         {
           idRepresentante: s.idRepresentante,
           endpoint: s.endpoint,
@@ -6665,7 +6738,7 @@ export async function notificarHoraLibreInDb(params: {
     const subscriptions = Array.from(
       new Map(
         rawSubs.map((s) => [
-          s.endpoint,
+          `${s.idRepresentante}::${s.endpoint}`,
           {
             idRepresentante: s.idRepresentante,
             endpoint: s.endpoint,
@@ -6741,7 +6814,7 @@ export async function getMilestonePushTargets(): Promise<{
   const uniqueSubs = Array.from(
     new Map(
       rawSubs.map((s) => [
-        s.endpoint,
+        `${s.idRepresentante}::${s.endpoint}`,
         {
           idRepresentante: s.idRepresentante,
           endpoint: s.endpoint,
@@ -6753,10 +6826,11 @@ export async function getMilestonePushTargets(): Promise<{
   );
 
   const uniqueSubscribedReps = new Set(uniqueSubs.map((s) => s.idRepresentante));
+  const uniquePhysicalDevices = new Set(uniqueSubs.map((s) => s.endpoint));
 
   return {
     targetRepresentantes: uniqueSubscribedReps.size,
-    targetDevices: uniqueSubs.length,
+    targetDevices: uniquePhysicalDevices.size,
     eligibleRepresentanteIds: eligibleRepIdsList,
     subscriptions: uniqueSubs,
   };

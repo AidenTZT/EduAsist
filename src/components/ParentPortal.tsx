@@ -79,22 +79,23 @@ function urlBase64ToUint8Array(base64String: string): Uint8Array {
   return outputArray;
 }
 
-function subscriptionKeyMatches(
+function checkSubscriptionVapidKeyMatch(
   sub: PushSubscription | null,
   serverVapidPublicKey: string
-): boolean {
+): 'match' | 'mismatch' | 'unknown' {
   try {
     const existingBuf = sub?.options?.applicationServerKey;
-    if (!existingBuf || !serverVapidPublicKey) return false;
+    if (!existingBuf || !serverVapidPublicKey) return 'unknown';
     const existingBytes = new Uint8Array(existingBuf);
+    if (existingBytes.length === 0) return 'unknown';
     const serverBytes = urlBase64ToUint8Array(serverVapidPublicKey);
-    if (existingBytes.length !== serverBytes.length) return false;
+    if (existingBytes.length !== serverBytes.length) return 'mismatch';
     for (let i = 0; i < existingBytes.length; i++) {
-      if (existingBytes[i] !== serverBytes[i]) return false;
+      if (existingBytes[i] !== serverBytes[i]) return 'mismatch';
     }
-    return true;
+    return 'match';
   } catch {
-    return false;
+    return 'unknown';
   }
 }
 
@@ -219,6 +220,7 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
     return 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
   });
   const [pushSubscribed, setPushSubscribed] = useState<boolean>(false);
+  const [pushOtherAccountsOnDevice, setPushOtherAccountsOnDevice] = useState<number>(0);
   const [pushLoading, setPushLoading] = useState<boolean>(false);
   const [pushTesting, setPushTesting] = useState<boolean>(false);
   const [pushFeedback, setPushFeedback] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null);
@@ -252,6 +254,7 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
   }, []);
 
   useEffect(() => {
+    setPushFeedback(null);
     if (initialRepresentante) {
       setAuthedRep(initialRepresentante);
       if (
@@ -263,6 +266,8 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
     } else {
       setAuthedRep(null);
       setPortalData(null);
+      setPushSubscribed(false);
+      setPushOtherAccountsOnDevice(0);
     }
   }, [initialRepresentante]);
 
@@ -272,11 +277,17 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
 
     async function syncExistingPushSubscription(force: boolean = false) {
       if (!authedRep) {
-        if (active) setPushSubscribed(false);
+        if (active) {
+          setPushSubscribed(false);
+          setPushOtherAccountsOnDevice(0);
+        }
         return;
       }
       if (!('serviceWorker' in navigator)) {
-        if (active) setPushSubscribed(false);
+        if (active) {
+          setPushSubscribed(false);
+          setPushOtherAccountsOnDevice(0);
+        }
         return;
       }
       const now = Date.now();
@@ -306,27 +317,68 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
         }
 
         if (!pushSupported || !registration?.pushManager) {
-          if (active) setPushSubscribed(false);
+          if (active) {
+            setPushSubscribed(false);
+            setPushOtherAccountsOnDevice(0);
+          }
           return;
         }
 
         const existingSub = await registration.pushManager.getSubscription();
         if (!existingSub || Notification.permission !== 'granted') {
-          if (active) setPushSubscribed(false);
+          if (active) {
+            setPushSubscribed(false);
+            setPushOtherAccountsOnDevice(0);
+          }
           return;
         }
 
-        // Verificar si la llave VAPID cambió o si el servidor no tiene registrada esta suscripción
-        if (currentVapidKey && !subscriptionKeyMatches(existingSub, currentVapidKey)) {
+        // Consultar al servidor estrictamente para el representante activo sin robar ni sobrescribir otras cuentas
+        let status: {
+          activeDevices: number;
+          currentEndpointActive?: boolean;
+          otherAccountsOnEndpoint?: number;
+        };
+        try {
+          status = await fetchPushStatus(existingSub.endpoint);
+        } catch {
+          return;
+        }
+
+        if (!active) return;
+
+        const otherAccounts = Number(status.otherAccountsOnEndpoint || 0);
+        setPushOtherAccountsOnDevice(otherAccounts);
+
+        const isCurrentRepActiveHere =
+          typeof status.currentEndpointActive === 'boolean'
+            ? status.currentEndpointActive
+            : status.activeDevices > 0;
+
+        // Si el representante activo NO tiene vinculado este dispositivo, NO auto-suscribir en silencio
+        if (!isCurrentRepActiveHere) {
+          setPushSubscribed(false);
+          return;
+        }
+
+        // Solo renovar si la llave VAPID cambió explícitamente (nunca cuando applicationServerKey es nulo/ausente)
+        const keyCheck = currentVapidKey
+          ? checkSubscriptionVapidKeyMatch(existingSub, currentVapidKey)
+          : 'unknown';
+
+        if (keyCheck === 'mismatch' && currentVapidKey) {
           try {
-            await existingSub.unsubscribe();
-            const renewed = await registration.pushManager.subscribe({
-              userVisibleOnly: true,
-              applicationServerKey: urlBase64ToUint8Array(
-                currentVapidKey
-              ) as unknown as BufferSource,
-            });
-            const subJson = renewed.toJSON();
+            let subToRegister = existingSub;
+            if (otherAccounts === 0) {
+              await existingSub.unsubscribe();
+              subToRegister = await registration.pushManager.subscribe({
+                userVisibleOnly: true,
+                applicationServerKey: urlBase64ToUint8Array(
+                  currentVapidKey
+                ) as unknown as BufferSource,
+              });
+            }
+            const subJson = subToRegister.toJSON();
             if (subJson.endpoint && subJson.keys?.p256dh && subJson.keys?.auth) {
               await subscribeToPushNotifications({
                 endpoint: subJson.endpoint,
@@ -341,27 +393,14 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
           }
         }
 
-        // Si el navegador tiene suscripción válida pero el servidor tiene 0 dispositivos activos, re-sincronizar
-        try {
-          const status = await fetchPushStatus();
-          if (status.activeDevices === 0) {
-            const subJson = existingSub.toJSON();
-            if (subJson.endpoint && subJson.keys?.p256dh && subJson.keys?.auth) {
-              await subscribeToPushNotifications({
-                endpoint: subJson.endpoint,
-                keys: { p256dh: subJson.keys.p256dh, auth: subJson.keys.auth },
-              });
-            }
-          }
-        } catch {
-          // Continuar con estado local si falla status
-        }
-
         if (active) {
           setPushSubscribed(true);
         }
       } catch {
-        if (active) setPushSubscribed(false);
+        if (active) {
+          setPushSubscribed(false);
+          setPushOtherAccountsOnDevice(0);
+        }
       }
     }
 
@@ -456,20 +495,28 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
     setPushFeedback(null);
 
     try {
-      // Desactivar si ya está suscrito
+      // Desactivar solo para la cuenta actual (sin destruir el canal físico si otra cuenta comparte el teléfono)
       if (pushSubscribed) {
         const reg =
           (await navigator.serviceWorker.getRegistration('/')) ||
           (await navigator.serviceWorker.getRegistration());
         const sub = reg?.pushManager ? await reg.pushManager.getSubscription() : null;
+        let remainingOnEndpoint = 0;
         if (sub) {
-          await unsubscribeFromPushNotifications(sub.endpoint);
-          await sub.unsubscribe();
+          const unsubRes = await unsubscribeFromPushNotifications(sub.endpoint);
+          remainingOnEndpoint = Number(unsubRes.remainingOnEndpoint ?? 0);
+          if (remainingOnEndpoint === 0) {
+            await sub.unsubscribe();
+          }
         }
         setPushSubscribed(false);
+        setPushOtherAccountsOnDevice(remainingOnEndpoint);
         setPushFeedback({
           type: 'info',
-          text: 'Alertas push desactivadas en este dispositivo.',
+          text:
+            remainingOnEndpoint > 0
+              ? 'Alertas push desactivadas para tu cuenta en este dispositivo (otras cuentas vinculadas aquí conservan sus alertas).'
+              : 'Alertas push desactivadas en este dispositivo.',
         });
         return;
       }
@@ -506,8 +553,9 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
       const applicationServerKey = urlBase64ToUint8Array(publicKey);
 
       let subscription = await registration.pushManager.getSubscription();
-      if (subscription && !subscriptionKeyMatches(subscription, publicKey)) {
-        // Evitar InvalidStateError si la clave VAPID cambió
+      const keyMatch = subscription ? checkSubscriptionVapidKeyMatch(subscription, publicKey) : 'unknown';
+      if (subscription && keyMatch === 'mismatch') {
+        // Evitar InvalidStateError solo cuando hay desajuste explícito de clave VAPID
         await subscription.unsubscribe();
         subscription = null;
       }
@@ -535,7 +583,10 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
       setPushSubscribed(true);
       setPushFeedback({
         type: 'success',
-        text: '¡Alertas activadas! Recibirá una notificación en tiempo real cada vez que se registre o actualice la asistencia.',
+        text:
+          pushOtherAccountsOnDevice > 0
+            ? '¡Alertas activadas para tu cuenta! Este dispositivo también conserva activas las alertas de las demás cuentas vinculadas.'
+            : '¡Alertas activadas! Recibirá una notificación en tiempo real cada vez que se registre o actualice la asistencia.',
       });
     } catch (err: any) {
       console.error('Error toggling Web Push subscription:', err);
@@ -1140,7 +1191,9 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
                     !pushSupported && isIOS && !isStandalone
                       ? 'En iPhone/iPad debes agregar la app a la pantalla de inicio para activar alertas push'
                       : pushSubscribed
-                      ? 'Notificaciones push activas en este dispositivo (clic para desactivar)'
+                      ? 'Notificaciones push activas para tu cuenta en este dispositivo (clic para desactivar)'
+                      : pushOtherAccountsOnDevice > 0
+                      ? 'Otra cuenta ya tiene alertas activas en este dispositivo; pulsa aquí para vincular también tu cuenta sin afectar a las demás'
                       : 'Activar notificaciones push de asistencia y hora de salida en tiempo real'
                   }
                 >

@@ -1055,8 +1055,12 @@ export async function fetchVapidPublicKey(): Promise<{ publicKey: string }> {
   return apiFetch('/push/vapid-public-key');
 }
 
-export async function fetchPushStatus(): Promise<{ activeDevices: number }> {
-  return apiFetch('/push/status');
+export async function fetchPushStatus(endpoint?: string): Promise<{
+  activeDevices: number;
+  currentEndpointActive?: boolean;
+  otherAccountsOnEndpoint?: number;
+}> {
+  return apiFetch(`/push/status${buildQuery({ endpoint })}`);
 }
 
 export async function subscribeToPushNotifications(subscription: {
@@ -1072,6 +1076,7 @@ export async function subscribeToPushNotifications(subscription: {
 export async function unsubscribeFromPushNotifications(endpoint: string): Promise<{
   success: boolean;
   removed: boolean;
+  remainingOnEndpoint?: number;
 }> {
   return apiFetch('/push/unsubscribe', {
     method: 'POST',

@@ -615,6 +615,11 @@ export function isSafePushEndpointUrl(rawUrl: string): boolean {
   }
 }
 
+const PUSH_DNS_CACHE_TTL_MS = 5 * 60 * 1000;
+const PUSH_DNS_CACHE_MAX_ENTRIES = 256;
+const PUSH_DNS_LOOKUP_TIMEOUT_MS = 2500;
+const pushDnsSafetyCache = new Map<string, { safe: boolean; expiresAt: number }>();
+
 export async function assertSafePushEndpointAndResolve(rawUrl: string): Promise<void> {
   if (!isSafePushEndpointUrl(rawUrl)) {
     throw new Error('Endpoint Web Push bloqueado por política de seguridad HTTPS.');
@@ -622,17 +627,65 @@ export async function assertSafePushEndpointAndResolve(rawUrl: string): Promise<
   const parsed = new URL(String(rawUrl).trim());
   const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
 
-  const resolved = await dns.lookup(host, { all: true, verbatim: true });
+  const now = Date.now();
+  const cached = pushDnsSafetyCache.get(host);
+  if (cached && cached.expiresAt > now) {
+    if (!cached.safe) {
+      throw new Error(
+        'Endpoint Web Push bloqueado: el dominio resuelve a una dirección IP privada, local o reservada.'
+      );
+    }
+    return;
+  }
+  if (cached) {
+    pushDnsSafetyCache.delete(host);
+  }
+
+  let lookupTimer: NodeJS.Timeout | null = null;
+  const resolved = await Promise.race([
+    dns.lookup(host, { all: true, verbatim: true }),
+    new Promise<never>((_, reject) => {
+      lookupTimer = setTimeout(() => {
+        const err = new Error(`Tiempo de espera agotado resolviendo DNS para ${host}`) as Error & {
+          code?: string;
+          isTimeout?: boolean;
+        };
+        err.code = 'ETIMEDOUT';
+        err.isTimeout = true;
+        reject(err);
+      }, PUSH_DNS_LOOKUP_TIMEOUT_MS);
+      if (typeof lookupTimer.unref === 'function') {
+        lookupTimer.unref();
+      }
+    }),
+  ]).finally(() => {
+    if (lookupTimer) {
+      clearTimeout(lookupTimer);
+      lookupTimer = null;
+    }
+  });
+
   if (!Array.isArray(resolved) || resolved.length === 0) {
     throw new Error('No se pudo resolver el dominio del endpoint Web Push.');
   }
   for (const record of resolved) {
     if (!isPublicIpAddress(record.address)) {
+      if (pushDnsSafetyCache.size >= PUSH_DNS_CACHE_MAX_ENTRIES) {
+        const oldestKey = pushDnsSafetyCache.keys().next().value;
+        if (oldestKey) pushDnsSafetyCache.delete(oldestKey);
+      }
+      pushDnsSafetyCache.set(host, { safe: false, expiresAt: now + 60_000 });
       throw new Error(
         'Endpoint Web Push bloqueado: el dominio resuelve a una dirección IP privada, local o reservada.'
       );
     }
   }
+
+  if (pushDnsSafetyCache.size >= PUSH_DNS_CACHE_MAX_ENTRIES) {
+    const oldestKey = pushDnsSafetyCache.keys().next().value;
+    if (oldestKey) pushDnsSafetyCache.delete(oldestKey);
+  }
+  pushDnsSafetyCache.set(host, { safe: true, expiresAt: now + PUSH_DNS_CACHE_TTL_MS });
 }
 
 export const pushSubscriptionSchema = z.object({

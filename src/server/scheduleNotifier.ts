@@ -4,6 +4,7 @@ import {
   dispatchDeparturePushNotificationsDirect,
   buildMilestoneNotificationDetails,
   buildDepartureNotificationDetails,
+  runBoundedPushDispatch,
   type PushAuditAuthor,
 } from './pushService.ts';
 
@@ -279,15 +280,25 @@ export async function enqueueManualMilestonePush(
     };
   }
 
-  setImmediate(() => {
-    void triggerMilestonePush(tipo, {
+  const dispatch = await runBoundedPushDispatch(`hito_manual_${tipo}`, 12_000, () =>
+    triggerMilestonePush(tipo, {
       trigger: 'manual',
       mensajePersonalizado: options.mensajePersonalizado,
       author: options.author,
-    }).catch((err) => {
-      console.error(`[ScheduleNotifier] Error en despacho asíncrono de hito ${tipo}:`, err);
-    });
-  });
+    })
+  );
+
+  if (dispatch.completed && dispatch.result) {
+    return {
+      ...dispatch.result,
+      trigger: 'manual',
+      queued: false,
+    };
+  }
+
+  if (dispatch.error) {
+    throw new Error(dispatch.error);
+  }
 
   const label = tipo === 'receso' ? 'Aviso de Receso' : 'Aviso de Salida';
   return {
@@ -302,7 +313,7 @@ export async function enqueueManualMilestonePush(
     targetRepresentantes: targets.targetRepresentantes,
     targetDevices: targets.targetDevices,
     expiredRemoved: 0,
-    message: `${label} encolado en segundo plano para ${targets.targetDevices} dispositivo(s) de ${targets.targetRepresentantes} representante(s).`,
+    message: `${label} en curso para ${targets.targetDevices} dispositivo(s) de ${targets.targetRepresentantes} representante(s).`,
   };
 }
 
@@ -427,15 +438,22 @@ export async function checkAndDispatchDailyMilestones(): Promise<void> {
       db.getConfiguracion(),
       db.getSalidas(true),
     ]);
-    // Ventana tolerante ante reinicios breves de instancia en Cloud Run manteniendo control estricto de envío diario único
-    const WINDOW_MINUTES = 120;
+    // Ventana tolerante ante reinicios breves de instancia en Cloud Run dentro de la jornada escolar, manteniendo control estricto de envío diario único
+    const RECESO_WINDOW_MINUTES = 180;
+    const SALIDA_WINDOW_MINUTES = 240;
 
     if (config.alertaRecesoActiva) {
       const recesoMin = hhmmToMinutes(config.horaRecesoInicio);
+      const salidaGlobalMin = hhmmToMinutes(config.horaSalida);
+      const recesoEndLimit =
+        salidaGlobalMin > recesoMin
+          ? Math.min(recesoMin + RECESO_WINDOW_MINUTES, salidaGlobalMin)
+          : recesoMin + RECESO_WINDOW_MINUTES;
+
       if (
         recesoMin > 0 &&
         clock.minutesOfDay >= recesoMin &&
-        clock.minutesOfDay <= recesoMin + WINDOW_MINUTES
+        clock.minutesOfDay <= recesoEndLimit
       ) {
         const alreadySent = await db.hasMilestoneDispatchedToday(clock.dateYmd, 'receso', 'auto');
         if (!alreadySent) {
@@ -453,10 +471,11 @@ export async function checkAndDispatchDailyMilestones(): Promise<void> {
       if (s.ultimaNotificacionAutoFecha === clock.dateYmd) continue;
 
       const salidaMins = hhmmToMinutes(s.horaSalida);
+      const salidaMaxMins = Math.min(23 * 60 + 59, salidaMins + SALIDA_WINDOW_MINUTES);
       if (
         salidaMins > 0 &&
         clock.minutesOfDay >= salidaMins &&
-        clock.minutesOfDay <= salidaMins + WINDOW_MINUTES
+        clock.minutesOfDay <= salidaMaxMins
       ) {
         const result = await executeSalidaPushNotification(s.idSalida, 'auto', clock, {
           emailOCedula: 'sistema@eduasist.edu',
@@ -492,10 +511,11 @@ export async function checkAndDispatchDailyMilestones(): Promise<void> {
       );
       if (!globalSalidaCoveredByRule) {
         const salidaMin = hhmmToMinutes(config.horaSalida);
+        const salidaMaxMin = Math.min(23 * 60 + 59, salidaMin + SALIDA_WINDOW_MINUTES);
         if (
           salidaMin > 0 &&
           clock.minutesOfDay >= salidaMin &&
-          clock.minutesOfDay <= salidaMin + WINDOW_MINUTES
+          clock.minutesOfDay <= salidaMaxMin
         ) {
           const alreadySent = await db.hasMilestoneDispatchedToday(clock.dateYmd, 'salida', 'auto');
           if (!alreadySent) {
@@ -525,10 +545,10 @@ export function startInstitutionalMilestoneScheduler(): void {
     timer.unref();
   }
 
-  // Verificación inicial diferida (5s después de arrancar el servidor)
+  // Verificación inicial rápida (2s después de arrancar el servidor)
   const bootTimer = setTimeout(() => {
     void checkAndDispatchDailyMilestones();
-  }, 5_000);
+  }, 2_000);
   if (typeof bootTimer.unref === 'function') {
     bootTimer.unref();
   }
