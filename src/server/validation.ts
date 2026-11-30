@@ -58,6 +58,12 @@ export const createStaffUserSchema = z.object({
   cedula: z.string().trim().optional().nullable(),
   telefono: z.string().trim().optional().nullable(),
   rol: z.enum(['director', 'coordinador', 'coordinador_seccional', 'docente', 'docente_suplente']),
+  cargo: z
+    .string()
+    .trim()
+    .max(80, 'El cargo no puede exceder 80 caracteres')
+    .optional()
+    .nullable(),
   anosAsignados: z.array(z.coerce.number().int().positive('ID de año escolar inválido')).max(50).optional(),
   password: z.string().min(6, 'La contraseña debe tener al menos 6 caracteres').optional().or(z.literal('')),
   activo: z.boolean().optional(),
@@ -88,6 +94,12 @@ export const updateStaffUserSchema = z.object({
   cedula: z.string().trim().optional().nullable(),
   telefono: z.string().trim().optional().nullable(),
   rol: z.enum(['director', 'coordinador', 'coordinador_seccional', 'docente', 'docente_suplente']).optional(),
+  cargo: z
+    .string()
+    .trim()
+    .max(80, 'El cargo no puede exceder 80 caracteres')
+    .optional()
+    .nullable(),
   anosAsignados: z.array(z.coerce.number().int().positive('ID de año escolar inválido')).max(50).optional(),
   password: z.string().min(6, 'La contraseña debe tener al menos 6 caracteres').optional().or(z.literal('')),
   activo: z.boolean().optional(),

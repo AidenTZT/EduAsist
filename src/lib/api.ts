@@ -437,6 +437,7 @@ export async function createUser(data: {
   cedula?: string;
   telefono?: string;
   rol: RolUsuario;
+  cargo?: string | null;
   password?: string;
   activo?: boolean;
   anosAsignados?: number[];

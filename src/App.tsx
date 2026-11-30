@@ -59,6 +59,7 @@ import type {
   Usuario,
   LoginResponse,
 } from './types.ts';
+import { resolveUserCargo } from './lib/utils.ts';
 
 export default function App() {
   // Navigation: 'staff' (institutional panel) or 'representante' (parent portal)
@@ -935,7 +936,11 @@ export default function App() {
               Portal Activo:{' '}
               <strong className="text-indigo-700 dark:text-indigo-400 uppercase">
                 {portalMode === 'staff'
-                  ? `Institucional (${activeStaffUser?.rol || 'No autenticado'})`
+                  ? `Institucional (${
+                      activeStaffUser
+                        ? `${resolveUserCargo(activeStaffUser.cargo, activeStaffUser.rol)} · ${activeStaffUser.rol}`
+                        : 'No autenticado'
+                    })`
                   : 'Representantes'}
               </strong>
             </span>

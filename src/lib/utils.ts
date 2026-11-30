@@ -1,3 +1,26 @@
+import type { RolUsuario } from '../types.ts';
+
+export const DEFAULT_CARGO_BY_ROL: Record<RolUsuario | 'representante', string> = {
+  director: 'Director',
+  coordinador: 'Coordinador',
+  coordinador_seccional: 'Coordinador Seccional',
+  docente: 'Docente',
+  docente_suplente: 'Docente Suplente',
+  representante: 'Representante',
+};
+
+export function getDefaultCargoForRol(rol: RolUsuario | 'representante'): string {
+  return DEFAULT_CARGO_BY_ROL[rol] || 'Docente';
+}
+
+export function resolveUserCargo(
+  cargo: string | null | undefined,
+  rol: RolUsuario | 'representante'
+): string {
+  const trimmed = typeof cargo === 'string' ? cargo.trim() : '';
+  return trimmed.length > 0 ? trimmed : getDefaultCargoForRol(rol);
+}
+
 export function sortStudentsByCedula<T extends { cedula: string }>(students: T[]): T[] {
   return [...students].sort((a, b) => {
     const numA = parseInt(a.cedula.replace(/\D/g, '') || '0', 10);

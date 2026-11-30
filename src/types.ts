@@ -17,6 +17,7 @@ export interface Usuario {
   cedula?: string | null;
   telefono?: string | null;
   rol: RolUsuario;
+  cargo?: string | null;
   activo?: boolean;
   createdAt?: string | Date | null;
   materiasAsignadas?: Materia[];

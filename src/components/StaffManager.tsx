@@ -40,7 +40,7 @@ import {
   deleteSuplencia,
 } from '../lib/api.ts';
 import { isValidCedula, validateNoNumbersInName } from '../lib/validation.ts';
-import { formatCedula } from '../lib/utils.ts';
+import { formatCedula, getDefaultCargoForRol, resolveUserCargo } from '../lib/utils.ts';
 import { ReloadTableButton } from './ReloadTableButton.tsx';
 
 interface StaffManagerProps {
@@ -109,6 +109,7 @@ export const StaffManager: React.FC<StaffManagerProps> = ({
     cedula: '',
     telefono: '',
     rol: 'docente' as RolUsuario,
+    cargo: getDefaultCargoForRol('docente'),
     anosAsignados: [] as number[],
     password: '',
     activo: true,
@@ -297,6 +298,7 @@ export const StaffManager: React.FC<StaffManagerProps> = ({
         cedula: userToEdit.cedula || '',
         telefono: userToEdit.telefono || '',
         rol: userToEdit.rol,
+        cargo: resolveUserCargo(userToEdit.cargo, userToEdit.rol),
         anosAsignados: Array.isArray(userToEdit.anosAsignados) ? [...userToEdit.anosAsignados] : [],
         password: '',
         activo: userToEdit.activo !== false,
@@ -311,6 +313,7 @@ export const StaffManager: React.FC<StaffManagerProps> = ({
         cedula: '',
         telefono: '',
         rol: 'docente',
+        cargo: getDefaultCargoForRol('docente'),
         anosAsignados: [],
         password: '',
         activo: true,
@@ -360,8 +363,19 @@ export const StaffManager: React.FC<StaffManagerProps> = ({
       form.rol === 'coordinador_seccional' && form.anosAsignados.length === 0
         ? 'Debe asignar al menos un año escolar al Coordinador Seccional.'
         : '';
+    const cargoTrim = form.cargo.trim();
+    const cargoErr =
+      cargoTrim.length > 80 ? 'El cargo no puede exceder 80 caracteres.' : '';
 
-    if (!nombreCheck.valid || !apellidosCheck.valid || cedulaErr || usuarioErr || passwordErr || anosErr) {
+    if (
+      !nombreCheck.valid ||
+      !apellidosCheck.valid ||
+      cedulaErr ||
+      usuarioErr ||
+      passwordErr ||
+      anosErr ||
+      cargoErr
+    ) {
       setValidationErrors({
         nombre: nombreCheck.error || '',
         apellidos: apellidosCheck.error || '',
@@ -369,6 +383,7 @@ export const StaffManager: React.FC<StaffManagerProps> = ({
         usuario: usuarioErr,
         password: passwordErr,
         anosAsignados: anosErr,
+        cargo: cargoErr,
       });
       return;
     }
@@ -379,6 +394,7 @@ export const StaffManager: React.FC<StaffManagerProps> = ({
 
     try {
       const scopedAnos = form.rol === 'coordinador_seccional' ? form.anosAsignados : [];
+      const resolvedCargoPayload = cargoTrim || null;
       if (editItem) {
         await updateUser(editItem.id, {
           usuario: usuarioTrim || null,
@@ -388,6 +404,7 @@ export const StaffManager: React.FC<StaffManagerProps> = ({
           cedula: form.cedula.trim() || null,
           telefono: form.telefono.trim() || null,
           rol: form.rol,
+          cargo: resolvedCargoPayload,
           anosAsignados: scopedAnos,
           activo: form.activo,
           ...(form.password.trim() ? { password: form.password.trim() } : {}),
@@ -402,6 +419,7 @@ export const StaffManager: React.FC<StaffManagerProps> = ({
           cedula: form.cedula.trim() || undefined,
           telefono: form.telefono.trim() || undefined,
           rol: form.rol,
+          cargo: resolvedCargoPayload,
           anosAsignados: form.rol === 'coordinador_seccional' ? scopedAnos : undefined,
           password: form.password.trim(),
           activo: form.activo,
@@ -475,10 +493,13 @@ export const StaffManager: React.FC<StaffManagerProps> = ({
     const matchesRole = filterRole === 'todos' || u.rol === filterRole;
     const term = searchTerm.toLowerCase();
     const fullName = `${u.nombre} ${u.apellidos}`.toLowerCase();
+    const cargoText = resolveUserCargo(u.cargo, u.rol).toLowerCase();
     const matchesSearch =
       fullName.includes(term) ||
       u.email.toLowerCase().includes(term) ||
-      (u.usuario || '').toLowerCase().includes(term);
+      (u.usuario || '').toLowerCase().includes(term) ||
+      cargoText.includes(term) ||
+      u.rol.toLowerCase().includes(term);
     return matchesRole && matchesSearch;
   });
 
@@ -536,7 +557,7 @@ export const StaffManager: React.FC<StaffManagerProps> = ({
             <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
             <input
               type="text"
-              placeholder="Buscar por nombre, apellido o correo..."
+              placeholder="Buscar por nombre, apellido, cargo o correo..."
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
               className="w-full bg-slate-50 dark:bg-[#181818] border border-slate-200 dark:border-[#27272A] text-slate-900 dark:text-[#F4F4F5] rounded-xl pl-9 pr-3 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500 transition-colors"
@@ -599,7 +620,7 @@ export const StaffManager: React.FC<StaffManagerProps> = ({
                 <th className="py-3 px-4">Nombre y Apellidos</th>
                 <th className="py-3 px-4">Cédula</th>
                 <th className="py-3 px-4">Contacto</th>
-                <th className="py-3 px-4 text-center">Rol Jerárquico</th>
+                <th className="py-3 px-4 text-center">Cargo y Rol</th>
                 <th className="py-3 px-4 text-right w-36">Acciones</th>
               </tr>
             </thead>
@@ -687,8 +708,14 @@ export const StaffManager: React.FC<StaffManagerProps> = ({
                     </td>
                     <td className="py-3 px-4 text-center">
                       <div className="flex flex-col items-center gap-1">
-                        <span className={`inline-block px-3 py-0.5 rounded-full text-xs uppercase border ${roleColor}`}>
-                          {roleLabel}
+                        <span className="text-xs font-bold text-slate-900 dark:text-[#F4F4F5]">
+                          {resolveUserCargo(u.cargo, u.rol)}
+                        </span>
+                        <span
+                          className={`inline-block px-2.5 py-0.5 rounded-full text-[10px] uppercase border ${roleColor}`}
+                          title={`Rol del sistema (RBAC): ${u.rol}`}
+                        >
+                          Rol: {roleLabel}
                         </span>
                         {assignedAnoChips.length > 0 && (
                           <div className="flex flex-wrap justify-center gap-1 mt-0.5">
@@ -793,7 +820,7 @@ export const StaffManager: React.FC<StaffManagerProps> = ({
       {/* Modal: Crear / Editar Personal */}
       {modalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-xs p-4">
-          <div className="bg-white dark:bg-[#121212] rounded-3xl max-w-md w-full max-h-[90vh] overflow-y-auto shadow-2xl border border-slate-200 dark:border-[#27272A] transition-colors">
+          <div className="bg-white dark:bg-[#121212] rounded-3xl max-w-lg w-full max-h-[90vh] overflow-y-auto shadow-2xl border border-slate-200 dark:border-[#27272A] transition-colors">
             <div className="p-4 bg-slate-50 dark:bg-[#181818] border-b border-slate-200 dark:border-[#27272A] flex items-center justify-between">
               <div className="flex items-center space-x-2">
                 <UserCog className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
@@ -968,29 +995,90 @@ export const StaffManager: React.FC<StaffManagerProps> = ({
                 )}
               </div>
 
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Rol Jerárquico (RBAC)</label>
-                <select
-                  value={form.rol}
-                  onChange={(e) => {
-                    const nextRol = e.target.value as RolUsuario;
-                    setForm((prev) => ({
-                      ...prev,
-                      rol: nextRol,
-                      anosAsignados: nextRol === 'coordinador_seccional' ? prev.anosAsignados : [],
-                    }));
-                    setValidationErrors((prev) => ({ ...prev, anosAsignados: '' }));
-                  }}
-                  className="w-full bg-slate-50 dark:bg-[#181818] border border-slate-200 dark:border-[#27272A] text-slate-900 dark:text-[#F4F4F5] rounded-xl px-3 py-2 text-sm font-bold focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                >
-                  <option value="docente">Docente Titular de Aula (Acceso solo a sus materias)</option>
-                  <option value="docente_suplente">Docente Suplente (Sustituye materias asignadas)</option>
-                  <option value="coordinador_seccional">Coordinador Seccional (Gestión por años asignados)</option>
-                  <option value="coordinador">Coordinador General (Gestión de docentes, materias y alumnos)</option>
-                  {currentUser?.rol === 'director' && (
-                    <option value="director">Director (Control total institucional)</option>
+              <div className="p-3.5 rounded-2xl bg-slate-50/80 dark:bg-[#181818]/70 border border-slate-200 dark:border-[#27272A] space-y-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Rol del Sistema (RBAC)
+                  </label>
+                  <select
+                    value={form.rol}
+                    onChange={(e) => {
+                      const nextRol = e.target.value as RolUsuario;
+                      setForm((prev) => {
+                        const prevDefaultLower = getDefaultCargoForRol(prev.rol).toLowerCase();
+                        const currentCargoTrim = prev.cargo.trim();
+                        const shouldSyncCargo =
+                          currentCargoTrim === '' ||
+                          currentCargoTrim.toLowerCase() === prevDefaultLower;
+                        return {
+                          ...prev,
+                          rol: nextRol,
+                          cargo: shouldSyncCargo ? getDefaultCargoForRol(nextRol) : prev.cargo,
+                          anosAsignados: nextRol === 'coordinador_seccional' ? prev.anosAsignados : [],
+                        };
+                      });
+                      setValidationErrors((prev) => ({ ...prev, anosAsignados: '' }));
+                    }}
+                    className="w-full bg-white dark:bg-[#121212] border border-slate-200 dark:border-[#27272A] text-slate-900 dark:text-[#F4F4F5] rounded-xl px-3 py-2 text-sm font-bold focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  >
+                    <option value="docente">Docente Titular de Aula (Acceso solo a sus materias)</option>
+                    <option value="docente_suplente">Docente Suplente (Sustituye materias asignadas)</option>
+                    <option value="coordinador_seccional">Coordinador Seccional (Gestión por años asignados)</option>
+                    <option value="coordinador">Coordinador General (Gestión de docentes, materias y alumnos)</option>
+                    {currentUser?.rol === 'director' && (
+                      <option value="director">Director (Control total institucional)</option>
+                    )}
+                  </select>
+                </div>
+
+                <div>
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                      Cargo (Nombre visible del puesto)
+                    </label>
+                    {form.cargo.trim().toLowerCase() !== getDefaultCargoForRol(form.rol).toLowerCase() && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setForm((prev) => ({
+                            ...prev,
+                            cargo: getDefaultCargoForRol(prev.rol),
+                          }));
+                          setValidationErrors((prev) => ({ ...prev, cargo: '' }));
+                        }}
+                        className="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
+                      >
+                        Usar predeterminado ({getDefaultCargoForRol(form.rol)})
+                      </button>
+                    )}
+                  </div>
+                  <input
+                    type="text"
+                    maxLength={80}
+                    placeholder={`Ej: ${getDefaultCargoForRol(form.rol)}, Coordinador de Media General...`}
+                    value={form.cargo}
+                    onChange={(e) => {
+                      setForm({ ...form, cargo: e.target.value });
+                      if (validationErrors.cargo) {
+                        setValidationErrors((prev) => ({ ...prev, cargo: '' }));
+                      }
+                    }}
+                    className={`w-full bg-white dark:bg-[#121212] border text-slate-900 dark:text-[#F4F4F5] rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 ${
+                      validationErrors.cargo
+                        ? 'border-rose-400 focus:ring-rose-400'
+                        : 'border-slate-200 dark:border-[#27272A] focus:ring-indigo-500'
+                    }`}
+                  />
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+                    Si se deja vacío, se asignará automáticamente <strong>{getDefaultCargoForRol(form.rol)}</strong>. Los permisos del sistema siguen rigiéndose por el rol.
+                  </p>
+                  {validationErrors.cargo && (
+                    <p className="text-[11px] text-rose-600 dark:text-rose-400 mt-1 font-semibold flex items-center gap-1">
+                      <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                      <span>{validationErrors.cargo}</span>
+                    </p>
                   )}
-                </select>
+                </div>
               </div>
 
               {form.rol === 'coordinador_seccional' && (

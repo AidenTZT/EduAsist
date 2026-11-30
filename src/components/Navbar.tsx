@@ -23,7 +23,11 @@ import {
 import { PWAInstallButton } from './PWAInstallButton.tsx';
 import { InstallPWAButton } from './InstallPWAButton.tsx';
 import type { Usuario, RolUsuario } from '../types.ts';
-import { getLocalNowTimeHHMMSS } from '../lib/utils.ts';
+import {
+  getDefaultCargoForRol,
+  getLocalNowTimeHHMMSS,
+  resolveUserCargo,
+} from '../lib/utils.ts';
 
 type DocenteNavTab =
   | 'asistencia'
@@ -188,6 +192,10 @@ export const Navbar: React.FC<NavbarProps> = ({
 
   const isAnyUserAuthenticated = !!activeUser || !!representanteAuthed;
   const currentRoleInfo = activeUser ? getRoleBadge(activeUser.rol) : null;
+  const activeUserCargo = activeUser ? resolveUserCargo(activeUser.cargo, activeUser.rol) : '';
+  const hasCustomCargo = activeUser
+    ? activeUserCargo.toLowerCase() !== getDefaultCargoForRol(activeUser.rol).toLowerCase()
+    : false;
 
   return (
     <header className="sticky top-0 z-40 bg-white dark:bg-[#000000] border-b border-slate-200 dark:border-[#27272A] shadow-xs transition-colors">
@@ -282,17 +290,36 @@ export const Navbar: React.FC<NavbarProps> = ({
                 <div className="w-7 h-7 rounded-lg bg-indigo-600 text-white flex items-center justify-center font-bold text-xs shrink-0">
                   {activeUser.nombre[0]}
                 </div>
-                <div>
-                  <p className="text-xs font-bold text-slate-800 dark:text-[#F4F4F5] leading-tight">
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-slate-800 dark:text-[#F4F4F5] leading-tight truncate">
                     {activeUser.nombre} {activeUser.apellidos}
                   </p>
-                  <span
-                    className={`inline-block px-1.5 py-0.2 rounded text-[10px] font-bold uppercase border ${
-                      currentRoleInfo?.bg
-                    }`}
-                  >
-                    {currentRoleInfo?.label}
-                  </span>
+                  <div className="flex items-center flex-wrap gap-1 mt-0.5">
+                    {hasCustomCargo ? (
+                      <>
+                        <span className="text-[11px] font-bold text-indigo-700 dark:text-indigo-300 leading-tight truncate max-w-[160px]">
+                          {activeUserCargo}
+                        </span>
+                        <span
+                          className={`inline-block px-1.5 py-0.2 rounded text-[9px] font-bold uppercase border ${
+                            currentRoleInfo?.bg
+                          }`}
+                          title={`Rol del sistema: ${currentRoleInfo?.label}`}
+                        >
+                          {currentRoleInfo?.label}
+                        </span>
+                      </>
+                    ) : (
+                      <span
+                        className={`inline-block px-1.5 py-0.2 rounded text-[10px] font-bold uppercase border ${
+                          currentRoleInfo?.bg
+                        }`}
+                        title={`Rol del sistema: ${currentRoleInfo?.label}`}
+                      >
+                        {activeUserCargo}
+                      </span>
+                    )}
+                  </div>
                 </div>
               </div>
             )}
@@ -574,6 +601,26 @@ export const Navbar: React.FC<NavbarProps> = ({
           {/* CRITICAL SECURITY: Only show internal module links if activeUser is logged in */}
           {currentView === 'docente' && activeUser ? (
             <div className="space-y-1">
+              <div className="mb-2.5 p-3 rounded-xl bg-slate-50 dark:bg-[#181818] border border-slate-200 dark:border-[#27272A] flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-indigo-600 text-white flex items-center justify-center font-bold text-sm shrink-0">
+                  {activeUser.nombre[0]}
+                </div>
+                <div className="min-w-0 flex-1">
+                  <p className="text-xs font-bold text-slate-900 dark:text-[#F4F4F5] truncate">
+                    {activeUser.nombre} {activeUser.apellidos}
+                  </p>
+                  <p className="text-[11px] font-semibold text-indigo-700 dark:text-indigo-300 truncate">
+                    {activeUserCargo}
+                  </p>
+                  <span
+                    className={`inline-block mt-0.5 px-1.5 py-0.2 rounded text-[9px] font-bold uppercase border ${
+                      currentRoleInfo?.bg
+                    }`}
+                  >
+                    Rol: {currentRoleInfo?.label}
+                  </span>
+                </div>
+              </div>
               <p className="text-[11px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-wider px-2">
                 Módulos del Sistema
               </p>

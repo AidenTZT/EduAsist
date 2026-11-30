@@ -51,6 +51,7 @@ import {
   formatDateTimeCaracas,
   formatTime,
   getLocalTodayDateString,
+  resolveUserCargo,
 } from '../lib/utils.ts';
 import { generateGeneralAttendancePDF } from '../lib/pdfGenerator.ts';
 import { ReloadTableButton } from './ReloadTableButton.tsx';
@@ -673,12 +674,9 @@ export const AttendanceAudit: React.FC<AttendanceAuditProps> = ({
         registros: fullExportRes.data,
         generadoPor: {
           nombre: currentUser ? `${currentUser.nombre} ${currentUser.apellidos}` : 'Dirección General',
-          rol:
-            currentUser?.rol === 'director'
-              ? 'Director General'
-              : currentUser?.rol === 'coordinador_seccional'
-              ? 'Coordinador Seccional'
-              : 'Coordinador Académico',
+          rol: currentUser
+            ? resolveUserCargo(currentUser.cargo, currentUser.rol)
+            : 'Director General',
         },
         config: {
           nombrePlantel: instConfig.nombrePlantel,

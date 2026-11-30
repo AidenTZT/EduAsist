@@ -345,6 +345,7 @@ apiRouter.post(
           userAgent: req.headers['user-agent'] || null,
           detalles: {
             rol: attempt.user.rol,
+            cargo: attempt.user.cargo,
             nombreCompleto: `${attempt.user.nombre} ${attempt.user.apellidos}`,
             metodo: 'Credenciales Locales BD (Bcrypt + JWT)',
           },
@@ -1105,7 +1106,13 @@ apiRouter.post(
         accion: 'USUARIO_PERSONAL_CREADO',
         entidad: 'users',
         idEntidad: created.id,
-        detalles: { id: created.id, email: created.email, usuario: created.usuario, rol: created.rol },
+        detalles: {
+          id: created.id,
+          email: created.email,
+          usuario: created.usuario,
+          rol: created.rol,
+          cargo: created.cargo,
+        },
       });
       res.status(201).json(created);
     } catch (e: any) {
@@ -1131,6 +1138,8 @@ apiRouter.put(
         idEntidad: id,
         detalles: {
           idActualizado: id,
+          rol: updated.rol,
+          cargo: updated.cargo,
           camposModificados: Object.keys(req.body || {}).filter((k) => k !== 'password'),
         },
       });

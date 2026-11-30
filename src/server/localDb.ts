@@ -3,7 +3,12 @@ import path from 'path';
 import crypto from 'crypto';
 import bcrypt from 'bcryptjs';
 import { assertNoNumbersInName } from '../lib/validation.ts';
-import { getLocalNowTimeHHMM, getLocalTodayDateString } from '../lib/utils.ts';
+import {
+  getDefaultCargoForRol,
+  getLocalNowTimeHHMM,
+  getLocalTodayDateString,
+  resolveUserCargo,
+} from '../lib/utils.ts';
 import type {
   AnoEscolar,
   LapsoEscolar,
@@ -180,6 +185,7 @@ export function sanitizeUser(u: StoredUser): Usuario {
   return {
     ...safe,
     usuario: safe.usuario ?? null,
+    cargo: resolveUserCargo(safe.cargo, safe.rol),
     activo: typeof safe.activo === 'boolean' ? safe.activo : true,
     ...(safe.rol === 'coordinador_seccional'
       ? { anosAsignados: normalizeAnosAsignados(safe.anosAsignados) }
@@ -396,6 +402,7 @@ async function normalizeAndEnsureIntegrity(raw: Partial<DatabaseState>): Promise
       ...u,
       email: normalizedUserEmail,
       usuario: defaultUsuario,
+      cargo: resolveUserCargo(u.cargo, u.rol),
       activo: typeof u.activo === 'boolean' ? u.activo : true,
       passwordHash: hash,
       ...(u.rol === 'coordinador_seccional'
@@ -420,6 +427,7 @@ async function normalizeAndEnsureIntegrity(raw: Partial<DatabaseState>): Promise
       cedula: 'admin',
       telefono: '0414-0000000',
       rol: 'director',
+      cargo: 'Director',
       activo: true,
       passwordHash: adminHash,
       createdAt: new Date().toISOString(),
@@ -997,6 +1005,7 @@ export async function createUser(data: {
   cedula?: string;
   telefono?: string;
   rol: RolUsuario;
+  cargo?: string | null;
   anosAsignados?: number[];
   password?: string;
   activo?: boolean;
@@ -1047,6 +1056,7 @@ export async function createUser(data: {
       cedula: data.cedula?.trim() || null,
       telefono: data.telefono?.trim() || null,
       rol: data.rol,
+      cargo: resolveUserCargo(data.cargo, data.rol),
       activo: typeof data.activo === 'boolean' ? data.activo : true,
       ...(anosAsignadosClean !== undefined ? { anosAsignados: anosAsignadosClean } : {}),
       passwordHash,
@@ -1068,6 +1078,7 @@ export async function updateUser(
     cedula?: string | null;
     telefono?: string | null;
     rol?: RolUsuario;
+    cargo?: string | null;
     anosAsignados?: number[];
     password?: string;
     activo?: boolean;
@@ -1126,6 +1137,20 @@ export async function updateUser(
     }
 
     const nextRol = data.rol || target.rol;
+    const oldDefaultCargo = getDefaultCargoForRol(target.rol);
+    const currentCargo = resolveUserCargo(target.cargo, target.rol);
+    let nextCargo: string;
+    if (data.cargo !== undefined) {
+      nextCargo = resolveUserCargo(data.cargo, nextRol);
+    } else if (
+      nextRol !== target.rol &&
+      currentCargo.toLowerCase() === oldDefaultCargo.toLowerCase()
+    ) {
+      nextCargo = getDefaultCargoForRol(nextRol);
+    } else {
+      nextCargo = resolveUserCargo(target.cargo, nextRol);
+    }
+
     const validAnosSet = new Set(db.anosEscolares.map((a) => a.idAno));
     let nextAnosAsignados: number[] | undefined;
     if (nextRol === 'coordinador_seccional') {
@@ -1150,6 +1175,7 @@ export async function updateUser(
       cedula: data.cedula !== undefined ? (data.cedula?.trim() || null) : target.cedula,
       telefono: data.telefono !== undefined ? (data.telefono?.trim() || null) : target.telefono,
       rol: nextRol,
+      cargo: nextCargo,
       activo: data.activo !== undefined ? Boolean(data.activo) : target.activo,
       anosAsignados: nextAnosAsignados,
       passwordHash: nextHash,
