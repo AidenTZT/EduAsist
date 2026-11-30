@@ -37,6 +37,7 @@ import {
   DoorOpen,
   Inbox,
   CheckCheck,
+  AlertTriangle,
 } from 'lucide-react';
 import type {
   Representante,
@@ -2120,7 +2121,7 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
                           : 'Aún no hay notificaciones registradas'}
                       </p>
                       <p className="text-xs mt-1">
-                        Aquí aparecerán los registros de asistencia, justificaciones, recesos y horas de salida.
+                        Aquí aparecerán los registros de asistencia, justificaciones, horas libres, recesos y horas de salida.
                       </p>
                     </div>
                   );
@@ -2131,7 +2132,11 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
                     'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-400 border-emerald-200 dark:border-emerald-800';
                   let IconComp = CheckCircle2;
 
-                  if (notif.tipo === 'receso') {
+                  if (notif.tipo === 'hora_libre') {
+                    iconBox =
+                      'bg-amber-50 dark:bg-amber-950/50 text-amber-600 dark:text-amber-400 border-amber-200 dark:border-amber-800';
+                    IconComp = AlertTriangle;
+                  } else if (notif.tipo === 'receso') {
                     iconBox =
                       'bg-amber-50 dark:bg-amber-950/50 text-amber-600 dark:text-amber-400 border-amber-200 dark:border-amber-800';
                     IconComp = Coffee;
@@ -2170,9 +2175,16 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
                       </div>
                       <div className="flex-1 min-w-0">
                         <div className="flex items-start justify-between gap-2">
-                          <h4 className="text-xs font-bold text-slate-900 dark:text-[#F4F4F5] leading-snug">
-                            {notif.titulo}
-                          </h4>
+                          <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                            <h4 className="text-xs font-bold text-slate-900 dark:text-[#F4F4F5] leading-snug">
+                              {notif.titulo}
+                            </h4>
+                            {notif.tipo === 'hora_libre' && (
+                              <span className="px-2 py-0.5 rounded-md text-[10px] font-extrabold bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
+                                Hora Libre
+                              </span>
+                            )}
+                          </div>
                           {!notif.leida && (
                             <span
                               className="w-2.5 h-2.5 rounded-full bg-indigo-600 dark:bg-indigo-400 shrink-0 mt-1"

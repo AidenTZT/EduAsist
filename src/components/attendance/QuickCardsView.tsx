@@ -56,12 +56,11 @@ function getStatusPillStyle(estado: EstadoAsistencia) {
 export const QuickCardsView: React.FC<QuickCardsViewProps> = ({
   students,
   attendanceMap,
-  isDocente,
+  isDocente: _isDocente,
   onCycleStatus,
 }) => {
-  const cycleHint = isDocente
-    ? 'Toca la píldora para alternar: Presente → Ausente → Tarde'
-    : 'Toca la píldora para alternar: Presente → Ausente → Tarde → Justificado';
+  const cycleHint =
+    'Toca la píldora para alternar: Presente → Ausente → Tarde → Justificado';
 
   return (
     <div className="space-y-2.5">

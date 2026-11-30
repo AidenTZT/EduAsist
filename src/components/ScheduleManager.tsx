@@ -40,6 +40,7 @@ import type {
   ConflictoHorarioResult,
   AutoResolveResult,
   SlotSuggestion,
+  SuplenciaDocente,
 } from '../types.ts';
 import {
   fetchHorarios,
@@ -57,18 +58,24 @@ import {
   toggleSalida,
   deleteSalida,
   notifySalidaPush,
+  notifyHoraLibre,
   validateHorarioConflict,
   autoResolveHorarios,
   fetchSuggestedSlots,
 } from '../lib/api.ts';
 import { ReloadTableButton } from './ReloadTableButton.tsx';
-import { getLocalNowTimeHHMM, getLocalTodayDayName } from '../lib/utils.ts';
+import {
+  getLocalNowTimeHHMM,
+  getLocalTodayDateString,
+  getLocalTodayDayName,
+} from '../lib/utils.ts';
 
 interface ScheduleManagerProps {
   anos: AnoEscolar[];
   secciones: Seccion[];
   materias: Materia[];
   docenteMaterias: DocenteMateria[];
+  suplencias?: SuplenciaDocente[];
   staffUsers: Usuario[];
   currentUser: Usuario | null;
   onRefreshData?: () => Promise<void> | void;
@@ -82,6 +89,7 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
   secciones,
   materias,
   docenteMaterias,
+  suplencias = [],
   staffUsers,
   currentUser,
   onRefreshData,
@@ -179,6 +187,35 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
 
   // Horario Delete Confirmation
   const [confirmDeleteHorarioId, setConfirmDeleteHorarioId] = useState<number | null>(null);
+
+  // Notificar Hora Libre Modal & Feedback State
+  const [horaLibreModalOpen, setHoraLibreModalOpen] = useState<boolean>(false);
+  const [horaLibreForm, setHoraLibreForm] = useState<{
+    idAno: number;
+    idSeccion: number;
+    idMateria: number;
+    idHorario: number | null;
+    idDocenteTitular: number | null;
+    horaBloque: string;
+    descripcion: string;
+    lockClassSelection: boolean;
+  }>({
+    idAno: anos[0]?.idAno || 1,
+    idSeccion: 0,
+    idMateria: 0,
+    idHorario: null,
+    idDocenteTitular: null,
+    horaBloque: '',
+    descripcion:
+      'Hora libre: el docente no está dando la clase programada y no tiene suplente activo asignado.',
+    lockClassSelection: false,
+  });
+  const [sendingHoraLibre, setSendingHoraLibre] = useState<boolean>(false);
+  const [horaLibreModalError, setHoraLibreModalError] = useState<string | null>(null);
+  const [horaLibreToast, setHoraLibreToast] = useState<{
+    type: 'success' | 'error';
+    message: string;
+  } | null>(null);
 
   // Real-time ticking clock (America/Caracas)
   useEffect(() => {
@@ -285,6 +322,38 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
       return teachers.map((t) => `${t.nombre} ${t.apellidos}`).join(' / ');
     }
     return fallback || 'Docente asignado';
+  };
+
+  const todayCaracasYmd = getLocalTodayDateString();
+
+  const getActiveSuplenciaForClass = (params: {
+    idMateria: number;
+    idAno: number;
+    idSeccion: number;
+    idDocenteTitular?: number | null;
+  }): SuplenciaDocente | null => {
+    for (const sup of suplencias) {
+      if (sup.activo === false) continue;
+      if (sup.fechaInicio && todayCaracasYmd < sup.fechaInicio) continue;
+      if (sup.fechaFin && todayCaracasYmd > sup.fechaFin) continue;
+      if (params.idDocenteTitular && sup.idDocenteTitular !== params.idDocenteTitular) continue;
+      if (sup.idSeccion != null && sup.idSeccion !== params.idSeccion) continue;
+
+      if (sup.alcanceCompleto || sup.idMateria == null) {
+        const coveredMatIds =
+          sup.materiasTitularResumen && sup.materiasTitularResumen.length > 0
+            ? sup.materiasTitularResumen.map((m) => m.idMateria)
+            : docenteMaterias
+                .filter((dm) => dm.idUsuario === sup.idDocenteTitular)
+                .map((dm) => dm.idMateria);
+        if (coveredMatIds.includes(params.idMateria)) {
+          return sup;
+        }
+      } else if (sup.idMateria === params.idMateria) {
+        return sup;
+      }
+    }
+    return null;
   };
 
   // Determine active day & time (either real-time or simulation)
@@ -759,6 +828,99 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
   const canManageGlobalScheduleTools =
     currentUser?.rol === 'director' || currentUser?.rol === 'coordinador';
 
+  const canNotifyHoraLibreForAno = (idAno: number): boolean => {
+    if (!canManage || !idAno) return false;
+    if (!anos.some((a) => a.idAno === idAno)) return false;
+    if (currentUser?.rol === 'coordinador_seccional') {
+      const assigned = currentUser.anosAsignados || [];
+      return assigned.includes(idAno);
+    }
+    return true;
+  };
+
+  const openHoraLibreModal = (preset?: {
+    idAno: number;
+    idSeccion: number;
+    idMateria: number;
+    idHorario?: number | null;
+    idDocenteTitular?: number | null;
+    horaBloque?: string;
+    lockClassSelection?: boolean;
+  }) => {
+    const fallbackAno = preset?.idAno || selectedAnoId || anos[0]?.idAno || 1;
+    const secsForAno = secciones.filter((s) => s.idAno === fallbackAno);
+    const matsForAno = materias.filter((m) => m.idAno === fallbackAno);
+    const fallbackSeccion =
+      preset?.idSeccion ||
+      (selectedSeccionId > 0 && secsForAno.some((s) => s.idSeccion === selectedSeccionId)
+        ? selectedSeccionId
+        : secsForAno[0]?.idSeccion || 0);
+    const fallbackMateria = preset?.idMateria || matsForAno[0]?.idMateria || 0;
+
+    setHoraLibreModalError(null);
+    setHoraLibreForm({
+      idAno: fallbackAno,
+      idSeccion: fallbackSeccion,
+      idMateria: fallbackMateria,
+      idHorario: preset?.idHorario ?? null,
+      idDocenteTitular: preset?.idDocenteTitular ?? null,
+      horaBloque: preset?.horaBloque || '',
+      descripcion:
+        'Hora libre: el docente no está dando la clase programada y no tiene suplente activo asignado.',
+      lockClassSelection: Boolean(preset?.lockClassSelection),
+    });
+    setHoraLibreModalOpen(true);
+  };
+
+  const handleConfirmHoraLibre = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (sendingHoraLibre) return;
+
+    if (!horaLibreForm.idAno || !horaLibreForm.idSeccion || !horaLibreForm.idMateria) {
+      setHoraLibreModalError('Seleccione un año escolar, sección y asignatura válidos.');
+      return;
+    }
+
+    const activeSup = getActiveSuplenciaForClass({
+      idMateria: horaLibreForm.idMateria,
+      idAno: horaLibreForm.idAno,
+      idSeccion: horaLibreForm.idSeccion,
+      idDocenteTitular: horaLibreForm.idDocenteTitular,
+    });
+    if (activeSup) {
+      setHoraLibreModalError(
+        `No corresponde notificar hora libre: el docente suplente ${activeSup.suplenteNombre || ''} ${activeSup.suplenteApellidos || ''} tiene una suplencia activa asignada para esta clase.`
+          .replace(/\s+/g, ' ')
+          .trim()
+      );
+      return;
+    }
+
+    setSendingHoraLibre(true);
+    setHoraLibreModalError(null);
+    setHoraLibreToast(null);
+    try {
+      const res = await notifyHoraLibre({
+        idAno: horaLibreForm.idAno,
+        idSeccion: horaLibreForm.idSeccion,
+        idMateria: horaLibreForm.idMateria,
+        idHorario: horaLibreForm.idHorario,
+        idDocenteTitular: horaLibreForm.idDocenteTitular,
+        horaBloque: horaLibreForm.horaBloque.trim() || null,
+        descripcion: horaLibreForm.descripcion.trim() || null,
+      });
+      setHoraLibreModalOpen(false);
+      setHoraLibreToast({
+        type: 'success',
+        message: res.mensaje,
+      });
+    } catch (err: any) {
+      setHoraLibreModalError(err?.message || 'No se pudo enviar la notificación de hora libre.');
+    } finally {
+      setSendingHoraLibre(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
       {/* 1. Radar en Tiempo Real "En Clase Ahora" & Receso */}
@@ -911,28 +1073,83 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
                       <User className="w-3.5 h-3.5 text-slate-400 dark:text-[#71717A]" />
                       {liveClassStatus.teachersLabel}
                     </span>
-                    {liveClassStatus.block.esSuplencia && (
-                      <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
-                        Suplencia de: {liveClassStatus.block.docenteTitularNombre || 'Docente Titular'}
-                      </span>
-                    )}
+                    {(() => {
+                      const activeSup = getActiveSuplenciaForClass({
+                        idMateria: liveClassStatus.block!.idMateria,
+                        idAno: liveClassStatus.block!.idAno,
+                        idSeccion: liveClassStatus.block!.idSeccion,
+                        idDocenteTitular: liveClassStatus.block!.idDocente ?? null,
+                      });
+                      const showHoraLibreBtn =
+                        !activeSup && canNotifyHoraLibreForAno(liveClassStatus.block!.idAno);
+
+                      return (
+                        <>
+                          {(liveClassStatus.block!.esSuplencia || activeSup) && (
+                            <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
+                              {activeSup
+                                ? `Cubierta por suplencia: ${activeSup.suplenteNombre || ''} ${activeSup.suplenteApellidos || ''}`.trim()
+                                : `Suplencia de: ${liveClassStatus.block!.docenteTitularNombre || 'Docente Titular'}`}
+                            </span>
+                          )}
+                          {showHoraLibreBtn && (
+                            <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-slate-100 dark:bg-[#121212] text-slate-600 dark:text-zinc-300 border border-slate-200 dark:border-[#27272A]">
+                              Sin suplente activo
+                            </span>
+                          )}
+                        </>
+                      );
+                    })()}
                   </div>
                 </div>
 
-                {onGoToAttendance && liveClassStatus.block && (
-                  <button
-                    onClick={() =>
-                      onGoToAttendance(
-                        liveClassStatus.block!.idMateria,
-                        liveClassStatus.block!.idSeccion
-                      )
-                    }
-                    className="px-5 py-2.5 rounded-2xl bg-indigo-600 hover:bg-indigo-700 dark:bg-indigo-600 dark:hover:bg-indigo-500 text-white text-xs font-bold transition-all shadow-md dark:shadow-none flex items-center space-x-2 shrink-0 cursor-pointer"
-                  >
-                    <span>Ir al Pase de Asistencia</span>
-                    <ArrowRight className="w-4 h-4" />
-                  </button>
-                )}
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  {(() => {
+                    const block = liveClassStatus.block!;
+                    const activeSup = getActiveSuplenciaForClass({
+                      idMateria: block.idMateria,
+                      idAno: block.idAno,
+                      idSeccion: block.idSeccion,
+                      idDocenteTitular: block.idDocente ?? null,
+                    });
+                    if (activeSup || !canNotifyHoraLibreForAno(block.idAno)) return null;
+                    return (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          openHoraLibreModal({
+                            idAno: block.idAno,
+                            idSeccion: block.idSeccion,
+                            idMateria: block.idMateria,
+                            idHorario: block.idHorario,
+                            idDocenteTitular: block.idDocente ?? null,
+                            horaBloque: `${block.horaInicio.slice(0, 5)} - ${block.horaFin.slice(0, 5)}`,
+                            lockClassSelection: true,
+                          })
+                        }
+                        className="px-4 py-2.5 rounded-2xl bg-amber-500 hover:bg-amber-600 text-white dark:text-slate-950 text-xs font-extrabold transition-all shadow-sm flex items-center space-x-2 cursor-pointer"
+                      >
+                        <AlertTriangle className="w-4 h-4 shrink-0" />
+                        <span>Notificar hora libre</span>
+                      </button>
+                    );
+                  })()}
+
+                  {onGoToAttendance && liveClassStatus.block && (
+                    <button
+                      onClick={() =>
+                        onGoToAttendance(
+                          liveClassStatus.block!.idMateria,
+                          liveClassStatus.block!.idSeccion
+                        )
+                      }
+                      className="px-5 py-2.5 rounded-2xl bg-indigo-600 hover:bg-indigo-700 dark:bg-indigo-600 dark:hover:bg-indigo-500 text-white text-xs font-bold transition-all shadow-md dark:shadow-none flex items-center space-x-2 shrink-0 cursor-pointer"
+                    >
+                      <span>Ir al Pase de Asistencia</span>
+                      <ArrowRight className="w-4 h-4" />
+                    </button>
+                  )}
+                </div>
               </div>
 
               {/* Progress Bar */}
@@ -1007,6 +1224,33 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
         </div>
       </div>
 
+      {/* Toast de confirmación de notificación de Hora Libre */}
+      {horaLibreToast && (
+        <div
+          className={`p-4 rounded-2xl flex items-center justify-between gap-3 border shadow-xs ${
+            horaLibreToast.type === 'success'
+              ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-800 text-amber-950 dark:text-amber-200'
+              : 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800 text-rose-900 dark:text-rose-200'
+          }`}
+        >
+          <div className="flex items-center gap-2.5 text-xs font-bold">
+            {horaLibreToast.type === 'success' ? (
+              <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+            ) : (
+              <AlertCircle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
+            )}
+            <span>{horaLibreToast.message}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setHoraLibreToast(null)}
+            className="text-xs font-bold px-2 py-0.5 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+          >
+            ✕
+          </button>
+        </div>
+      )}
+
       {/* 2. Malla Semanal Interactiva & Gestión de Conflictos */}
       <div className="bg-white dark:bg-[#121212] rounded-3xl p-6 border border-slate-200 dark:border-[#27272A] shadow-sm transition-colors">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-6 border-b border-slate-100 dark:border-[#27272A]">
@@ -1060,15 +1304,27 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
               </>
             )}
 
-            {canManage && (
-              <button
-                type="button"
-                onClick={() => openModal()}
-                className="px-4 py-2 rounded-xl text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 transition-all shadow-md shadow-indigo-100 dark:shadow-none flex items-center space-x-1.5 cursor-pointer"
-              >
-                <Plus className="w-4 h-4" />
-                <span>Nuevo Bloque Horario</span>
-              </button>
+            {canManage && anos.length > 0 && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => openHoraLibreModal()}
+                  className="px-3.5 py-2 rounded-xl text-xs font-bold text-amber-900 dark:text-amber-200 bg-amber-50 dark:bg-amber-950/50 hover:bg-amber-100 dark:hover:bg-amber-900/60 border border-amber-200 dark:border-amber-800 transition-colors flex items-center space-x-1.5 cursor-pointer shadow-2xs"
+                  title="Notificar hora libre a representantes cuando el docente no está impartiendo su clase y no tiene suplente activo"
+                >
+                  <AlertTriangle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                  <span>Notificar Hora Libre</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => openModal()}
+                  className="px-4 py-2 rounded-xl text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 transition-all shadow-md shadow-indigo-100 dark:shadow-none flex items-center space-x-1.5 cursor-pointer"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>Nuevo Bloque Horario</span>
+                </button>
+              </>
             )}
           </div>
         </div>
@@ -1481,52 +1737,95 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
                                   <span>{teachersLabel}</span>
                                 </p>
 
-                                {block.esSuplencia && (
-                                  <div className="mt-1.5 inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
-                                    <span>Supliendo a: {block.docenteTitularNombre || 'Docente Titular'}</span>
-                                  </div>
-                                )}
+                                {(() => {
+                                  const activeSup = getActiveSuplenciaForClass({
+                                    idMateria: block.idMateria,
+                                    idAno: block.idAno,
+                                    idSeccion: block.idSeccion,
+                                    idDocenteTitular: block.idDocente ?? null,
+                                  });
+                                  const showHoraLibreBtn =
+                                    !activeSup && canNotifyHoraLibreForAno(block.idAno);
 
-                                {canManage && (
-                                  <div className="mt-3 pt-2.5 border-t border-slate-100 dark:border-[#27272A] flex items-center justify-end space-x-2">
-                                    <button
-                                      type="button"
-                                      onClick={() => openModal(block)}
-                                      className="px-2.5 py-1.5 rounded-lg text-xs font-semibold text-slate-600 dark:text-slate-300 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 transition-colors flex items-center gap-1.5 cursor-pointer"
-                                    >
-                                      <Edit2 className="w-3.5 h-3.5" />
-                                      <span>Editar</span>
-                                    </button>
-                                    {confirmDeleteHorarioId === block.idHorario ? (
-                                      <div className="flex items-center gap-1.5 animate-in fade-in duration-150">
-                                        <span className="text-[11px] font-bold text-rose-600 dark:text-rose-400">¿Eliminar?</span>
-                                        <button
-                                          type="button"
-                                          onClick={() => handleDelete(block)}
-                                          className="px-2.5 py-1 rounded-lg text-xs font-bold bg-rose-600 text-white hover:bg-rose-700 cursor-pointer"
-                                        >
-                                          Sí, borrar
-                                        </button>
-                                        <button
-                                          type="button"
-                                          onClick={() => setConfirmDeleteHorarioId(null)}
-                                          className="px-2 py-1 rounded-lg text-xs font-bold bg-slate-200 dark:bg-[#27272A] text-slate-700 dark:text-slate-300 hover:bg-slate-300 cursor-pointer"
-                                        >
-                                          Cancelar
-                                        </button>
-                                      </div>
-                                    ) : (
-                                      <button
-                                        type="button"
-                                        onClick={() => setConfirmDeleteHorarioId(block.idHorario)}
-                                        className="px-2.5 py-1.5 rounded-lg text-xs font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors flex items-center gap-1.5 cursor-pointer"
-                                      >
-                                        <Trash2 className="w-3.5 h-3.5" />
-                                        <span>Eliminar</span>
-                                      </button>
-                                    )}
-                                  </div>
-                                )}
+                                  return (
+                                    <>
+                                      {(block.esSuplencia || activeSup) && (
+                                        <div className="mt-1.5 inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
+                                          <span>
+                                            {activeSup
+                                              ? `Suplencia activa: ${activeSup.suplenteNombre || ''} ${activeSup.suplenteApellidos || ''}`.trim()
+                                              : `Supliendo a: ${block.docenteTitularNombre || 'Docente Titular'}`}
+                                          </span>
+                                        </div>
+                                      )}
+
+                                      {canManage && (
+                                        <div className="mt-3 pt-2.5 border-t border-slate-100 dark:border-[#27272A] flex flex-wrap items-center justify-between gap-2">
+                                          <div>
+                                            {showHoraLibreBtn && (
+                                              <button
+                                                type="button"
+                                                onClick={() =>
+                                                  openHoraLibreModal({
+                                                    idAno: block.idAno,
+                                                    idSeccion: block.idSeccion,
+                                                    idMateria: block.idMateria,
+                                                    idHorario: block.idHorario,
+                                                    idDocenteTitular: block.idDocente ?? null,
+                                                    horaBloque: `${block.horaInicio.slice(0, 5)} - ${block.horaFin.slice(0, 5)}`,
+                                                    lockClassSelection: true,
+                                                  })
+                                                }
+                                                className="px-2.5 py-1.5 rounded-lg text-xs font-bold text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 hover:bg-amber-100 dark:hover:bg-amber-900/50 border border-amber-200 dark:border-amber-800 transition-colors flex items-center gap-1.5 cursor-pointer"
+                                              >
+                                                <AlertTriangle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                                                <span>Notificar hora libre</span>
+                                              </button>
+                                            )}
+                                          </div>
+                                          <div className="flex items-center space-x-2">
+                                            <button
+                                              type="button"
+                                              onClick={() => openModal(block)}
+                                              className="px-2.5 py-1.5 rounded-lg text-xs font-semibold text-slate-600 dark:text-slate-300 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 transition-colors flex items-center gap-1.5 cursor-pointer"
+                                            >
+                                              <Edit2 className="w-3.5 h-3.5" />
+                                              <span>Editar</span>
+                                            </button>
+                                            {confirmDeleteHorarioId === block.idHorario ? (
+                                              <div className="flex items-center gap-1.5 animate-in fade-in duration-150">
+                                                <span className="text-[11px] font-bold text-rose-600 dark:text-rose-400">¿Eliminar?</span>
+                                                <button
+                                                  type="button"
+                                                  onClick={() => handleDelete(block)}
+                                                  className="px-2.5 py-1 rounded-lg text-xs font-bold bg-rose-600 text-white hover:bg-rose-700 cursor-pointer"
+                                                >
+                                                  Sí, borrar
+                                                </button>
+                                                <button
+                                                  type="button"
+                                                  onClick={() => setConfirmDeleteHorarioId(null)}
+                                                  className="px-2 py-1 rounded-lg text-xs font-bold bg-slate-200 dark:bg-[#27272A] text-slate-700 dark:text-slate-300 hover:bg-slate-300 cursor-pointer"
+                                                >
+                                                  Cancelar
+                                                </button>
+                                              </div>
+                                            ) : (
+                                              <button
+                                                type="button"
+                                                onClick={() => setConfirmDeleteHorarioId(block.idHorario)}
+                                                className="px-2.5 py-1.5 rounded-lg text-xs font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors flex items-center gap-1.5 cursor-pointer"
+                                              >
+                                                <Trash2 className="w-3.5 h-3.5" />
+                                                <span>Eliminar</span>
+                                              </button>
+                                            )}
+                                          </div>
+                                        </div>
+                                      )}
+                                    </>
+                                  );
+                                })()}
                               </div>
 
                               {recesosAfter.map((rec) => (
@@ -1707,54 +2006,96 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
                                   <span className="truncate">{teachersLabel}</span>
                                 </p>
 
-                                {block.esSuplencia && (
-                                  <div className="mt-1.5 inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
-                                    <span className="truncate">
-                                      Suplencia de: {block.docenteTitularNombre || 'Docente Titular'}
-                                    </span>
-                                  </div>
-                                )}
+                                {(() => {
+                                  const activeSup = getActiveSuplenciaForClass({
+                                    idMateria: block.idMateria,
+                                    idAno: block.idAno,
+                                    idSeccion: block.idSeccion,
+                                    idDocenteTitular: block.idDocente ?? null,
+                                  });
+                                  const showHoraLibreBtn =
+                                    !activeSup && canNotifyHoraLibreForAno(block.idAno);
 
-                                {/* Management Actions for Director / Coordinador */}
-                                {canManage && (
-                                  <div className="mt-2.5 pt-2 border-t border-slate-100 dark:border-[#27272A] flex items-center justify-end space-x-1.5">
-                                    <button
-                                      type="button"
-                                      onClick={() => openModal(block)}
-                                      className="p-1 rounded text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 transition-colors cursor-pointer"
-                                      title="Editar bloque"
-                                    >
-                                      <Edit2 className="w-3.5 h-3.5" />
-                                    </button>
-                                    {confirmDeleteHorarioId === block.idHorario ? (
-                                      <div className="flex items-center gap-1 animate-in fade-in duration-150">
-                                        <button
-                                          type="button"
-                                          onClick={() => handleDelete(block)}
-                                          className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-rose-600 text-white hover:bg-rose-700 cursor-pointer"
-                                        >
-                                          Borrar
-                                        </button>
-                                        <button
-                                          type="button"
-                                          onClick={() => setConfirmDeleteHorarioId(null)}
-                                          className="px-1 py-0.5 rounded text-[10px] font-bold bg-slate-200 dark:bg-[#27272A] text-slate-700 dark:text-slate-300 hover:bg-slate-300 cursor-pointer"
-                                        >
-                                          ✕
-                                        </button>
-                                      </div>
-                                    ) : (
-                                      <button
-                                        type="button"
-                                        onClick={() => setConfirmDeleteHorarioId(block.idHorario)}
-                                        className="p-1 rounded text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors cursor-pointer"
-                                        title="Eliminar bloque"
-                                      >
-                                        <Trash2 className="w-3.5 h-3.5" />
-                                      </button>
-                                    )}
-                                  </div>
-                                )}
+                                  return (
+                                    <>
+                                      {(block.esSuplencia || activeSup) && (
+                                        <div className="mt-1.5 inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800 max-w-full">
+                                          <span className="truncate">
+                                            {activeSup
+                                              ? `Suplente: ${activeSup.suplenteNombre || ''} ${activeSup.suplenteApellidos || ''}`.trim()
+                                              : `Suplencia de: ${block.docenteTitularNombre || 'Docente Titular'}`}
+                                          </span>
+                                        </div>
+                                      )}
+
+                                      {/* Management Actions for Director / Coordinador */}
+                                      {canManage && (
+                                        <div className="mt-2.5 pt-2 border-t border-slate-100 dark:border-[#27272A] flex items-center justify-between gap-1">
+                                          <div>
+                                            {showHoraLibreBtn && (
+                                              <button
+                                                type="button"
+                                                onClick={() =>
+                                                  openHoraLibreModal({
+                                                    idAno: block.idAno,
+                                                    idSeccion: block.idSeccion,
+                                                    idMateria: block.idMateria,
+                                                    idHorario: block.idHorario,
+                                                    idDocenteTitular: block.idDocente ?? null,
+                                                    horaBloque: `${block.horaInicio.slice(0, 5)} - ${block.horaFin.slice(0, 5)}`,
+                                                    lockClassSelection: true,
+                                                  })
+                                                }
+                                                className="px-1.5 py-0.5 rounded-md text-[10px] font-bold text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 hover:bg-amber-100 dark:hover:bg-amber-900/60 border border-amber-200 dark:border-amber-800 transition-colors flex items-center gap-1 cursor-pointer"
+                                                title="Notificar hora libre (sin suplente activo)"
+                                              >
+                                                <AlertTriangle className="w-3 h-3 text-amber-600 dark:text-amber-400 shrink-0" />
+                                                <span>Hora libre</span>
+                                              </button>
+                                            )}
+                                          </div>
+                                          <div className="flex items-center space-x-1">
+                                            <button
+                                              type="button"
+                                              onClick={() => openModal(block)}
+                                              className="p-1 rounded text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 transition-colors cursor-pointer"
+                                              title="Editar bloque"
+                                            >
+                                              <Edit2 className="w-3.5 h-3.5" />
+                                            </button>
+                                            {confirmDeleteHorarioId === block.idHorario ? (
+                                              <div className="flex items-center gap-1 animate-in fade-in duration-150">
+                                                <button
+                                                  type="button"
+                                                  onClick={() => handleDelete(block)}
+                                                  className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-rose-600 text-white hover:bg-rose-700 cursor-pointer"
+                                                >
+                                                  Borrar
+                                                </button>
+                                                <button
+                                                  type="button"
+                                                  onClick={() => setConfirmDeleteHorarioId(null)}
+                                                  className="px-1 py-0.5 rounded text-[10px] font-bold bg-slate-200 dark:bg-[#27272A] text-slate-700 dark:text-slate-300 hover:bg-slate-300 cursor-pointer"
+                                                >
+                                                  ✕
+                                                </button>
+                                              </div>
+                                            ) : (
+                                              <button
+                                                type="button"
+                                                onClick={() => setConfirmDeleteHorarioId(block.idHorario)}
+                                                className="p-1 rounded text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors cursor-pointer"
+                                                title="Eliminar bloque"
+                                              >
+                                                <Trash2 className="w-3.5 h-3.5" />
+                                              </button>
+                                            )}
+                                          </div>
+                                        </div>
+                                      )}
+                                    </>
+                                  );
+                                })()}
                               </div>
 
                               {recesosAfter.map((rec) => (
@@ -2544,6 +2885,268 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* 6. Modal de Confirmación: Notificar Hora Libre */}
+      {horaLibreModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4"
+          onClick={() => {
+            if (!sendingHoraLibre) setHoraLibreModalOpen(false);
+          }}
+        >
+          <div
+            className="bg-white dark:bg-[#121212] rounded-3xl max-w-lg w-full shadow-2xl border border-slate-200 dark:border-[#27272A] p-6 animate-in fade-in zoom-in-95 duration-150"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between pb-4 border-b border-slate-100 dark:border-[#27272A] mb-4">
+              <div className="flex items-center space-x-2.5">
+                <div className="p-2.5 bg-amber-100 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400 rounded-xl">
+                  <AlertTriangle className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="font-bold text-base text-slate-900 dark:text-[#F4F4F5]">
+                    Notificar Hora Libre
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-[#A1A1AA]">
+                    Alerta por ausencia del docente titular sin suplente activo
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={sendingHoraLibre}
+                onClick={() => setHoraLibreModalOpen(false)}
+                className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 p-1 cursor-pointer disabled:opacity-40"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {(() => {
+              const modalSecciones = secciones.filter((s) => s.idAno === horaLibreForm.idAno);
+              const modalMaterias = materias.filter((m) => m.idAno === horaLibreForm.idAno);
+              const anoObj = anos.find((a) => a.idAno === horaLibreForm.idAno);
+              const secObj = modalSecciones.find((s) => s.idSeccion === horaLibreForm.idSeccion);
+              const matObj = modalMaterias.find((m) => m.idMateria === horaLibreForm.idMateria);
+              const activeSup =
+                horaLibreForm.idAno && horaLibreForm.idSeccion && horaLibreForm.idMateria
+                  ? getActiveSuplenciaForClass({
+                      idMateria: horaLibreForm.idMateria,
+                      idAno: horaLibreForm.idAno,
+                      idSeccion: horaLibreForm.idSeccion,
+                      idDocenteTitular: horaLibreForm.idDocenteTitular,
+                    })
+                  : null;
+              const teachersLabel = horaLibreForm.idMateria
+                ? getTeachersLabelForMateria(horaLibreForm.idMateria, 'Docente titular asignado')
+                : 'Docente titular asignado';
+
+              return (
+                <form onSubmit={handleConfirmHoraLibre} className="space-y-4">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                        Año Escolar:
+                      </label>
+                      <select
+                        disabled={horaLibreForm.lockClassSelection || sendingHoraLibre}
+                        value={horaLibreForm.idAno}
+                        onChange={(e) => {
+                          const nextAno = Number(e.target.value);
+                          const nextSec =
+                            secciones.find((s) => s.idAno === nextAno)?.idSeccion || 0;
+                          const nextMat =
+                            materias.find((m) => m.idAno === nextAno)?.idMateria || 0;
+                          setHoraLibreModalError(null);
+                          setHoraLibreForm((prev) => ({
+                            ...prev,
+                            idAno: nextAno,
+                            idSeccion: nextSec,
+                            idMateria: nextMat,
+                            idHorario: null,
+                            idDocenteTitular: null,
+                          }));
+                        }}
+                        className="w-full px-3 py-2 rounded-xl text-xs font-bold border border-slate-200 dark:border-[#27272A] bg-slate-50 dark:bg-[#181818] text-slate-900 dark:text-[#F4F4F5] disabled:opacity-60 cursor-pointer"
+                      >
+                        {anos.map((a) => (
+                          <option key={a.idAno} value={a.idAno}>
+                            {a.nombreNivel}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                        Sección:
+                      </label>
+                      <select
+                        disabled={horaLibreForm.lockClassSelection || sendingHoraLibre}
+                        value={horaLibreForm.idSeccion}
+                        onChange={(e) => {
+                          setHoraLibreModalError(null);
+                          setHoraLibreForm((prev) => ({
+                            ...prev,
+                            idSeccion: Number(e.target.value),
+                            idHorario: null,
+                          }));
+                        }}
+                        className="w-full px-3 py-2 rounded-xl text-xs font-bold border border-slate-200 dark:border-[#27272A] bg-slate-50 dark:bg-[#181818] text-slate-900 dark:text-[#F4F4F5] disabled:opacity-60 cursor-pointer"
+                      >
+                        {modalSecciones.length === 0 ? (
+                          <option value={0}>Sin secciones disponibles</option>
+                        ) : (
+                          modalSecciones.map((s) => (
+                            <option key={s.idSeccion} value={s.idSeccion}>
+                              Sección {s.nombreSeccion}
+                            </option>
+                          ))
+                        )}
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                        Asignatura:
+                      </label>
+                      <select
+                        disabled={horaLibreForm.lockClassSelection || sendingHoraLibre}
+                        value={horaLibreForm.idMateria}
+                        onChange={(e) => {
+                          setHoraLibreModalError(null);
+                          setHoraLibreForm((prev) => ({
+                            ...prev,
+                            idMateria: Number(e.target.value),
+                            idHorario: null,
+                            idDocenteTitular: null,
+                          }));
+                        }}
+                        className="w-full px-3 py-2 rounded-xl text-xs font-bold border border-slate-200 dark:border-[#27272A] bg-slate-50 dark:bg-[#181818] text-slate-900 dark:text-[#F4F4F5] disabled:opacity-60 cursor-pointer"
+                      >
+                        {modalMaterias.length === 0 ? (
+                          <option value={0}>Sin materias disponibles</option>
+                        ) : (
+                          modalMaterias.map((m) => (
+                            <option key={m.idMateria} value={m.idMateria}>
+                              {m.nombreMateria}
+                            </option>
+                          ))
+                        )}
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                        Bloque Horario (Opcional):
+                      </label>
+                      <input
+                        type="text"
+                        maxLength={40}
+                        disabled={sendingHoraLibre}
+                        placeholder="Ej: 07:00 - 08:30"
+                        value={horaLibreForm.horaBloque}
+                        onChange={(e) =>
+                          setHoraLibreForm((prev) => ({ ...prev, horaBloque: e.target.value }))
+                        }
+                        className="w-full px-3 py-2 rounded-xl text-xs font-mono border border-slate-200 dark:border-[#27272A] bg-slate-50 dark:bg-[#181818] text-slate-900 dark:text-[#F4F4F5] focus:outline-none focus:ring-2 focus:ring-amber-500"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Resumen de Verificación Titular / Suplencia */}
+                  <div
+                    className={`p-3.5 rounded-2xl border text-xs space-y-1 ${
+                      activeSup
+                        ? 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800 text-rose-900 dark:text-rose-200'
+                        : 'bg-amber-50/80 dark:bg-amber-950/30 border-amber-200 dark:border-amber-800/70 text-amber-950 dark:text-amber-200'
+                    }`}
+                  >
+                    <p className="font-bold">
+                      Alcance: {anoObj?.nombreNivel || 'Año Escolar'} • Sección{' '}
+                      {secObj?.nombreSeccion || '—'} — {matObj?.nombreMateria || 'Asignatura'}
+                    </p>
+                    <p className="text-[11px] opacity-90">
+                      Docente titular: <strong>{teachersLabel}</strong>
+                    </p>
+                    {activeSup ? (
+                      <p className="text-[11px] font-bold pt-1">
+                        No aplica Hora Libre: existe una suplencia activa asignada a{' '}
+                        {activeSup.suplenteNombre} {activeSup.suplenteApellidos}.
+                      </p>
+                    ) : (
+                      <p className="text-[11px] opacity-90 pt-0.5">
+                        Verificado: no hay docente suplente activo. Al confirmar, se notificará por{' '}
+                        <strong>Web Push + Bandeja Interna</strong> a los representantes de esta sección y se registrará en{' '}
+                        <strong>auditLogs</strong>.
+                      </p>
+                    )}
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                      Descripción del Aviso y Auditoría:
+                    </label>
+                    <textarea
+                      rows={3}
+                      maxLength={300}
+                      disabled={sendingHoraLibre}
+                      value={horaLibreForm.descripcion}
+                      onChange={(e) =>
+                        setHoraLibreForm((prev) => ({ ...prev, descripcion: e.target.value }))
+                      }
+                      className="w-full px-3 py-2 rounded-xl text-xs border border-slate-200 dark:border-[#27272A] bg-slate-50 dark:bg-[#181818] text-slate-900 dark:text-[#F4F4F5] focus:outline-none focus:ring-2 focus:ring-amber-500"
+                    />
+                  </div>
+
+                  {horaLibreModalError && (
+                    <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs font-semibold flex items-center gap-2">
+                      <AlertCircle className="w-4 h-4 shrink-0" />
+                      <span>{horaLibreModalError}</span>
+                    </div>
+                  )}
+
+                  <div className="pt-2 flex items-center justify-end space-x-2 border-t border-slate-100 dark:border-[#27272A]">
+                    <button
+                      type="button"
+                      disabled={sendingHoraLibre}
+                      onClick={() => setHoraLibreModalOpen(false)}
+                      className="px-4 py-2 rounded-xl text-xs font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#181818] cursor-pointer disabled:opacity-40"
+                    >
+                      Cancelar
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={
+                        sendingHoraLibre ||
+                        Boolean(activeSup) ||
+                        !horaLibreForm.idAno ||
+                        !horaLibreForm.idSeccion ||
+                        !horaLibreForm.idMateria
+                      }
+                      className="px-5 py-2 rounded-xl text-xs font-extrabold text-white dark:text-slate-950 bg-amber-500 hover:bg-amber-600 shadow-sm flex items-center gap-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                    >
+                      {sendingHoraLibre ? (
+                        <>
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                          <span>Notificando...</span>
+                        </>
+                      ) : (
+                        <>
+                          <BellRing className="w-4 h-4" />
+                          <span>Confirmar y Notificar Hora Libre</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                </form>
+              );
+            })()}
           </div>
         </div>
       )}

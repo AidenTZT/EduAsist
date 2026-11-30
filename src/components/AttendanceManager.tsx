@@ -434,8 +434,17 @@ export const AttendanceManager: React.FC<AttendanceManagerProps> = ({
             }
             const found = records.find((r) => r.idEstudiante === student.idEstudiante);
             if (found) {
+              const hasCoordinationLockRole =
+                found.modificadoPorRol === 'director' ||
+                found.modificadoPorRol === 'coordinador' ||
+                found.modificadoPorRol === 'coordinador_seccional';
               const isCoordinatedLeave =
-                found.estado === 'Justificado' || found.estado === 'Reposo Médico';
+                found.estado === 'Reposo Médico' ||
+                (found.estado === 'Justificado' &&
+                  (hasCoordinationLockRole ||
+                    Boolean(found.numeroJustificante) ||
+                    Boolean(found.fechaRecepcionDocumento) ||
+                    Boolean(found.motivoJustificacion)));
               newMap[student.idEstudiante] = {
                 estado: found.estado,
                 horaEntrada: found.horaEntrada,
@@ -509,8 +518,17 @@ export const AttendanceManager: React.FC<AttendanceManagerProps> = ({
             sortedStudents.forEach((student) => {
               const found = records.find((r) => r.idEstudiante === student.idEstudiante);
               if (found) {
+                const hasCoordinationLockRole =
+                  found.modificadoPorRol === 'director' ||
+                  found.modificadoPorRol === 'coordinador' ||
+                  found.modificadoPorRol === 'coordinador_seccional';
                 const isCoordinatedLeave =
-                  found.estado === 'Justificado' || found.estado === 'Reposo Médico';
+                  found.estado === 'Reposo Médico' ||
+                  (found.estado === 'Justificado' &&
+                    (hasCoordinationLockRole ||
+                      Boolean(found.numeroJustificante) ||
+                      Boolean(found.fechaRecepcionDocumento) ||
+                      Boolean(found.motivoJustificacion)));
                 newMap[student.idEstudiante] = {
                   estado: found.estado,
                   horaEntrada: found.horaEntrada,
@@ -558,7 +576,7 @@ export const AttendanceManager: React.FC<AttendanceManagerProps> = ({
     if (attendanceMap[idEstudiante]?.lockedByCoordination) {
       return;
     }
-    if (isDocente && (estado === 'Justificado' || estado === 'Reposo Médico')) {
+    if (isDocente && estado === 'Reposo Médico') {
       return;
     }
     const nowTime = getLocalNowTimeHHMMSS();
@@ -579,9 +597,7 @@ export const AttendanceManager: React.FC<AttendanceManagerProps> = ({
     if (current?.lockedByCoordination) {
       return;
     }
-    const cycleOrder: EstadoAsistencia[] = isDocente
-      ? ['Presente', 'Ausente', 'Tarde']
-      : ['Presente', 'Ausente', 'Tarde', 'Justificado'];
+    const cycleOrder: EstadoAsistencia[] = ['Presente', 'Ausente', 'Tarde', 'Justificado'];
     const currentEstado = current?.estado || 'Presente';
     const currentIdx = cycleOrder.indexOf(currentEstado);
     const nextEstado = cycleOrder[(currentIdx + 1) % cycleOrder.length];
@@ -590,7 +606,7 @@ export const AttendanceManager: React.FC<AttendanceManagerProps> = ({
 
   const handleMarkAll = (estado: EstadoAsistencia) => {
     if (isNonWorkingDay) return;
-    if (isDocente && (estado === 'Justificado' || estado === 'Reposo Médico')) {
+    if (isDocente && estado === 'Reposo Médico') {
       return;
     }
     const nowTime = getLocalNowTimeHHMMSS();
@@ -925,8 +941,8 @@ export const AttendanceManager: React.FC<AttendanceManagerProps> = ({
         <div className="p-3 rounded-xl bg-indigo-50/70 dark:bg-indigo-950/30 border border-indigo-200/80 dark:border-indigo-800/60 text-xs text-indigo-800 dark:text-indigo-200 flex items-center gap-2">
           <Lock className="w-4 h-4 shrink-0 text-indigo-600 dark:text-indigo-400" />
           <span>
-            El pase de lista {isDocenteSuplente ? 'del docente suplente' : 'docente'} registra únicamente{' '}
-            <strong>Presente, Tarde o Ausente</strong>. Los justificantes y reposos médicos son aprobados exclusivamente por Coordinación o Dirección.
+            El pase de lista {isDocenteSuplente ? 'del docente suplente' : 'docente'} permite registrar{' '}
+            <strong>Presente, Tarde, Ausente o Justificado</strong>. Los <strong>Reposos Médicos</strong> y justificantes con soporte formal validados por Coordinación o Dirección permanecen protegidos.
           </span>
         </div>
       ) : (
@@ -1200,19 +1216,17 @@ export const AttendanceManager: React.FC<AttendanceManagerProps> = ({
                                 >
                                   Ausente
                                 </button>
-                                {!isDocente && (
-                                  <button
-                                    type="button"
-                                    onClick={() => handleStatusChange(student.idEstudiante, 'Justificado')}
-                                    className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                                      state.estado === 'Justificado' || state.estado === 'Reposo Médico'
-                                        ? 'bg-sky-600 text-white shadow-xs'
-                                        : 'bg-slate-100 dark:bg-[#27272A] text-slate-600 dark:text-slate-400 hover:bg-sky-50 dark:hover:bg-sky-950/40 hover:text-sky-700 dark:hover:text-sky-300'
-                                    }`}
-                                  >
-                                    {state.estado === 'Reposo Médico' ? 'Reposo' : 'Justif.'}
-                                  </button>
-                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => handleStatusChange(student.idEstudiante, 'Justificado')}
+                                  className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                                    state.estado === 'Justificado' || state.estado === 'Reposo Médico'
+                                      ? 'bg-sky-600 text-white shadow-xs'
+                                      : 'bg-slate-100 dark:bg-[#27272A] text-slate-600 dark:text-slate-400 hover:bg-sky-50 dark:hover:bg-sky-950/40 hover:text-sky-700 dark:hover:text-sky-300'
+                                  }`}
+                                >
+                                  {state.estado === 'Reposo Médico' ? 'Reposo' : 'Justif.'}
+                                </button>
                               </div>
                             )}
                           </td>

@@ -686,6 +686,32 @@ export const triggerMilestonePushSchema = z.object({
     .optional(),
 });
 
+export const horaLibreNotificationSchema = z.object({
+  idAno: z.coerce.number().int('Año escolar inválido').positive('Año escolar inválido'),
+  idSeccion: z.coerce.number().int('Sección inválida').positive('Sección inválida'),
+  idMateria: z.coerce.number().int('Materia inválida').positive('Materia inválida'),
+  idHorario: z.preprocess(
+    emptyToUndefined,
+    z.coerce.number().int('Horario inválido').positive('Horario inválido').optional().nullable()
+  ),
+  idDocenteTitular: z.preprocess(
+    emptyToUndefined,
+    z.coerce.number().int('Docente inválido').positive('Docente inválido').optional().nullable()
+  ),
+  horaBloque: z
+    .string()
+    .trim()
+    .max(40, 'El bloque horario no puede exceder 40 caracteres.')
+    .optional()
+    .nullable(),
+  descripcion: z
+    .string()
+    .trim()
+    .max(300, 'La descripción de hora libre no puede exceder 300 caracteres.')
+    .optional()
+    .nullable(),
+});
+
 const optionalPositiveIntQuery = z.preprocess(
   emptyToUndefined,
   z.coerce.number().int('Debe ser un número entero').positive('Debe ser mayor a 0').optional()

@@ -710,7 +710,7 @@ export const AttendanceAudit: React.FC<AttendanceAuditProps> = ({
     if (accion.includes('CREADO') || accion.includes('REGISTRADA') || accion.includes('EXITOSO')) {
       return 'bg-emerald-100 text-emerald-800 border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800';
     }
-    if (accion.includes('ELIMINADO')) {
+    if (accion.includes('ELIMINADO') || accion.includes('HORA_LIBRE')) {
       return 'bg-amber-100 text-amber-800 border-amber-200 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800';
     }
     return 'bg-indigo-100 text-indigo-800 border-indigo-200 dark:bg-indigo-950/60 dark:text-indigo-300 dark:border-indigo-800';
@@ -1404,6 +1404,7 @@ export const AttendanceAudit: React.FC<AttendanceAuditProps> = ({
                   <option value="">Todas las Acciones</option>
                   <option value="LOGIN_">Inicios de Sesión (Éxitos / Fallos)</option>
                   <option value="ASISTENCIA_">Asistencias y Justificaciones</option>
+                  <option value="HORA_LIBRE_">Notificaciones de Hora Libre</option>
                   <option value="REPRESENTANTE_">Representantes y Credenciales</option>
                   <option value="HORARIO_">Malla Horaria</option>
                   <option value="DENEGADO">Violaciones de Permisos (Denegados)</option>

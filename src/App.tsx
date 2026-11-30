@@ -586,6 +586,7 @@ export default function App() {
                         secciones={secciones}
                         materias={materias}
                         docenteMaterias={docenteMaterias}
+                        suplencias={suplencias}
                         staffUsers={staffUsers}
                         currentUser={activeStaffUser}
                         onRefreshData={handleRefreshData}

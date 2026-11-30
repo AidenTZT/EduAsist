@@ -328,7 +328,12 @@ export interface RegistroAsistencia {
   idRepresentante?: number;
 }
 
-export type TipoNotificacionRepresentante = 'asistencia' | 'justificacion' | 'receso' | 'salida';
+export type TipoNotificacionRepresentante =
+  | 'asistencia'
+  | 'justificacion'
+  | 'receso'
+  | 'salida'
+  | 'hora_libre';
 
 export interface NotificacionRepresentante {
   idNotificacion: number;
@@ -350,7 +355,37 @@ export interface NotificacionRepresentante {
     idSalida?: number;
     nombreSalida?: string;
     alcance?: string;
+    idAno?: number;
+    nombreNivel?: string;
+    idSeccion?: number;
+    nombreSeccion?: string;
+    idHorario?: number;
+    docenteTitularNombre?: string;
+    motivo?: string;
   };
+}
+
+export interface HoraLibreNotificationResult {
+  success: boolean;
+  queued: boolean;
+  fecha: string;
+  horaEvento: string;
+  idAno: number;
+  nombreNivel: string;
+  idSeccion: number;
+  nombreSeccion: string;
+  idMateria: number;
+  nombreMateria: string;
+  horaBloque?: string | null;
+  docenteTitularNombre: string;
+  descripcion: string;
+  totalEstudiantes: number;
+  totalRepresentantes: number;
+  totalDispositivos: number;
+  sent: number;
+  failed: number;
+  expiredRemoved: number;
+  mensaje: string;
 }
 
 export interface PortalRepresentanteData {

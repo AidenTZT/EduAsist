@@ -93,7 +93,7 @@ export const FocusedStudentView: React.FC<FocusedStudentViewProps> = ({
 
   const handleActionSelect = (estado: EstadoAsistencia) => {
     if (state.lockedByCoordination) return;
-    if (isDocente && (estado === 'Justificado' || estado === 'Reposo Médico')) return;
+    if (isDocente && estado === 'Reposo Médico') return;
 
     onSelectStatus(student.idEstudiante, estado);
     setTransitionFlash(estado);
@@ -198,7 +198,7 @@ export const FocusedStudentView: React.FC<FocusedStudentViewProps> = ({
             )}
           </div>
         ) : (
-          <div className={`grid ${isDocente ? 'grid-cols-3' : 'grid-cols-2 sm:grid-cols-4'} gap-2.5`}>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
             <button
               type="button"
               onClick={() => handleActionSelect('Presente')}
@@ -238,20 +238,18 @@ export const FocusedStudentView: React.FC<FocusedStudentViewProps> = ({
               <span>Ausente</span>
             </button>
 
-            {!isDocente && (
-              <button
-                type="button"
-                onClick={() => handleActionSelect('Justificado')}
-                className={`min-h-[64px] py-3 px-2 rounded-2xl font-extrabold text-xs sm:text-sm flex flex-col items-center justify-center gap-1.5 transition-all active:scale-95 cursor-pointer border ${
-                  state.estado === 'Justificado' || state.estado === 'Reposo Médico'
-                    ? 'bg-sky-600 text-white border-sky-500 shadow-md ring-2 ring-sky-300 dark:ring-sky-800'
-                    : 'bg-slate-50 dark:bg-[#121212] text-slate-700 dark:text-zinc-200 border-slate-200 dark:border-[#27272A] hover:bg-sky-50 dark:hover:bg-sky-950/30 hover:text-sky-700 dark:hover:text-sky-300'
-                }`}
-              >
-                <HelpCircle className="w-5 h-5" />
-                <span>{state.estado === 'Reposo Médico' ? 'Reposo' : 'Justificado'}</span>
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={() => handleActionSelect('Justificado')}
+              className={`min-h-[64px] py-3 px-2 rounded-2xl font-extrabold text-xs sm:text-sm flex flex-col items-center justify-center gap-1.5 transition-all active:scale-95 cursor-pointer border ${
+                state.estado === 'Justificado' || state.estado === 'Reposo Médico'
+                  ? 'bg-sky-600 text-white border-sky-500 shadow-md ring-2 ring-sky-300 dark:ring-sky-800'
+                  : 'bg-slate-50 dark:bg-[#121212] text-slate-700 dark:text-zinc-200 border-slate-200 dark:border-[#27272A] hover:bg-sky-50 dark:hover:bg-sky-950/30 hover:text-sky-700 dark:hover:text-sky-300'
+              }`}
+            >
+              <HelpCircle className="w-5 h-5" />
+              <span>{state.estado === 'Reposo Médico' ? 'Reposo' : 'Justificado'}</span>
+            </button>
           </div>
         )}
 

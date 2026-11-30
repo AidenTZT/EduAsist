@@ -3,7 +3,7 @@ import path from 'path';
 import crypto from 'crypto';
 import bcrypt from 'bcryptjs';
 import { assertNoNumbersInName } from '../lib/validation.ts';
-import { getLocalTodayDateString } from '../lib/utils.ts';
+import { getLocalNowTimeHHMM, getLocalTodayDateString } from '../lib/utils.ts';
 import type {
   AnoEscolar,
   LapsoEscolar,
@@ -4125,10 +4125,19 @@ export async function registrarAsistenciaBatch(
 
       if (existingIdx !== -1) {
         const existing = db.asistencia[existingIdx];
+        const hasCoordinationLockRole =
+          existing.modificadoPorRol === 'director' ||
+          existing.modificadoPorRol === 'coordinador' ||
+          existing.modificadoPorRol === 'coordinador_seccional';
         const isLockedByCoordination =
-          existing.estado === 'Justificado' || existing.estado === 'Reposo Médico';
+          existing.estado === 'Reposo Médico' ||
+          (existing.estado === 'Justificado' &&
+            (hasCoordinationLockRole ||
+              Boolean(existing.numeroJustificante) ||
+              Boolean(existing.fechaRecepcionDocumento) ||
+              Boolean(existing.motivoJustificacion)));
 
-        // Un docente (titular o suplente) no puede sobrescribir un registro ya validado/justificado por Coordinación
+        // Un docente (titular o suplente) no puede sobrescribir un Reposo Médico ni un Justificado validado por Coordinación
         if (isTeacherRole && isLockedByCoordination) {
           results.push(existing);
           if (r.estado !== existing.estado) {
@@ -4147,8 +4156,11 @@ export async function registrarAsistenciaBatch(
 
         const clearingSpecialLeave =
           canJustify && isLockedByCoordination && !isSpecialStatus;
+        const clearingSelfJustified =
+          isTeacherRole && !isLockedByCoordination && existing.estado === 'Justificado' && !isSpecialStatus;
         const shouldStampModifier =
-          clearingSpecialLeave || (canJustify && isSpecialStatus && existing.estado !== r.estado);
+          clearingSpecialLeave ||
+          (isSpecialStatus && existing.estado !== r.estado && (canJustify || isTeacherRole));
 
         db.asistencia[existingIdx] = {
           ...existing,
@@ -4160,6 +4172,14 @@ export async function registrarAsistenciaBatch(
                 motivoJustificacion: null,
                 numeroJustificante: null,
                 fechaRecepcionDocumento: null,
+              }
+            : {}),
+          ...(clearingSelfJustified
+            ? {
+                modificadoPorId: null,
+                modificadoPorNombre: null,
+                modificadoPorRol: null,
+                fechaModificacion: null,
               }
             : {}),
           ...(shouldStampModifier
@@ -4175,7 +4195,7 @@ export async function registrarAsistenciaBatch(
         changedRecords.push(db.asistencia[existingIdx]);
         updatedCount++;
       } else {
-        const shouldStampModifier = canJustify && isSpecialStatus;
+        const shouldStampModifier = isSpecialStatus && (canJustify || isTeacherRole);
         const created: RegistroAsistencia = {
           idAsistencia: nextAsistenciaId++,
           idEstudiante: Number(r.idEstudiante),
@@ -6396,6 +6416,262 @@ export async function getSalidasPushDispatchPayload(idSalida: number) {
     targets,
     subscriptions,
   };
+}
+
+function findActiveSuplenciaForClassInDb(
+  db: DatabaseState,
+  params: {
+    idMateria: number;
+    idAno: number;
+    idSeccion: number;
+    idDocenteTitular?: number | null;
+    fecha: string;
+  }
+): SuplenciaDocente | null {
+  for (const sup of db.suplenciasDocentes) {
+    if (!isSuplenciaVigente(sup, params.fecha)) continue;
+    const suplenteUser = db.users.find(
+      (u) => u.id === sup.idSuplente && u.rol === 'docente_suplente' && u.activo !== false
+    );
+    if (!suplenteUser) continue;
+    if (params.idDocenteTitular && sup.idDocenteTitular !== params.idDocenteTitular) continue;
+    if (sup.idSeccion != null && sup.idSeccion !== params.idSeccion) continue;
+
+    const scope = resolveSuplenciaScopeInDb(sup, db);
+    if (scope.materiaIds.includes(params.idMateria)) {
+      return enrichSuplenciaInDb(sup, db, false);
+    }
+  }
+  return null;
+}
+
+function formatStudentListText(nombres: string[]): string {
+  if (nombres.length === 0) return 'su representado';
+  if (nombres.length === 1) return nombres[0];
+  if (nombres.length === 2) return `${nombres[0]} y ${nombres[1]}`;
+  return `${nombres.slice(0, -1).join(', ')} y ${nombres[nombres.length - 1]}`;
+}
+
+export async function notificarHoraLibreInDb(params: {
+  idAno: number;
+  idSeccion: number;
+  idMateria: number;
+  idHorario?: number | null;
+  idDocenteTitular?: number | null;
+  horaBloque?: string | null;
+  descripcion?: string | null;
+  author: Omit<AuditLogInput, 'accion' | 'entidad' | 'idEntidad' | 'detalles'>;
+  actorNombre: string;
+}) {
+  return withWriteLock((db) => {
+    const idAno = Number(params.idAno);
+    const idSeccion = Number(params.idSeccion);
+    const idMateria = Number(params.idMateria);
+
+    const ano = db.anosEscolares.find((a) => a.idAno === idAno);
+    if (!ano) {
+      throw new Error('Año escolar no encontrado.');
+    }
+
+    const seccion = db.secciones.find((s) => s.idSeccion === idSeccion);
+    if (!seccion || seccion.idAno !== idAno) {
+      throw new Error('La sección seleccionada no pertenece al año escolar indicado.');
+    }
+
+    const materia = db.materias.find((m) => m.idMateria === idMateria);
+    if (!materia || materia.idAno !== idAno) {
+      throw new Error('La asignatura seleccionada no pertenece al año escolar indicado.');
+    }
+
+    const horario =
+      params.idHorario != null
+        ? db.horarios.find((h) => h.idHorario === Number(params.idHorario))
+        : null;
+    const horaBloque =
+      (params.horaBloque || '').trim() ||
+      (horario ? `${horario.horaInicio.slice(0, 5)} - ${horario.horaFin.slice(0, 5)}` : '');
+
+    // Resolver docente titular asociado
+    let resolvedTitularId = params.idDocenteTitular ? Number(params.idDocenteTitular) : null;
+    let docenteTitularNombre = '';
+    if (resolvedTitularId) {
+      const titular = db.users.find((u) => u.id === resolvedTitularId);
+      if (titular) {
+        docenteTitularNombre = `${titular.nombre} ${titular.apellidos}`.trim();
+      }
+    }
+    if (!docenteTitularNombre) {
+      const assignedIds = db.docenteMaterias
+        .filter((dm) => dm.idMateria === idMateria)
+        .map((dm) => dm.idUsuario);
+      const assignedUsers = db.users.filter((u) => assignedIds.includes(u.id) && u.activo !== false);
+      if (assignedUsers.length > 0) {
+        if (!resolvedTitularId) resolvedTitularId = assignedUsers[0].id;
+        docenteTitularNombre = assignedUsers
+          .map((u) => `${u.nombre} ${u.apellidos}`.trim())
+          .join(' / ');
+      } else {
+        docenteTitularNombre = 'Docente titular asignado';
+      }
+    }
+
+    const fecha = getLocalTodayDateString();
+    const horaEvento = getLocalNowTimeHHMM();
+
+    // Regla clave de negocio: solo procede hora libre si NO existe suplente activo para esa clase
+    const activeSuplencia = findActiveSuplenciaForClassInDb(db, {
+      idMateria,
+      idAno,
+      idSeccion,
+      idDocenteTitular: resolvedTitularId,
+      fecha,
+    });
+    if (activeSuplencia) {
+      const err: any = new Error(
+        `No corresponde notificar hora libre: existe un docente suplente activo (${activeSuplencia.suplenteNombre || ''} ${activeSuplencia.suplenteApellidos || ''}) asignado para cubrir esta clase.`.replace(/\s+/g, ' ').trim()
+      );
+      err.status = 409;
+      err.code = 'ACTIVE_SUBSTITUTE_EXISTS';
+      throw err;
+    }
+
+    const defaultDesc =
+      'Hora libre: el docente no está dando la clase programada y no tiene suplente activo asignado.';
+    const descripcion = (params.descripcion || '').trim() || defaultDesc;
+
+    const activeRepIds = new Set(
+      db.representantes.filter((r) => r.activo !== false).map((r) => r.idRepresentante)
+    );
+    const matchingEstudiantes = db.estudiantes.filter(
+      (est) =>
+        est.estadoAcademico !== 'EGRESADO' &&
+        est.estadoAcademico !== 'RETIRADO' &&
+        est.idAnoActual === idAno &&
+        est.idSeccion === idSeccion &&
+        activeRepIds.has(est.idRepresentante)
+    );
+
+    const groupedByRep = new Map<
+      number,
+      {
+        idRepresentante: number;
+        estudiantes: Array<{ idEstudiante: number; nombre: string }>;
+      }
+    >();
+
+    for (const est of matchingEstudiantes) {
+      let bucket = groupedByRep.get(est.idRepresentante);
+      if (!bucket) {
+        bucket = { idRepresentante: est.idRepresentante, estudiantes: [] };
+        groupedByRep.set(est.idRepresentante, bucket);
+      }
+      bucket.estudiantes.push({
+        idEstudiante: est.idEstudiante,
+        nombre: `${est.nombres} ${est.apellidos}`.trim(),
+      });
+    }
+
+    const targets = Array.from(groupedByRep.values());
+    const alcance = `${ano.nombreNivel} - Sección ${seccion.nombreSeccion}`;
+    const titulo = `Hora Libre • ${alcance}`;
+
+    const inboxItems: NotificacionRepresentanteInput[] = targets.map((target) => {
+      const studentNames = formatStudentListText(target.estudiantes.map((e) => e.nombre));
+      const baseMsg = `Se informa que ${studentNames} (${alcance}) se encuentra en hora libre en ${materia.nombreMateria}${horaBloque ? ` (${horaBloque})` : ''} porque ${docenteTitularNombre} no está impartiendo la clase programada y no cuenta con suplente activo.`;
+      const mensaje =
+        descripcion !== defaultDesc ? `${baseMsg} Detalle: ${descripcion}` : baseMsg;
+
+      return {
+        idRepresentante: target.idRepresentante,
+        tipo: 'hora_libre',
+        titulo,
+        mensaje,
+        fechaEvento: fecha,
+        horaEvento,
+        metadata: {
+          idAno,
+          nombreNivel: ano.nombreNivel,
+          idSeccion,
+          nombreSeccion: seccion.nombreSeccion,
+          idMateria,
+          nombreMateria: materia.nombreMateria,
+          ...(horario ? { idHorario: horario.idHorario } : {}),
+          docenteTitularNombre,
+          motivo: descripcion,
+          alcance,
+        },
+      };
+    });
+
+    const createdInbox = appendNotificacionesBatchInMemory(db, inboxItems);
+
+    appendAuditLogInMemory(db, {
+      ...params.author,
+      accion: 'HORA_LIBRE_NOTIFICADA',
+      entidad: 'notificaciones_hora_libre',
+      idEntidad: `${idAno}-${idSeccion}-${idMateria}`,
+      detalles: {
+        tipoEvento: 'hora_libre',
+        descripcionEvento: `Hora libre: ${docenteTitularNombre} no está dando la clase programada de ${materia.nombreMateria} (${alcance}) y no tiene suplente activo.`,
+        motivo: descripcion,
+        idAno,
+        nombreNivel: ano.nombreNivel,
+        idSeccion,
+        nombreSeccion: seccion.nombreSeccion,
+        idMateria,
+        nombreMateria: materia.nombreMateria,
+        idHorario: horario?.idHorario ?? null,
+        horaBloque: horaBloque || null,
+        idDocenteTitular: resolvedTitularId,
+        docenteTitularNombre,
+        fecha,
+        horaEvento,
+        totalEstudiantes: matchingEstudiantes.length,
+        totalRepresentantes: targets.length,
+        notificacionesBandejaCreadas: createdInbox.length,
+        ejecutadoPorNombre: params.actorNombre,
+        ejecutadoPorRol: params.author.rol ?? null,
+      },
+    });
+
+    const repIds = new Set(targets.map((t) => t.idRepresentante));
+    const rawSubs = db.pushSubscriptions.filter((s) => s.activa && repIds.has(s.idRepresentante));
+    const subscriptions = Array.from(
+      new Map(
+        rawSubs.map((s) => [
+          s.endpoint,
+          {
+            idRepresentante: s.idRepresentante,
+            endpoint: s.endpoint,
+            p256dh: s.p256dh,
+            auth: s.auth,
+          },
+        ])
+      ).values()
+    );
+
+    const nombreInstitucion =
+      db.configuracionInstitucional.find((c) => c.clave === 'nombre_institucion')?.valor ||
+      'la institución';
+
+    return {
+      fecha,
+      horaEvento,
+      idAno,
+      nombreNivel: ano.nombreNivel,
+      idSeccion,
+      nombreSeccion: seccion.nombreSeccion,
+      idMateria,
+      nombreMateria: materia.nombreMateria,
+      horaBloque: horaBloque || null,
+      docenteTitularNombre,
+      descripcion,
+      nombreInstitucion,
+      totalEstudiantes: matchingEstudiantes.length,
+      targets,
+      subscriptions,
+    };
+  });
 }
 
 export async function getEligibleRepresentantesForMilestones(): Promise<number[]> {

@@ -42,6 +42,7 @@ import type {
   TipoBackupLog,
   OrigenBackupLog,
   EstadoBackupLog,
+  HoraLibreNotificationResult,
 } from '../types.ts';
 
 export type { InstitutionalConfigSummary, MilestonePushStatusResponse };
@@ -1112,6 +1113,21 @@ export async function triggerMilestonePush(data: {
   message: string;
 }> {
   return apiFetch('/push/milestones/trigger', {
+    method: 'POST',
+    body: JSON.stringify(data),
+  });
+}
+
+export async function notifyHoraLibre(data: {
+  idAno: number;
+  idSeccion: number;
+  idMateria: number;
+  idHorario?: number | null;
+  idDocenteTitular?: number | null;
+  horaBloque?: string | null;
+  descripcion?: string | null;
+}): Promise<HoraLibreNotificationResult> {
+  return apiFetch('/notificaciones/hora-libre', {
     method: 'POST',
     body: JSON.stringify(data),
   });

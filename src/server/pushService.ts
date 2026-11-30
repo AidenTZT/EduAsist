@@ -915,6 +915,144 @@ export async function dispatchDeparturePushNotificationsDirect(
   });
 }
 
+export interface DirectHoraLibrePushDispatchParams {
+  idAno: number;
+  nombreNivel: string;
+  idSeccion: number;
+  nombreSeccion: string;
+  idMateria: number;
+  nombreMateria: string;
+  horaBloque?: string | null;
+  docenteTitularNombre: string;
+  descripcion: string;
+  fecha: string;
+  horaEvento: string;
+  targets: Array<{
+    idRepresentante: number;
+    estudiantes: Array<{ idEstudiante: number; nombre: string }>;
+  }>;
+  subscriptions: Array<{
+    idRepresentante: number;
+    endpoint: string;
+    p256dh: string;
+    auth: string;
+  }>;
+  author?: PushAuditAuthor;
+}
+
+export function buildHoraLibreNotificationDetails(params: {
+  nombreNivel: string;
+  nombreSeccion: string;
+  nombreMateria: string;
+  horaBloque?: string | null;
+  docenteTitularNombre: string;
+  studentNames: string[];
+}): { title: string; body: string } {
+  const alcance = `${params.nombreNivel} - Sec. ${params.nombreSeccion}`;
+  const studentNamesText = formatStudentListForNotification(params.studentNames);
+  const bloqueSuffix = params.horaBloque ? ` (${params.horaBloque})` : '';
+  return {
+    title: `Hora Libre • ${alcance}`,
+    body: `${studentNamesText} en hora libre de ${params.nombreMateria}${bloqueSuffix}: ${params.docenteTitularNombre} no está impartiendo la clase programada.`,
+  };
+}
+
+export async function dispatchHoraLibrePushNotificationsDirect(
+  params: DirectHoraLibrePushDispatchParams
+): Promise<ResilientPushDispatchResult> {
+  if (!params.targets?.length || !params.subscriptions?.length) {
+    return {
+      sent: 0,
+      failed: 0,
+      expiredEndpoints: [],
+      metrics: {
+        totalObjetivos: 0,
+        enviadosExitosos: 0,
+        eliminados410: 0,
+        fallidosRed: 0,
+        reintentos429: 0,
+        reintentosExitosos429: 0,
+        duracionMs: 0,
+      },
+    };
+  }
+
+  const subsByRep = new Map<number, typeof params.subscriptions>();
+  for (const sub of params.subscriptions) {
+    if (!sub.endpoint || !sub.p256dh || !sub.auth) continue;
+    let bucket = subsByRep.get(sub.idRepresentante);
+    if (!bucket) {
+      bucket = [];
+      subsByRep.set(sub.idRepresentante, bucket);
+    }
+    bucket.push(sub);
+  }
+
+  const tasks: ResilientPushTask[] = [];
+  for (const target of params.targets) {
+    const matchingSubs = subsByRep.get(target.idRepresentante);
+    if (!matchingSubs?.length) continue;
+
+    const { title, body } = buildHoraLibreNotificationDetails({
+      nombreNivel: params.nombreNivel,
+      nombreSeccion: params.nombreSeccion,
+      nombreMateria: params.nombreMateria,
+      horaBloque: params.horaBloque,
+      docenteTitularNombre: params.docenteTitularNombre,
+      studentNames: target.estudiantes.map((e) => e.nombre),
+    });
+
+    const payload = JSON.stringify({
+      title,
+      body,
+      icon: '/pwa-192x192.png',
+      badge: '/pwa-192x192.png',
+      tag: `hora-libre-${params.idAno}-${params.idSeccion}-${params.idMateria}-${target.idRepresentante}-${params.fecha}`,
+      renotify: true,
+      requireInteraction: false,
+      data: {
+        url: '/#portal-representante',
+        tipo: 'hora_libre',
+        idAno: params.idAno,
+        idSeccion: params.idSeccion,
+        idMateria: params.idMateria,
+        fecha: params.fecha,
+        horaEvento: params.horaEvento,
+      },
+    });
+
+    for (const sub of matchingSubs) {
+      tasks.push({
+        endpoint: sub.endpoint,
+        subscription: {
+          endpoint: sub.endpoint,
+          keys: {
+            p256dh: sub.p256dh,
+            auth: sub.auth,
+          },
+        },
+        payload,
+        TTL: 21600, // 6 horas para avisos de hora libre del día
+        urgency: 'high',
+      });
+    }
+  }
+
+  return dispatchPushTasksResilient(tasks, {
+    context: 'hora_libre_notificada',
+    author: params.author,
+    auditMeta: {
+      idAno: params.idAno,
+      nombreNivel: params.nombreNivel,
+      idSeccion: params.idSeccion,
+      nombreSeccion: params.nombreSeccion,
+      idMateria: params.idMateria,
+      nombreMateria: params.nombreMateria,
+      fecha: params.fecha,
+    },
+  });
+}
+
 export interface MilestonePushDispatchParams {
   tipo: 'receso' | 'salida';
   nombreInstitucion?: string;

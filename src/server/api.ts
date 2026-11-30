@@ -82,12 +82,14 @@ import {
   createSuplenciaSchema,
   updateSuplenciaSchema,
   suplenciasQuerySchema,
+  horaLibreNotificationSchema,
 } from './validation.ts';
 import type { EstadoAsistencia, RolUsuario } from '../types.ts';
 import {
   getVapidPublicKey,
   dispatchAttendancePushNotificationsDirect,
   buildAttendanceNotificationDetails,
+  dispatchHoraLibrePushNotificationsDirect,
   sendTestPushToSubscriptions,
   testPushLoad,
 } from './pushService.ts';
@@ -823,6 +825,105 @@ apiRouter.post(
       });
     } catch (e: any) {
       res.status(400).json({ error: e.message || 'Error al enviar notificación de hora de salida.' });
+    }
+  }
+);
+
+apiRouter.post(
+  '/notificaciones/hora-libre',
+  requireAuth,
+  requireRole('director', 'coordinador', 'coordinador_seccional'),
+  validateBody(horaLibreNotificationSchema),
+  async (req: Request, res: Response) => {
+    try {
+      const idAno = Number(req.body.idAno);
+      if (!(await assertCoordinadorSeccionalAno(req, res, idAno, 'notificaciones_hora_libre'))) {
+        return;
+      }
+
+      const author = getAuditAuthorFromReq(req);
+      const actorNombre = req.user
+        ? `${req.user.nombre} ${req.user.apellidos || ''}`.trim()
+        : 'Coordinación';
+
+      const result = await db.notificarHoraLibreInDb({
+        idAno,
+        idSeccion: Number(req.body.idSeccion),
+        idMateria: Number(req.body.idMateria),
+        idHorario: req.body.idHorario != null ? Number(req.body.idHorario) : null,
+        idDocenteTitular:
+          req.body.idDocenteTitular != null ? Number(req.body.idDocenteTitular) : null,
+        horaBloque: req.body.horaBloque || null,
+        descripcion: req.body.descripcion || null,
+        author,
+        actorNombre,
+      });
+
+      const basePayload = {
+        success: true,
+        fecha: result.fecha,
+        horaEvento: result.horaEvento,
+        idAno: result.idAno,
+        nombreNivel: result.nombreNivel,
+        idSeccion: result.idSeccion,
+        nombreSeccion: result.nombreSeccion,
+        idMateria: result.idMateria,
+        nombreMateria: result.nombreMateria,
+        horaBloque: result.horaBloque,
+        docenteTitularNombre: result.docenteTitularNombre,
+        descripcion: result.descripcion,
+        totalEstudiantes: result.totalEstudiantes,
+        totalRepresentantes: result.targets.length,
+        totalDispositivos: result.subscriptions.length,
+        sent: 0,
+        failed: 0,
+        expiredRemoved: 0,
+      };
+
+      if (result.subscriptions.length === 0 || result.targets.length === 0) {
+        return res.json({
+          ...basePayload,
+          queued: false,
+          mensaje:
+            result.targets.length === 0
+              ? `Evento de hora libre auditado para ${result.nombreNivel} - Sección ${result.nombreSeccion}. No hay representantes activos asociados en esta sección.`
+              : `Hora libre notificada a la bandeja de ${result.targets.length} representante(s) y registrada en auditoría. No hay dispositivos suscritos a Web Push en esta sección.`,
+        });
+      }
+
+      enqueueDetachedPushJob(
+        `hora_libre_${result.idAno}_${result.idSeccion}_${result.idMateria}`,
+        async () => {
+          await dispatchHoraLibrePushNotificationsDirect({
+            idAno: result.idAno,
+            nombreNivel: result.nombreNivel,
+            idSeccion: result.idSeccion,
+            nombreSeccion: result.nombreSeccion,
+            idMateria: result.idMateria,
+            nombreMateria: result.nombreMateria,
+            horaBloque: result.horaBloque,
+            docenteTitularNombre: result.docenteTitularNombre,
+            descripcion: result.descripcion,
+            fecha: result.fecha,
+            horaEvento: result.horaEvento,
+            targets: result.targets,
+            subscriptions: result.subscriptions,
+            author,
+          });
+        }
+      );
+
+      return res.status(202).json({
+        ...basePayload,
+        queued: true,
+        mensaje: `Hora libre registrada en auditoría, enviada a la bandeja de ${result.targets.length} representante(s) y encolada por Web Push para ${result.subscriptions.length} dispositivo(s).`,
+      });
+    } catch (e: any) {
+      const statusCode = e?.status === 409 ? 409 : 400;
+      return res.status(statusCode).json({
+        error: e?.message || 'Error al notificar hora libre.',
+        ...(e?.code ? { code: e.code } : {}),
+      });
     }
   }
 );
@@ -2478,23 +2579,24 @@ const handleRegistrarAsistenciaBatch = async (req: Request, res: Response) => {
       return res.status(403).json({ error: ownership.reason });
     }
 
-    // Restricción RBAC: Solo Coordinación o Dirección pueden justificar inasistencias o registrar reposos médicos
+    // Restricción RBAC: Los docentes (titulares y suplentes) pueden marcar "Justificado" en el pase de lista,
+    // pero "Reposo Médico" sigue reservado exclusivamente a Coordinación / Dirección.
     if (req.user?.rol === 'docente' || req.user?.rol === 'docente_suplente') {
       const existingDayRecords = await db.getAsistencia({
         idMateria: Number(idMateria),
         fecha,
       });
       const existingByStudent = new Map(existingDayRecords.map((r) => [r.idEstudiante, r]));
-      const unauthorizedJustifications = (
+      const unauthorizedMedicalLeaves = (
         records as Array<{ idEstudiante: number; estado: EstadoAsistencia }>
       ).filter((r) => {
-        if (r.estado !== 'Justificado' && r.estado !== 'Reposo Médico') return false;
+        if (r.estado !== 'Reposo Médico') return false;
         const existing = existingByStudent.get(Number(r.idEstudiante));
-        // Permitir únicamente reenviar el mismo estado si ya fue bloqueado/validado previamente por Coordinación
-        return !existing || existing.estado !== r.estado;
+        // Permitir únicamente conservar el mismo estado si ya fue validado previamente por Coordinación
+        return !existing || existing.estado !== 'Reposo Médico';
       });
 
-      if (unauthorizedJustifications.length > 0) {
+      if (unauthorizedMedicalLeaves.length > 0) {
         await db.logAuditEvent({
           ...getAuditAuthorFromReq(req),
           accion: 'INTENTO_JUSTIFICACION_ASISTENCIA_DENEGADO',
@@ -2505,12 +2607,12 @@ const handleRegistrarAsistenciaBatch = async (req: Request, res: Response) => {
             fecha,
             rolPresente: req.user.rol,
             motivo:
-              'Un docente intentó registrar estados Justificado o Reposo Médico sin permisos de Coordinación.',
+              'Un docente intentó registrar estado Reposo Médico sin permisos de Coordinación.',
           },
         });
         return res.status(403).json({
           error:
-            'Acceso denegado: Solo los roles de Coordinador o Director pueden emitir justificaciones o registrar reposos médicos.',
+            'Acceso denegado: Solo los roles de Coordinador o Director pueden registrar reposos médicos con soporte.',
           code: 'FORBIDDEN_JUSTIFICATION_ROLE',
         });
       }
