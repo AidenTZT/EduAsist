@@ -201,6 +201,8 @@ export async function fetchAuthMe(): Promise<AuthMeResponse> {
     const res = await apiFetch<AuthMeResponse>('/auth/me');
     if (!res.authenticated) {
       setStoredToken(null);
+    } else if (res.token) {
+      setStoredToken(res.token);
     }
     return res;
   } catch {
@@ -1084,16 +1086,19 @@ export async function unsubscribeFromPushNotifications(endpoint: string): Promis
   });
 }
 
-export async function sendTestPushNotification(): Promise<{
+export async function sendTestPushNotification(currentEndpoint?: string): Promise<{
   success: boolean;
   sent: number;
   failed: number;
   totalDevices: number;
   expiredRemoved: number;
+  expiredEndpoints?: string[];
+  currentEndpointExpired?: boolean;
   message: string;
 }> {
   return apiFetch('/push/test', {
     method: 'POST',
+    body: JSON.stringify(currentEndpoint ? { currentEndpoint } : {}),
   });
 }
 

@@ -84,7 +84,12 @@ declare global {
   }
 }
 
+export const STAFF_SESSION_MS = 8 * 60 * 60 * 1000;
+export const REP_SESSION_MS = 14 * 24 * 60 * 60 * 1000;
+export const REP_SLIDING_REFRESH_THRESHOLD_MS = 7 * 24 * 60 * 60 * 1000;
+
 export function generateToken(payload: AuthTokenPayload): string {
+  const expiresIn = payload.type === 'representante' ? '14d' : '8h';
   return jwt.sign(
     {
       userId: payload.userId,
@@ -93,16 +98,27 @@ export function generateToken(payload: AuthTokenPayload): string {
       type: payload.type,
     },
     JWT_SECRET,
-    { expiresIn: '8h' }
+    { expiresIn }
   );
 }
 
-export function verifyToken(token: string): AuthTokenPayload | null {
+export function verifyToken(
+  token: string
+): (AuthTokenPayload & { exp?: number; iat?: number }) | null {
   try {
-    return jwt.verify(token, JWT_SECRET) as AuthTokenPayload;
+    return jwt.verify(token, JWT_SECRET) as AuthTokenPayload & { exp?: number; iat?: number };
   } catch {
     return null;
   }
+}
+
+export function shouldRefreshTokenSliding(
+  decoded: { exp?: number } | null | undefined,
+  thresholdMs: number = REP_SLIDING_REFRESH_THRESHOLD_MS
+): boolean {
+  if (!decoded?.exp) return false;
+  const remainingMs = decoded.exp * 1000 - Date.now();
+  return remainingMs > 0 && remainingMs < thresholdMs;
 }
 
 function buildCookieOptions(isHttps: boolean, overrides?: Partial<CookieOptions>): CookieOptions {
@@ -116,11 +132,11 @@ function buildCookieOptions(isHttps: boolean, overrides?: Partial<CookieOptions>
   } as CookieOptions;
 }
 
-export function setAuthCookie(res: Response, token: string): void {
+export function setAuthCookie(res: Response, token: string, maxAgeMs: number = STAFF_SESSION_MS): void {
   const req = (res as any).req as Request | undefined;
   const isHttps = req ? req.secure || req.headers['x-forwarded-proto'] === 'https' : true;
 
-  res.cookie(AUTH_COOKIE_NAME, token, buildCookieOptions(isHttps, { maxAge: 8 * 60 * 60 * 1000 }));
+  res.cookie(AUTH_COOKIE_NAME, token, buildCookieOptions(isHttps, { maxAge: maxAgeMs }));
 }
 
 export function clearAuthCookie(res: Response): void {
@@ -288,7 +304,15 @@ export function verifySameOriginForCookieMutations(
     .trim()
     .toLowerCase();
 
-  if (hasAuthCookie && !hasBearer && fetchSite !== 'same-origin') {
+  const rawRequestedWith = req.headers['x-requested-with'];
+  const requestedWith = (Array.isArray(rawRequestedWith) ? rawRequestedWith[0] : rawRequestedWith || '')
+    .trim();
+  const isSwPushSubscribe =
+    req.path === '/push/subscribe' &&
+    requestedWith === 'EduAsist-SW' &&
+    fetchSite !== 'cross-site';
+
+  if (hasAuthCookie && !hasBearer && fetchSite !== 'same-origin' && !isSwPushSubscribe) {
     res.status(403).json({
       error: 'Solicitud rechazada: se requiere cabecera Origin/Referer válida o contexto same-origin para mutaciones con cookie.',
       code: 'CSRF_ORIGIN_REQUIRED',
@@ -360,6 +384,7 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
       req.user = user;
     } else if (decoded.type === 'representante') {
       let rep = await getRepresentanteById(decoded.userId);
+      let needsCookieRefresh = false;
       if (!rep && decoded.emailOrCedula) {
         const reps = await getRepresentantes();
         rep =
@@ -370,14 +395,10 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
               (r.usuario && r.usuario.trim().toLowerCase() === decoded.emailOrCedula.trim().toLowerCase())
           ) || null;
         if (rep && rep.activo !== false) {
-          const refreshedToken = generateToken({
-            userId: rep.idRepresentante,
-            emailOrCedula: rep.cedula,
-            rol: 'representante',
-            type: 'representante',
-          });
-          setAuthCookie(res, refreshedToken);
+          needsCookieRefresh = true;
         }
+      } else if (rep && rep.activo !== false && shouldRefreshTokenSliding(decoded)) {
+        needsCookieRefresh = true;
       }
 
       if (!rep) {
@@ -394,6 +415,16 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
           error: 'Su cuenta de representante se encuentra inactiva. Contacte al plantel.',
           code: 'USER_INACTIVE',
         });
+      }
+
+      if (needsCookieRefresh) {
+        const refreshedToken = generateToken({
+          userId: rep.idRepresentante,
+          emailOrCedula: rep.cedula,
+          rol: 'representante',
+          type: 'representante',
+        });
+        setAuthCookie(res, refreshedToken, REP_SESSION_MS);
       }
 
       req.representante = rep;

@@ -6208,9 +6208,10 @@ export async function getPushSubscriptionStatusForRep(
     (s) => s.activa && s.idRepresentante === repId
   );
   const cleanEndpoint = endpoint?.trim() || '';
-  const currentEndpointActive = cleanEndpoint
-    ? activeForRep.some((s) => s.endpoint === cleanEndpoint)
-    : false;
+  const matchingActiveSub = cleanEndpoint
+    ? activeForRep.find((s) => s.endpoint === cleanEndpoint)
+    : undefined;
+  const currentEndpointActive = Boolean(matchingActiveSub);
   const otherAccountsOnEndpoint = cleanEndpoint
     ? new Set(
         db.pushSubscriptions
@@ -6218,6 +6219,23 @@ export async function getPushSubscriptionStatusForRep(
           .map((s) => s.idRepresentante)
       ).size
     : 0;
+
+  // Refresco ligero de lastUsed (como máximo una escritura cada 24h por dispositivo activo)
+  if (matchingActiveSub) {
+    const refMs = Date.parse(matchingActiveSub.lastUsed || matchingActiveSub.createdAt || '');
+    const staleThresholdMs = 24 * 60 * 60 * 1000;
+    if (Number.isNaN(refMs) || Date.now() - refMs > staleThresholdMs) {
+      const nowIso = new Date().toISOString();
+      void withWriteLock((draftDb) => {
+        for (let i = 0; i < draftDb.pushSubscriptions.length; i++) {
+          const item = draftDb.pushSubscriptions[i];
+          if (item.activa && item.idRepresentante === repId && item.endpoint === cleanEndpoint) {
+            draftDb.pushSubscriptions[i] = { ...item, lastUsed: nowIso };
+          }
+        }
+      }).catch(() => {});
+    }
+  }
 
   return {
     activeDevices: activeForRep.length,
@@ -7698,6 +7716,8 @@ export async function limpiarDatosAntiguos(
     const pushToKeep: PushSubscriptionRecord[] = [];
     let pushEliminadas = 0;
 
+    const extremeActivePushCutoffMs = nowMs - Math.max(diasRetencionPush, 365) * 86_400_000;
+
     for (const sub of db.pushSubscriptions) {
       if (!limpiarPush) {
         pushToKeep.push(sub);
@@ -7705,10 +7725,12 @@ export async function limpiarDatosAntiguos(
       }
       const refDateStr = sub.lastUsed || sub.createdAt;
       const refMs = refDateStr ? Date.parse(refDateStr) : NaN;
-      const isStale = !Number.isNaN(refMs) && refMs < pushCutoffMs;
+      const isInactiveStale = !sub.activa && !Number.isNaN(refMs) && refMs < pushCutoffMs;
+      const isExtremeAbandonedActive =
+        Boolean(sub.activa) && !Number.isNaN(refMs) && refMs < extremeActivePushCutoffMs;
 
-      // Respetar siempre el umbral de retención en días incluso si activa === false
-      if (isStale) {
+      // Proteger suscripciones activas recientes; purgar solo inactivas vencidas o inactividad extrema (>=365d)
+      if (isInactiveStale || isExtremeAbandonedActive) {
         pushEliminadas++;
       } else {
         pushToKeep.push(sub);

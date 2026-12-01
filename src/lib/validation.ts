@@ -51,3 +51,59 @@ export function isValidCedula(cedula: string): boolean {
   const digits = cedula.replace(/\D/g, '');
   return digits.length >= 6 && digits.length <= 9;
 }
+
+export const MAX_PHONE_DIGITS = 11;
+export const PHONE_ALLOWED_CHARS_REGEX = /^[0-9\s+\-().]+$/;
+
+export function extractPhoneDigits(value: string): string {
+  return String(value || '').replace(/\D+/g, '');
+}
+
+/**
+ * Filtra la entrada del teléfono a solo dígitos numéricos y la limita a máximo 11 dígitos.
+ * Indica si se superó el límite de 11 dígitos o si se ingresaron caracteres no válidos.
+ */
+export function sanitizePhoneDigitsInput(rawValue: string): {
+  value: string;
+  truncated: boolean;
+  hadInvalidChars: boolean;
+} {
+  const raw = String(rawValue || '');
+  const hadInvalidChars = /[^0-9\s+\-().]/.test(raw);
+  const digits = raw.replace(/\D+/g, '');
+  const truncated = digits.length > MAX_PHONE_DIGITS;
+  return {
+    value: digits.slice(0, MAX_PHONE_DIGITS),
+    truncated,
+    hadInvalidChars,
+  };
+}
+
+export function validatePhoneMax11Digits(value: string): { valid: boolean; error?: string } {
+  const trimmed = String(value || '').trim();
+  if (!trimmed) {
+    return { valid: true };
+  }
+  if (!PHONE_ALLOWED_CHARS_REGEX.test(trimmed)) {
+    return {
+      valid: false,
+      error:
+        'El teléfono solo puede contener dígitos y separadores válidos (+, -, espacios, paréntesis o puntos).',
+    };
+  }
+  const digits = extractPhoneDigits(trimmed);
+  if (digits.length === 0) {
+    return {
+      valid: false,
+      error: 'Ingrese un número de teléfono válido (máximo 11 dígitos).',
+    };
+  }
+  if (digits.length > MAX_PHONE_DIGITS) {
+    return {
+      valid: false,
+      error: 'El número de teléfono debe tener máximo 11 dígitos.',
+    };
+  }
+  return { valid: true };
+}
+

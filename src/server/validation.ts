@@ -6,6 +6,39 @@ import { z, ZodError, type ZodSchema } from 'zod';
 // Regex estricto para validar nombres y apellidos venezolanos sin números
 export const NAME_REGEX = /^[A-Za-zÁÉÍÓÚáéíóúÑñÄËÏÖÜäëïöü\s'-]+$/;
 export const TIME_24H_REGEX = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
+export const MAX_PHONE_DIGITS = 11;
+export const PHONE_ALLOWED_CHARS_REGEX = /^[0-9\s+\-().]+$/;
+
+export const optionalPhoneSchema = z
+  .string()
+  .trim()
+  .optional()
+  .nullable()
+  .superRefine((val, ctx) => {
+    if (val === undefined || val === null || val === '') return;
+    if (!PHONE_ALLOWED_CHARS_REGEX.test(val)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message:
+          'El teléfono solo puede contener dígitos y separadores válidos (+, -, espacios, paréntesis o puntos).',
+      });
+      return;
+    }
+    const digits = val.replace(/\D+/g, '');
+    if (digits.length === 0) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Ingrese un número de teléfono válido (máximo 11 dígitos).',
+      });
+      return;
+    }
+    if (digits.length > MAX_PHONE_DIGITS) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'El número de teléfono debe tener máximo 11 dígitos.',
+      });
+    }
+  });
 
 const emptyToUndefined = (val: unknown) =>
   typeof val === 'string' && val.trim() === '' ? undefined : val;
@@ -56,7 +89,7 @@ export const createStaffUserSchema = z.object({
     .min(2, 'Los apellidos deben tener al menos 2 caracteres')
     .regex(NAME_REGEX, 'Los apellidos no pueden contener números ni caracteres especiales no permitidos'),
   cedula: z.string().trim().optional().nullable(),
-  telefono: z.string().trim().optional().nullable(),
+  telefono: optionalPhoneSchema,
   rol: z.enum(['director', 'coordinador', 'coordinador_seccional', 'docente', 'docente_suplente']),
   cargo: z
     .string()
@@ -92,7 +125,7 @@ export const updateStaffUserSchema = z.object({
     .regex(NAME_REGEX, 'Los apellidos no pueden contener números')
     .optional(),
   cedula: z.string().trim().optional().nullable(),
-  telefono: z.string().trim().optional().nullable(),
+  telefono: optionalPhoneSchema,
   rol: z.enum(['director', 'coordinador', 'coordinador_seccional', 'docente', 'docente_suplente']).optional(),
   cargo: z
     .string()
@@ -125,7 +158,7 @@ export const createRepresentanteSchema = z.object({
     .trim()
     .min(2, 'Los apellidos son obligatorios')
     .regex(NAME_REGEX, 'Los apellidos no pueden contener números'),
-  telefono: z.string().trim().optional().nullable(),
+  telefono: optionalPhoneSchema,
   email: z.string().trim().email('Formato de correo inválido'),
   password: z.string().min(6, 'La contraseña debe tener al menos 6 caracteres').optional().or(z.literal('')),
   activo: z.boolean().optional(),
@@ -153,7 +186,7 @@ export const updateRepresentanteSchema = z.object({
     .min(2)
     .regex(NAME_REGEX, 'Los apellidos no pueden contener números')
     .optional(),
-  telefono: z.string().trim().optional().nullable(),
+  telefono: optionalPhoneSchema,
   email: z.string().trim().email('Formato de correo inválido').optional(),
   password: z.string().min(6, 'La contraseña debe tener al menos 6 caracteres').optional().or(z.literal('')),
   activo: z.boolean().optional(),
@@ -724,6 +757,13 @@ export const pushRotateSchema = z.object({
 export const pushUnsubscribeSchema = z.object({
   endpoint: z.string().trim().url('Endpoint de suscripción push inválido').min(10).max(2048),
 });
+
+export const pushTestSchema = z
+  .object({
+    currentEndpoint: z.string().trim().url('Endpoint actual inválido').max(2048).optional(),
+  })
+  .optional()
+  .default({});
 
 export const updateHorariosConfigSchema = z
   .object({

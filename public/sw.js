@@ -197,12 +197,129 @@ self.addEventListener('notificationclick', (event) => {
   );
 });
 
+const SW_PUSH_DB_NAME = 'eduasist-sw-db';
+const SW_PUSH_STORE_NAME = 'push_meta';
+
+function openSwPushDb() {
+  return new Promise((resolve, reject) => {
+    if (typeof indexedDB === 'undefined') {
+      reject(new Error('IndexedDB unavailable'));
+      return;
+    }
+    const req = indexedDB.open(SW_PUSH_DB_NAME, 1);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(SW_PUSH_STORE_NAME)) {
+        db.createObjectStore(SW_PUSH_STORE_NAME);
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error || new Error('IndexedDB open error'));
+  });
+}
+
+async function readSwPushMeta(key) {
+  try {
+    const db = await openSwPushDb();
+    return await new Promise((resolve) => {
+      const tx = db.transaction(SW_PUSH_STORE_NAME, 'readonly');
+      const store = tx.objectStore(SW_PUSH_STORE_NAME);
+      const req = store.get(key);
+      req.onsuccess = () => resolve(req.result || null);
+      req.onerror = () => resolve(null);
+      tx.oncomplete = () => db.close();
+      tx.onabort = () => db.close();
+    });
+  } catch {
+    return null;
+  }
+}
+
+async function writeSwPushMeta(key, value) {
+  try {
+    const db = await openSwPushDb();
+    await new Promise((resolve) => {
+      const tx = db.transaction(SW_PUSH_STORE_NAME, 'readwrite');
+      const store = tx.objectStore(SW_PUSH_STORE_NAME);
+      if (value === null || value === undefined) {
+        store.delete(key);
+      } else {
+        store.put(value, key);
+      }
+      tx.oncomplete = () => {
+        db.close();
+        resolve();
+      };
+      tx.onerror = () => {
+        db.close();
+        resolve();
+      };
+      tx.onabort = () => {
+        db.close();
+        resolve();
+      };
+    });
+  } catch {
+    // Ignorar si IndexedDB no está disponible
+  }
+}
+
+async function notifyWindowClientsPushChanged(detail) {
+  try {
+    const windowClients = await self.clients.matchAll({
+      type: 'window',
+      includeUncontrolled: true,
+    });
+    for (const client of windowClients) {
+      client.postMessage({
+        type: 'EDUASIST_PUSH_SUBSCRIPTION_CHANGED',
+        ...detail,
+      });
+    }
+  } catch {
+    // Ignorar errores al notificar ventanas
+  }
+}
+
+self.addEventListener('message', (event) => {
+  const data = event.data;
+  if (!data || typeof data !== 'object') return;
+  if (data.type === 'EDUASIST_SYNC_SW_SUB_META' && data.subscription?.endpoint) {
+    event.waitUntil(
+      Promise.all([
+        writeSwPushMeta('last_sub', {
+          endpoint: data.subscription.endpoint,
+          keys: data.subscription.keys || null,
+          updatedAt: Date.now(),
+        }),
+        writeSwPushMeta('pending_rotation', null),
+      ])
+    );
+  } else if (data.type === 'EDUASIST_CLEAR_SW_SUB_META') {
+    event.waitUntil(
+      Promise.all([
+        writeSwPushMeta('last_sub', null),
+        writeSwPushMeta('pending_rotation', null),
+      ])
+    );
+  }
+});
+
 self.addEventListener('pushsubscriptionchange', (event) => {
   event.waitUntil(
     (async () => {
+      let synced = false;
+      let nextEndpoint = null;
+
       try {
         const oldSub = event.oldSubscription;
-        const oldJson = oldSub && typeof oldSub.toJSON === 'function' ? oldSub.toJSON() : null;
+        let oldJson = oldSub && typeof oldSub.toJSON === 'function' ? oldSub.toJSON() : null;
+        if (!oldJson?.endpoint || !oldJson?.keys?.p256dh || !oldJson?.keys?.auth) {
+          const cachedOld = await readSwPushMeta('last_sub');
+          if (cachedOld?.endpoint && cachedOld?.keys?.p256dh && cachedOld?.keys?.auth) {
+            oldJson = cachedOld;
+          }
+        }
 
         let newSub = event.newSubscription;
         if (!newSub) {
@@ -213,9 +330,17 @@ self.addEventListener('pushsubscriptionchange', (event) => {
 
           if (!applicationServerKey) {
             const res = await fetch('/api/push/vapid-public-key');
-            if (!res.ok) return;
+            if (!res.ok) {
+              await writeSwPushMeta('pending_rotation', { endpoint: null, at: Date.now() });
+              await notifyWindowClientsPushChanged({ synced: false, endpoint: null });
+              return;
+            }
             const { publicKey } = await res.json();
-            if (!publicKey) return;
+            if (!publicKey) {
+              await writeSwPushMeta('pending_rotation', { endpoint: null, at: Date.now() });
+              await notifyWindowClientsPushChanged({ synced: false, endpoint: null });
+              return;
+            }
 
             const padding = '='.repeat((4 - (publicKey.length % 4)) % 4);
             const base64 = (publicKey + padding).replace(/-/g, '+').replace(/_/g, '/');
@@ -235,6 +360,8 @@ self.addEventListener('pushsubscriptionchange', (event) => {
 
         const subJson = newSub.toJSON();
         if (!subJson.endpoint || !subJson.keys?.p256dh || !subJson.keys?.auth) {
+          await writeSwPushMeta('pending_rotation', { endpoint: null, at: Date.now() });
+          await notifyWindowClientsPushChanged({ synced: false, endpoint: null });
           return;
         }
 
@@ -245,13 +372,22 @@ self.addEventListener('pushsubscriptionchange', (event) => {
             auth: subJson.keys.auth,
           },
         };
+        nextEndpoint = newSubscriptionPayload.endpoint;
 
-        // Intentar rotación criptográfica segura usando las llaves previas (funciona aun si la cookie JWT expiró)
+        await writeSwPushMeta('last_sub', {
+          ...newSubscriptionPayload,
+          updatedAt: Date.now(),
+        });
+
+        // 1. Intentar rotación criptográfica segura usando las llaves previas (funciona aun si la cookie JWT expiró)
         if (oldJson?.endpoint && oldJson.keys?.p256dh && oldJson.keys?.auth) {
           const rotateRes = await fetch('/api/push/rotate', {
             method: 'POST',
             credentials: 'include',
-            headers: { 'Content-Type': 'application/json' },
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Requested-With': 'EduAsist-SW',
+            },
             body: JSON.stringify({
               oldEndpoint: oldJson.endpoint,
               oldKeys: {
@@ -262,20 +398,42 @@ self.addEventListener('pushsubscriptionchange', (event) => {
             }),
           });
           if (rotateRes.ok) {
-            return;
+            synced = true;
           }
         }
 
-        // Respaldo con sesión activa
-        await fetch('/api/push/subscribe', {
-          method: 'POST',
-          credentials: 'include',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(newSubscriptionPayload),
-        });
+        // 2. Respaldo con sesión activa si oldSubscription fue null o no coincidió
+        if (!synced) {
+          const subRes = await fetch('/api/push/subscribe', {
+            method: 'POST',
+            credentials: 'include',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Requested-With': 'EduAsist-SW',
+            },
+            body: JSON.stringify(newSubscriptionPayload),
+          });
+          if (subRes.ok) {
+            synced = true;
+          }
+        }
       } catch {
-        // Ignorar si no hay red o sesión; el cliente re-sincronizará al abrir o enfocar el portal
+        synced = false;
       }
+
+      if (synced) {
+        await writeSwPushMeta('pending_rotation', null);
+      } else {
+        await writeSwPushMeta('pending_rotation', {
+          endpoint: nextEndpoint,
+          at: Date.now(),
+        });
+      }
+
+      await notifyWindowClientsPushChanged({
+        synced,
+        endpoint: nextEndpoint,
+      });
     })()
   );
 });

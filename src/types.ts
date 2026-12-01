@@ -474,6 +474,7 @@ export interface AuthMeResponse {
   authenticated: boolean;
   type?: 'staff' | 'representante';
   redirectPortal?: 'staff' | 'representante';
+  token?: string;
   user?: Usuario;
   representante?: Representante;
 }

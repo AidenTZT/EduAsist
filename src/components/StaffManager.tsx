@@ -39,7 +39,14 @@ import {
   toggleSuplencia,
   deleteSuplencia,
 } from '../lib/api.ts';
-import { isValidCedula, validateNoNumbersInName } from '../lib/validation.ts';
+import {
+  isValidCedula,
+  validateNoNumbersInName,
+  MAX_PHONE_DIGITS,
+  extractPhoneDigits,
+  sanitizePhoneDigitsInput,
+  validatePhoneMax11Digits,
+} from '../lib/validation.ts';
 import { formatCedula, getDefaultCargoForRol, resolveUserCargo } from '../lib/utils.ts';
 import { ReloadTableButton } from './ReloadTableButton.tsx';
 
@@ -347,6 +354,10 @@ export const StaffManager: React.FC<StaffManagerProps> = ({
       cedulaTrim.length > 0 && !isValidCedula(cedulaTrim)
         ? 'Ingrese una cédula válida (6 a 9 dígitos, ej: V-11234567).'
         : '';
+    const telefonoCheck = validatePhoneMax11Digits(form.telefono);
+    const telefonoErr = telefonoCheck.valid
+      ? ''
+      : telefonoCheck.error || 'El número de teléfono debe tener máximo 11 dígitos.';
     const usuarioTrim = form.usuario.trim();
     const usuarioErr =
       usuarioTrim.length > 0 && usuarioTrim.length < 3
@@ -371,6 +382,7 @@ export const StaffManager: React.FC<StaffManagerProps> = ({
       !nombreCheck.valid ||
       !apellidosCheck.valid ||
       cedulaErr ||
+      telefonoErr ||
       usuarioErr ||
       passwordErr ||
       anosErr ||
@@ -380,6 +392,7 @@ export const StaffManager: React.FC<StaffManagerProps> = ({
         nombre: nombreCheck.error || '',
         apellidos: apellidosCheck.error || '',
         cedula: cedulaErr,
+        telefono: telefonoErr,
         usuario: usuarioErr,
         password: passwordErr,
         anosAsignados: anosErr,
@@ -906,14 +919,53 @@ export const StaffManager: React.FC<StaffManagerProps> = ({
                   )}
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Teléfono</label>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                      Teléfono
+                    </label>
+                    <span
+                      className={`text-[10px] font-medium ${
+                        extractPhoneDigits(form.telefono).length > MAX_PHONE_DIGITS
+                          ? 'text-rose-600 dark:text-rose-400'
+                          : 'text-slate-400 dark:text-slate-500'
+                      }`}
+                    >
+                      Máx. {MAX_PHONE_DIGITS} dígitos ({extractPhoneDigits(form.telefono).length}/{MAX_PHONE_DIGITS})
+                    </span>
+                  </div>
                   <input
-                    type="text"
-                    placeholder="Ej: +58 414 1112233"
+                    type="tel"
+                    inputMode="numeric"
+                    placeholder="Ej: 04141112233"
                     value={form.telefono}
-                    onChange={(e) => setForm({ ...form, telefono: e.target.value })}
-                    className="w-full bg-slate-50 dark:bg-[#181818] border border-slate-200 dark:border-[#27272A] text-slate-900 dark:text-[#F4F4F5] rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                    onChange={(e) => {
+                      const sanitized = sanitizePhoneDigitsInput(e.target.value);
+                      setForm({ ...form, telefono: sanitized.value });
+                      if (sanitized.truncated) {
+                        setValidationErrors((prev) => ({
+                          ...prev,
+                          telefono: 'El número de teléfono debe tener máximo 11 dígitos.',
+                        }));
+                      } else if (sanitized.hadInvalidChars) {
+                        setValidationErrors((prev) => ({
+                          ...prev,
+                          telefono: 'Solo se permiten dígitos numéricos (máximo 11 dígitos).',
+                        }));
+                      } else if (validationErrors.telefono) {
+                        setValidationErrors((prev) => ({ ...prev, telefono: '' }));
+                      }
+                    }}
+                    className={`w-full bg-slate-50 dark:bg-[#181818] border rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 ${
+                      validationErrors.telefono
+                        ? 'border-rose-400 bg-rose-50 text-rose-900 dark:bg-rose-950/40 dark:text-rose-200 focus:ring-rose-500'
+                        : 'border-slate-200 dark:border-[#27272A] text-slate-900 dark:text-[#F4F4F5] focus:ring-indigo-500'
+                    }`}
                   />
+                  {validationErrors.telefono && (
+                    <p className="text-[11px] text-rose-600 dark:text-rose-400 mt-1 font-semibold">
+                      {validationErrors.telefono}
+                    </p>
+                  )}
                 </div>
               </div>
 

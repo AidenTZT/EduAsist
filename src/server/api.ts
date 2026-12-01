@@ -15,6 +15,8 @@ import {
   isCoordinadorSeccional,
   getCoordinadorSeccionalAnos,
   assertCoordinadorSeccionalAno,
+  REP_SESSION_MS,
+  shouldRefreshTokenSliding,
 } from './auth.ts';
 import {
   validateBody,
@@ -40,6 +42,7 @@ import {
   pushSubscriptionSchema,
   pushRotateSchema,
   pushUnsubscribeSchema,
+  pushTestSchema,
   updateHorariosConfigSchema,
   triggerMilestonePushSchema,
   promoverEstudiantesSchema,
@@ -360,7 +363,7 @@ apiRouter.post(
         rol: 'representante',
         type: 'representante',
       });
-      setAuthCookie(res, token);
+      setAuthCookie(res, token, REP_SESSION_MS);
 
       await db.logAuditEvent({
         idUsuario: attempt.representante.idRepresentante,
@@ -426,10 +429,21 @@ apiRouter.get('/auth/me', async (req: Request, res: Response) => {
         clearAuthCookie(res);
         return res.json({ authenticated: false });
       }
+      let refreshedToken: string | undefined;
+      if (shouldRefreshTokenSliding(decoded)) {
+        refreshedToken = generateToken({
+          userId: rep.idRepresentante,
+          emailOrCedula: rep.cedula,
+          rol: 'representante',
+          type: 'representante',
+        });
+        setAuthCookie(res, refreshedToken, REP_SESSION_MS);
+      }
       return res.json({
         authenticated: true,
         type: 'representante',
         redirectPortal: 'representante',
+        ...(refreshedToken ? { token: refreshedToken } : {}),
         representante: rep,
       });
     }
@@ -3580,38 +3594,50 @@ apiRouter.post(
   }
 );
 
-apiRouter.post('/push/test', requireAuth, async (req: Request, res: Response) => {
-  if (req.authType !== 'representante' || !req.representante) {
-    return res.status(403).json({
-      error: 'Solo representantes autenticados pueden probar alertas push.',
-    });
-  }
-  try {
-    const subs = await db.getPushSubscriptionsForRep(req.representante.idRepresentante);
-    if (subs.length === 0) {
-      return res.status(400).json({
-        error: 'No hay dispositivos suscritos para este representante. Active las alertas push primero.',
+apiRouter.post(
+  '/push/test',
+  requireAuth,
+  validateBody(pushTestSchema),
+  async (req: Request, res: Response) => {
+    if (req.authType !== 'representante' || !req.representante) {
+      return res.status(403).json({
+        error: 'Solo representantes autenticados pueden probar alertas push.',
       });
     }
+    try {
+      const subs = await db.getPushSubscriptionsForRep(req.representante.idRepresentante);
+      if (subs.length === 0) {
+        return res.status(400).json({
+          error: 'No hay dispositivos suscritos para este representante. Active las alertas push primero.',
+        });
+      }
 
-    const repNombre = `${req.representante.nombres} ${req.representante.apellidos}`.trim();
-    const result = await sendTestPushToSubscriptions(subs, repNombre, getAuditAuthorFromReq(req));
+      const currentEndpoint =
+        typeof req.body?.currentEndpoint === 'string' ? req.body.currentEndpoint.trim() : '';
+      const repNombre = `${req.representante.nombres} ${req.representante.apellidos}`.trim();
+      const result = await sendTestPushToSubscriptions(subs, repNombre, getAuditAuthorFromReq(req));
+      const currentEndpointExpired = currentEndpoint
+        ? result.expiredEndpoints.includes(currentEndpoint)
+        : false;
 
-    res.json({
-      success: result.sent > 0,
-      sent: result.sent,
-      failed: result.failed,
-      totalDevices: subs.length,
-      expiredRemoved: result.metrics.eliminados410,
-      message:
-        result.sent > 0
-          ? `Notificación de prueba enviada a ${result.sent} dispositivo(s).`
-          : `No se pudo entregar la notificación de prueba${result.lastError ? `: ${result.lastError}` : '.'}`,
-    });
-  } catch (e: any) {
-    sendInternalError(res, 'POST /push/test', e, 'Error al enviar notificación de prueba.');
+      res.json({
+        success: result.sent > 0,
+        sent: result.sent,
+        failed: result.failed,
+        totalDevices: subs.length,
+        expiredRemoved: result.metrics.eliminados410,
+        expiredEndpoints: result.expiredEndpoints,
+        currentEndpointExpired,
+        message:
+          result.sent > 0
+            ? `Notificación de prueba enviada a ${result.sent} dispositivo(s).`
+            : `No se pudo entregar la notificación de prueba${result.lastError ? `: ${result.lastError}` : '.'}`,
+      });
+    } catch (e: any) {
+      sendInternalError(res, 'POST /push/test', e, 'Error al enviar notificación de prueba.');
+    }
   }
-});
+);
 
 apiRouter.get(
   '/push/milestones/status',

@@ -65,6 +65,12 @@ import {
   markTodasNotificacionesLeidas,
 } from '../lib/api.ts';
 import { formatCedula, formatDateEs, formatTime, getLocalNowTimeHHMMSS } from '../lib/utils.ts';
+import {
+  MAX_PHONE_DIGITS,
+  extractPhoneDigits,
+  sanitizePhoneDigitsInput,
+  validatePhoneMax11Digits,
+} from '../lib/validation.ts';
 import { generateStudentAttendancePDF } from '../lib/pdfGenerator.ts';
 import { InstallPWAButton } from './InstallPWAButton.tsx';
 
@@ -128,6 +134,106 @@ async function waitForActiveServiceWorker(
           reject(err);
         }
       });
+  });
+}
+
+type PushSyncState = 'checking' | 'active' | 'inactive' | 'error';
+
+const REP_PUSH_BINDING_STORAGE_KEY = 'eduasist_push_rep_binding';
+
+interface LocalRepPushBinding {
+  endpoint: string;
+  updatedAt: number;
+}
+
+function readLocalRepPushBindingsMap(): Record<string, LocalRepPushBinding> {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return {};
+    const raw = window.localStorage.getItem(REP_PUSH_BINDING_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function readLocalRepPushBinding(repId: number): LocalRepPushBinding | null {
+  const map = readLocalRepPushBindingsMap();
+  const entry = map[String(repId)];
+  if (!entry || typeof entry.endpoint !== 'string' || !entry.endpoint) return null;
+  return entry;
+}
+
+function writeLocalRepPushBinding(repId: number, endpoint: string): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage || !endpoint) return;
+    const map = readLocalRepPushBindingsMap();
+    map[String(repId)] = { endpoint, updatedAt: Date.now() };
+    window.localStorage.setItem(REP_PUSH_BINDING_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // Ignorar si localStorage no está disponible
+  }
+}
+
+function clearLocalRepPushBinding(repId: number): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    const map = readLocalRepPushBindingsMap();
+    if (!(String(repId) in map)) return;
+    delete map[String(repId)];
+    window.localStorage.setItem(REP_PUSH_BINDING_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // Ignorar si localStorage no está disponible
+  }
+}
+
+function postSwPushMessage(
+  registration: ServiceWorkerRegistration | undefined | null,
+  payload: Record<string, unknown>
+): void {
+  try {
+    if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+    const targets = new Set<ServiceWorker>();
+    if (registration?.active) targets.add(registration.active);
+    if (registration?.waiting) targets.add(registration.waiting);
+    if (registration?.installing) targets.add(registration.installing);
+    if (navigator.serviceWorker.controller) targets.add(navigator.serviceWorker.controller);
+    targets.forEach((worker) => {
+      try {
+        worker.postMessage(payload);
+      } catch {
+        // Ignorar errores al enviar mensajes al SW
+      }
+    });
+  } catch {
+    // Ignorar
+  }
+}
+
+function syncSwPushMeta(
+  registration: ServiceWorkerRegistration | undefined | null,
+  subscription: PushSubscription | null
+): void {
+  if (!subscription) return;
+  try {
+    const subJson = subscription.toJSON();
+    if (!subJson.endpoint) return;
+    postSwPushMessage(registration, {
+      type: 'EDUASIST_SYNC_SW_SUB_META',
+      subscription: {
+        endpoint: subJson.endpoint,
+        keys: subJson.keys || null,
+      },
+    });
+  } catch {
+    // Ignorar
+  }
+}
+
+function clearSwPushMeta(registration: ServiceWorkerRegistration | undefined | null): void {
+  postSwPushMessage(registration, {
+    type: 'EDUASIST_CLEAR_SW_SUB_META',
   });
 }
 
@@ -197,6 +303,7 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
     confirmPassword: '',
   });
   const [savingProfile, setSavingProfile] = useState<boolean>(false);
+  const [profilePhoneError, setProfilePhoneError] = useState<string>('');
   const [profileMessage, setProfileMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   // Web Push & iOS Standalone PWA State (hooks always declared unconditionally at top level)
@@ -219,7 +326,12 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
     if (typeof window === 'undefined') return false;
     return 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
   });
-  const [pushSubscribed, setPushSubscribed] = useState<boolean>(false);
+  const [pushStatusState, setPushStatusState] = useState<PushSyncState>('inactive');
+  const pushSubscribed = pushStatusState === 'active';
+  const [pushPermissionState, setPushPermissionState] = useState<NotificationPermission | 'unsupported'>(() => {
+    if (typeof window === 'undefined' || !('Notification' in window)) return 'unsupported';
+    return Notification.permission;
+  });
   const [pushOtherAccountsOnDevice, setPushOtherAccountsOnDevice] = useState<number>(0);
   const [pushLoading, setPushLoading] = useState<boolean>(false);
   const [pushTesting, setPushTesting] = useState<boolean>(false);
@@ -266,7 +378,7 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
     } else {
       setAuthedRep(null);
       setPortalData(null);
-      setPushSubscribed(false);
+      setPushStatusState('inactive');
       setPushOtherAccountsOnDevice(0);
     }
   }, [initialRepresentante]);
@@ -274,30 +386,43 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
   useEffect(() => {
     let active = true;
     let lastSyncAt = 0;
+    let inFlight = false;
 
     async function syncExistingPushSubscription(force: boolean = false) {
       if (!authedRep) {
         if (active) {
-          setPushSubscribed(false);
+          setPushStatusState('inactive');
           setPushOtherAccountsOnDevice(0);
         }
         return;
       }
       if (!('serviceWorker' in navigator)) {
         if (active) {
-          setPushSubscribed(false);
+          setPushStatusState('inactive');
           setPushOtherAccountsOnDevice(0);
         }
         return;
       }
+
+      if (typeof window !== 'undefined' && 'Notification' in window && active) {
+        setPushPermissionState(Notification.permission);
+      }
+
       const now = Date.now();
       if (!force && now - lastSyncAt < 25_000) {
         return;
       }
-      lastSyncAt = now;
+      if (inFlight) {
+        return;
+      }
+      inFlight = true;
+
+      if (active && pushSupported) {
+        setPushStatusState((prev) => (prev === 'active' ? 'active' : 'checking'));
+      }
 
       try {
-        // Pre-registrar Service Worker y precargar VAPID key para conservar el gesto de usuario en iOS Safari
+        // Pre-registrar Service Worker y esperar activación antes de consultar PushManager
         let registration = await navigator.serviceWorker.getRegistration('/');
         if (!registration) {
           registration = await navigator.serviceWorker.register('/sw.js', { scope: '/' });
@@ -312,24 +437,85 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
               setPrefetchedVapidKey(publicKey);
             }
           } catch {
-            // Ignorar si falla temporalmente
+            // Ignorar temporalmente si falla la precarga de VAPID
           }
         }
 
         if (!pushSupported || !registration?.pushManager) {
           if (active) {
-            setPushSubscribed(false);
+            setPushStatusState('inactive');
             setPushOtherAccountsOnDevice(0);
           }
+          lastSyncAt = Date.now();
           return;
         }
 
+        registration = await waitForActiveServiceWorker(registration, 6000);
+        if (!active) return;
+
+        const currentPermission = Notification.permission;
+        setPushPermissionState(currentPermission);
+
         const existingSub = await registration.pushManager.getSubscription();
-        if (!existingSub || Notification.permission !== 'granted') {
+        const localBinding = readLocalRepPushBinding(authedRep.idRepresentante);
+
+        if (currentPermission !== 'granted') {
           if (active) {
-            setPushSubscribed(false);
+            setPushStatusState('inactive');
+            setPushOtherAccountsOnDevice(0);
+            if (localBinding || existingSub) {
+              setPushFeedback({
+                type: 'error',
+                text:
+                  currentPermission === 'denied'
+                    ? isEmbeddedIframe
+                      ? 'Los permisos de notificaciones están bloqueados en la vista integrada. Abra EduAsist en una pestaña nueva para reactivarlas.'
+                      : 'Las alertas push quedaron bloqueadas en la configuración del navegador. Habilita los permisos de este sitio para volver a recibir notificaciones.'
+                    : 'El permiso de notificaciones del navegador fue restablecido. Pulsa "Activar Alertas Push" para habilitarlo nuevamente.',
+              });
+            }
+          }
+          lastSyncAt = Date.now();
+          return;
+        }
+
+        // Si el navegador perdió la suscripción (ej. rotación sin oldSubscription), recuperar SOLO si este mismo representante la había activado aquí
+        if (!existingSub) {
+          if (localBinding && currentVapidKey) {
+            try {
+              const recoveredSub = await registration.pushManager.subscribe({
+                userVisibleOnly: true,
+                applicationServerKey: urlBase64ToUint8Array(
+                  currentVapidKey
+                ) as unknown as BufferSource,
+              });
+              const subJson = recoveredSub.toJSON();
+              if (subJson.endpoint && subJson.keys?.p256dh && subJson.keys?.auth) {
+                await subscribeToPushNotifications({
+                  endpoint: subJson.endpoint,
+                  keys: { p256dh: subJson.keys.p256dh, auth: subJson.keys.auth },
+                });
+                writeLocalRepPushBinding(authedRep.idRepresentante, subJson.endpoint);
+                syncSwPushMeta(registration, recoveredSub);
+                if (active) {
+                  setPushStatusState('active');
+                  setPushOtherAccountsOnDevice(0);
+                }
+                lastSyncAt = Date.now();
+                return;
+              }
+            } catch {
+              if (active) {
+                setPushStatusState('error');
+              }
+              return;
+            }
+          }
+          if (active) {
+            setPushStatusState('inactive');
             setPushOtherAccountsOnDevice(0);
           }
+          lastSyncAt = Date.now();
           return;
         }
 
@@ -342,6 +528,10 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
         try {
           status = await fetchPushStatus(existingSub.endpoint);
         } catch {
+          // Error transitorio: no degradar falsamente un estado activo ni bloquear reintentos por 25s
+          if (active) {
+            setPushStatusState((prev) => (prev === 'active' ? 'active' : 'error'));
+          }
           return;
         }
 
@@ -355,56 +545,144 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
             ? status.currentEndpointActive
             : status.activeDevices > 0;
 
-        // Si el representante activo NO tiene vinculado este dispositivo, NO auto-suscribir en silencio
-        if (!isCurrentRepActiveHere) {
-          setPushSubscribed(false);
-          return;
-        }
-
-        // Solo renovar si la llave VAPID cambió explícitamente (nunca cuando applicationServerKey es nulo/ausente)
         const keyCheck = currentVapidKey
           ? checkSubscriptionVapidKeyMatch(existingSub, currentVapidKey)
           : 'unknown';
 
+        // Si el servidor no tiene vinculado este endpoint para este representante:
+        // solo re-vincular automáticamente si existe binding local explícito de ESTE MISMO representante
+        if (!isCurrentRepActiveHere) {
+          if (localBinding) {
+            if (keyCheck === 'mismatch' && currentVapidKey) {
+              if (otherAccounts > 0) {
+                setPushStatusState('inactive');
+                setPushFeedback({
+                  type: 'info',
+                  text: 'Se actualizó la seguridad de notificaciones en el servidor. Pulsa "Activar Alertas Push" para actualizar el canal de este dispositivo.',
+                });
+                lastSyncAt = Date.now();
+                return;
+              }
+              try {
+                await existingSub.unsubscribe();
+                const renewedSub = await registration.pushManager.subscribe({
+                  userVisibleOnly: true,
+                  applicationServerKey: urlBase64ToUint8Array(
+                    currentVapidKey
+                  ) as unknown as BufferSource,
+                });
+                const subJson = renewedSub.toJSON();
+                if (subJson.endpoint && subJson.keys?.p256dh && subJson.keys?.auth) {
+                  await subscribeToPushNotifications({
+                    endpoint: subJson.endpoint,
+                    keys: { p256dh: subJson.keys.p256dh, auth: subJson.keys.auth },
+                  });
+                  writeLocalRepPushBinding(authedRep.idRepresentante, subJson.endpoint);
+                  syncSwPushMeta(registration, renewedSub);
+                  if (active) setPushStatusState('active');
+                  lastSyncAt = Date.now();
+                  return;
+                }
+              } catch {
+                if (active) {
+                  setPushStatusState('inactive');
+                  setPushFeedback({
+                    type: 'error',
+                    text: 'No se pudo renovar el canal push tras el cambio de clave del servidor. Pulsa "Activar Alertas Push" para reintentar.',
+                  });
+                }
+                return;
+              }
+            }
+
+            try {
+              const subJson = existingSub.toJSON();
+              if (subJson.endpoint && subJson.keys?.p256dh && subJson.keys?.auth) {
+                await subscribeToPushNotifications({
+                  endpoint: subJson.endpoint,
+                  keys: { p256dh: subJson.keys.p256dh, auth: subJson.keys.auth },
+                });
+                writeLocalRepPushBinding(authedRep.idRepresentante, subJson.endpoint);
+                syncSwPushMeta(registration, existingSub);
+                if (active) setPushStatusState('active');
+                lastSyncAt = Date.now();
+                return;
+              }
+            } catch {
+              if (active) {
+                setPushStatusState('error');
+              }
+              return;
+            }
+          }
+
+          setPushStatusState('inactive');
+          lastSyncAt = Date.now();
+          return;
+        }
+
+        // Solo renovar si la llave VAPID cambió explícitamente (nunca cuando applicationServerKey es nulo/ausente)
         if (keyCheck === 'mismatch' && currentVapidKey) {
-          try {
-            let subToRegister = existingSub;
-            if (otherAccounts === 0) {
-              await existingSub.unsubscribe();
-              subToRegister = await registration.pushManager.subscribe({
-                userVisibleOnly: true,
-                applicationServerKey: urlBase64ToUint8Array(
-                  currentVapidKey
-                ) as unknown as BufferSource,
+          if (otherAccounts > 0) {
+            if (active) {
+              setPushStatusState('inactive');
+              setPushFeedback({
+                type: 'info',
+                text: 'Se detectó una nueva clave de notificaciones en el servidor. Pulsa "Activar Alertas Push" para actualizar este dispositivo sin perder las alertas.',
               });
             }
-            const subJson = subToRegister.toJSON();
+            lastSyncAt = Date.now();
+            return;
+          }
+
+          try {
+            await existingSub.unsubscribe();
+            const renewedSub = await registration.pushManager.subscribe({
+              userVisibleOnly: true,
+              applicationServerKey: urlBase64ToUint8Array(
+                currentVapidKey
+              ) as unknown as BufferSource,
+            });
+            const subJson = renewedSub.toJSON();
             if (subJson.endpoint && subJson.keys?.p256dh && subJson.keys?.auth) {
               await subscribeToPushNotifications({
                 endpoint: subJson.endpoint,
                 keys: { p256dh: subJson.keys.p256dh, auth: subJson.keys.auth },
               });
-              if (active) setPushSubscribed(true);
+              writeLocalRepPushBinding(authedRep.idRepresentante, subJson.endpoint);
+              syncSwPushMeta(registration, renewedSub);
+              if (active) setPushStatusState('active');
+              lastSyncAt = Date.now();
               return;
             }
           } catch {
-            if (active) setPushSubscribed(false);
+            if (active) {
+              setPushStatusState('inactive');
+              setPushFeedback({
+                type: 'error',
+                text: 'No se pudo renovar automáticamente la suscripción push. Pulsa "Activar Alertas Push" para restaurarla.',
+              });
+            }
             return;
           }
         }
 
+        writeLocalRepPushBinding(authedRep.idRepresentante, existingSub.endpoint);
+        syncSwPushMeta(registration, existingSub);
         if (active) {
-          setPushSubscribed(true);
+          setPushStatusState('active');
         }
+        lastSyncAt = Date.now();
       } catch {
         if (active) {
-          setPushSubscribed(false);
-          setPushOtherAccountsOnDevice(0);
+          setPushStatusState((prev) => (prev === 'active' ? 'active' : 'error'));
         }
+      } finally {
+        inFlight = false;
       }
     }
 
-    syncExistingPushSubscription(true);
+    void syncExistingPushSubscription(true);
 
     const handleVisibilityOrFocus = () => {
       if (document.visibilityState === 'visible') {
@@ -432,13 +710,20 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
             }
           })
           .catch(() => {});
+      } else if (event.data?.type === 'EDUASIST_PUSH_SUBSCRIPTION_CHANGED') {
+        void syncExistingPushSubscription(true);
       }
+    };
+
+    const handleControllerChange = () => {
+      void syncExistingPushSubscription(true);
     };
 
     window.addEventListener('focus', handleVisibilityOrFocus);
     document.addEventListener('visibilitychange', handleVisibilityOrFocus);
     if ('serviceWorker' in navigator) {
       navigator.serviceWorker.addEventListener('message', handleSwMessage);
+      navigator.serviceWorker.addEventListener('controllerchange', handleControllerChange);
     }
 
     return () => {
@@ -447,9 +732,10 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
       document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
       if ('serviceWorker' in navigator) {
         navigator.serviceWorker.removeEventListener('message', handleSwMessage);
+        navigator.serviceWorker.removeEventListener('controllerchange', handleControllerChange);
       }
     };
-  }, [authedRep, pushSupported]);
+  }, [authedRep, pushSupported, prefetchedVapidKey, isEmbeddedIframe]);
 
   // Sincronizar App Badge PWA con el contador de notificaciones no leídas
   useEffect(() => {
@@ -507,9 +793,13 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
           remainingOnEndpoint = Number(unsubRes.remainingOnEndpoint ?? 0);
           if (remainingOnEndpoint === 0) {
             await sub.unsubscribe();
+            clearSwPushMeta(reg);
           }
         }
-        setPushSubscribed(false);
+        if (authedRep) {
+          clearLocalRepPushBinding(authedRep.idRepresentante);
+        }
+        setPushStatusState('inactive');
         setPushOtherAccountsOnDevice(remainingOnEndpoint);
         setPushFeedback({
           type: 'info',
@@ -523,7 +813,9 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
 
       // En iOS Safari y Chrome, Notification.requestPermission() debe invocarse inmediatamente tras el toque del usuario
       const permission = await Promise.resolve(Notification.requestPermission());
+      setPushPermissionState(permission);
       if (permission !== 'granted') {
+        setPushStatusState('inactive');
         setPushFeedback({
           type: 'error',
           text:
@@ -580,11 +872,25 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
         },
       });
 
-      setPushSubscribed(true);
+      if (authedRep) {
+        writeLocalRepPushBinding(authedRep.idRepresentante, subJson.endpoint);
+      }
+      syncSwPushMeta(registration, subscription);
+
+      let latestOtherAccounts = pushOtherAccountsOnDevice;
+      try {
+        const latestStatus = await fetchPushStatus(subJson.endpoint);
+        latestOtherAccounts = Number(latestStatus.otherAccountsOnEndpoint || 0);
+        setPushOtherAccountsOnDevice(latestOtherAccounts);
+      } catch {
+        // Ignorar si falla la consulta secundaria de otras cuentas
+      }
+
+      setPushStatusState('active');
       setPushFeedback({
         type: 'success',
         text:
-          pushOtherAccountsOnDevice > 0
+          latestOtherAccounts > 0
             ? '¡Alertas activadas para tu cuenta! Este dispositivo también conserva activas las alertas de las demás cuentas vinculadas.'
             : '¡Alertas activadas! Recibirá una notificación en tiempo real cada vez que se registre o actualice la asistencia.',
       });
@@ -610,13 +916,43 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
     setPushTesting(true);
     setPushFeedback(null);
     try {
-      const res = await sendTestPushNotification();
+      let currentEndpoint: string | undefined;
+      let reg: ServiceWorkerRegistration | undefined;
+      if ('serviceWorker' in navigator) {
+        reg =
+          (await navigator.serviceWorker.getRegistration('/')) ||
+          (await navigator.serviceWorker.getRegistration());
+        const sub = reg?.pushManager ? await reg.pushManager.getSubscription() : null;
+        currentEndpoint = sub?.endpoint || undefined;
+      }
+
+      const res = await sendTestPushNotification(currentEndpoint);
       setPushFeedback({
         type: res.success ? 'success' : 'error',
         text: res.message,
       });
-      if (!res.success && res.expiredRemoved > 0) {
-        setPushSubscribed(false);
+
+      if (res.currentEndpointExpired) {
+        if (authedRep) {
+          clearLocalRepPushBinding(authedRep.idRepresentante);
+        }
+        clearSwPushMeta(reg);
+        setPushStatusState('inactive');
+      } else if (!res.success && res.expiredRemoved > 0 && currentEndpoint) {
+        // Verificar si el endpoint actual sigue activo cuando expiró otro dispositivo secundario
+        try {
+          const latestStatus = await fetchPushStatus(currentEndpoint);
+          const stillActiveHere =
+            typeof latestStatus.currentEndpointActive === 'boolean'
+              ? latestStatus.currentEndpointActive
+              : latestStatus.activeDevices > 0;
+          if (!stillActiveHere) {
+            if (authedRep) clearLocalRepPushBinding(authedRep.idRepresentante);
+            setPushStatusState('inactive');
+          }
+        } catch {
+          // Conservar estado si no se pudo confirmar
+        }
       }
     } catch (err: any) {
       setPushFeedback({
@@ -757,6 +1093,7 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
       newPassword: '',
       confirmPassword: '',
     });
+    setProfilePhoneError('');
     setProfileMessage(null);
     setProfileModalOpen(true);
   };
@@ -764,6 +1101,15 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!authedRep) return;
+
+    const telefonoCheck = validatePhoneMax11Digits(profileForm.telefono);
+    if (!telefonoCheck.valid) {
+      const errMsg = telefonoCheck.error || 'El número de teléfono debe tener máximo 11 dígitos.';
+      setProfilePhoneError(errMsg);
+      setProfileMessage({ type: 'error', text: errMsg });
+      return;
+    }
+    setProfilePhoneError('');
 
     const wantsPasswordChange =
       profileForm.currentPassword.length > 0 ||
@@ -799,7 +1145,7 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
 
     try {
       const updated = await updateRepresentante(authedRep.idRepresentante, {
-        telefono: profileForm.telefono.trim() || undefined,
+        telefono: profileForm.telefono.trim() || null,
         ...(wantsPasswordChange
           ? {
               currentPassword: profileForm.currentPassword,
@@ -1181,15 +1527,21 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
                 <button
                   type="button"
                   onClick={handleTogglePushNotifications}
-                  disabled={pushLoading}
+                  disabled={pushLoading || pushStatusState === 'checking'}
                   className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-colors flex items-center space-x-1.5 cursor-pointer shadow-2xs border disabled:opacity-50 ${
                     pushSubscribed
                       ? 'text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/50 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 border-emerald-200 dark:border-emerald-800'
+                      : pushStatusState === 'checking'
+                      ? 'text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-[#181818] border-slate-200 dark:border-[#27272A]'
                       : 'text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 hover:bg-amber-100 dark:hover:bg-amber-900/60 border-amber-200 dark:border-amber-800'
                   }`}
                   title={
                     !pushSupported && isIOS && !isStandalone
                       ? 'En iPhone/iPad debes agregar la app a la pantalla de inicio para activar alertas push'
+                      : pushStatusState === 'checking'
+                      ? 'Verificando estado de las notificaciones push...'
+                      : pushStatusState === 'error'
+                      ? 'No se pudo confirmar la suscripción con el servidor. Pulsa para reintentar.'
                       : pushSubscribed
                       ? 'Notificaciones push activas para tu cuenta en este dispositivo (clic para desactivar)'
                       : pushOtherAccountsOnDevice > 0
@@ -1199,6 +1551,10 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
                 >
                   {!pushSupported && isIOS && !isStandalone ? (
                     <Smartphone className="w-3.5 h-3.5" />
+                  ) : pushLoading || pushStatusState === 'checking' ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : pushStatusState === 'error' ? (
+                    <RefreshCw className="w-3.5 h-3.5" />
                   ) : pushSubscribed ? (
                     <BellRing className="w-3.5 h-3.5" />
                   ) : (
@@ -1209,6 +1565,10 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
                       ? 'Activar Alertas en iOS'
                       : pushLoading
                       ? 'Configurando...'
+                      : pushStatusState === 'checking'
+                      ? 'Verificando...'
+                      : pushStatusState === 'error'
+                      ? 'Reintentar Alertas'
                       : pushSubscribed
                       ? 'Alertas Push Activas'
                       : 'Activar Alertas Push'}
@@ -1373,6 +1733,37 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
             >
               Ver Alertas
             </button>
+          </div>
+        )}
+
+        {pushSupported && !pushFeedback && pushStatusState === 'inactive' && pushPermissionState === 'denied' && (
+          <div className="mt-4 p-3 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 text-rose-800 dark:text-rose-300 text-xs font-semibold flex items-center gap-2">
+            <BellOff className="w-4 h-4 shrink-0" />
+            <span>
+              {isEmbeddedIframe
+                ? 'Las notificaciones están bloqueadas en esta vista integrada. Abre EduAsist en una pestaña independiente para activarlas.'
+                : 'El permiso de notificaciones está bloqueado en este navegador. Habilítalo en la configuración del sitio y vuelve a activar las alertas.'}
+            </span>
+          </div>
+        )}
+
+        {pushSupported && !pushFeedback && pushStatusState === 'inactive' && pushOtherAccountsOnDevice > 0 && (
+          <div className="mt-4 p-3 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300 text-xs font-semibold flex items-center gap-2">
+            <Smartphone className="w-4 h-4 shrink-0" />
+            <span>
+              Otro representante ya tiene alertas activas en este dispositivo. Pulsa{' '}
+              <strong>&ldquo;Activar Alertas Push&rdquo;</strong> para vincular también tu cuenta sin afectar a las demás.
+            </span>
+          </div>
+        )}
+
+        {pushSupported && !pushFeedback && pushStatusState === 'error' && (
+          <div className="mt-4 p-3 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300 text-xs font-semibold flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            <span>
+              No se pudo confirmar el estado de las notificaciones con el servidor. Pulsa{' '}
+              <strong>&ldquo;Reintentar Alertas&rdquo;</strong> cuando tengas conexión estable.
+            </span>
           </div>
         )}
 
@@ -1964,16 +2355,47 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
               )}
 
               <div>
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  Teléfono de Contacto (WhatsApp / Móvil)
-                </label>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    Teléfono de Contacto (WhatsApp / Móvil)
+                  </label>
+                  <span
+                    className={`text-[10px] font-medium ${
+                      extractPhoneDigits(profileForm.telefono).length > MAX_PHONE_DIGITS
+                        ? 'text-rose-600 dark:text-rose-400'
+                        : 'text-slate-400 dark:text-slate-500'
+                    }`}
+                  >
+                    Máx. {MAX_PHONE_DIGITS} dígitos ({extractPhoneDigits(profileForm.telefono).length}/{MAX_PHONE_DIGITS})
+                  </span>
+                </div>
                 <input
-                  type="text"
-                  placeholder="Ej: 0414-1234567"
+                  type="tel"
+                  inputMode="numeric"
+                  placeholder="Ej: 04141234567"
                   value={profileForm.telefono}
-                  onChange={(e) => setProfileForm({ ...profileForm, telefono: e.target.value })}
-                  className="w-full bg-slate-50 dark:bg-[#181818] border border-slate-200 dark:border-[#27272A] rounded-xl px-3 py-2 text-sm text-slate-900 dark:text-[#F4F4F5] focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  onChange={(e) => {
+                    const sanitized = sanitizePhoneDigitsInput(e.target.value);
+                    setProfileForm({ ...profileForm, telefono: sanitized.value });
+                    if (sanitized.truncated) {
+                      setProfilePhoneError('El número de teléfono debe tener máximo 11 dígitos.');
+                    } else if (sanitized.hadInvalidChars) {
+                      setProfilePhoneError('Solo se permiten dígitos numéricos (máximo 11 dígitos).');
+                    } else if (profilePhoneError) {
+                      setProfilePhoneError('');
+                    }
+                  }}
+                  className={`w-full bg-slate-50 dark:bg-[#181818] border rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 ${
+                    profilePhoneError
+                      ? 'border-rose-400 bg-rose-50 text-rose-900 dark:bg-rose-950/40 dark:text-rose-200 focus:ring-rose-500'
+                      : 'border-slate-200 dark:border-[#27272A] text-slate-900 dark:text-[#F4F4F5] focus:ring-indigo-500'
+                  }`}
                 />
+                {profilePhoneError && (
+                  <p className="text-[11px] text-rose-600 dark:text-rose-400 mt-1 font-semibold">
+                    {profilePhoneError}
+                  </p>
+                )}
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
