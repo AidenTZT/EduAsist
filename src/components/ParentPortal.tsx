@@ -2154,7 +2154,7 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
                     </span>
                   </div>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Distribución de asignaturas, aulas asignadas, docentes, recesos y hora oficial de salida
+                    Distribución de asignaturas, docentes, recesos y hora oficial de salida
                   </p>
                 </div>
 
@@ -2248,11 +2248,6 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
                                           <Clock className="w-3 h-3 text-indigo-500 dark:text-indigo-400" />
                                           {clase.horaInicio.slice(0, 5)} - {clase.horaFin.slice(0, 5)}
                                         </span>
-                                        {clase.aula && (
-                                          <span className="bg-indigo-50 dark:bg-indigo-950/50 px-1.5 py-0.5 rounded border border-indigo-200 dark:border-indigo-800">
-                                            {clase.aula}
-                                          </span>
-                                        )}
                                       </div>
                                       <p className="font-bold text-xs text-slate-900 dark:text-[#F4F4F5] leading-tight">
                                         {clase.nombreMateria}

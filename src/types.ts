@@ -443,8 +443,12 @@ export interface SlotSuggestion {
   diaSemana: string;
   horaInicio: string;
   horaFin: string;
-  aula: string;
+  aula?: string | null;
   bloqueTexto: string;
+  fechaReferencia?: string;
+  esNoLaborable?: boolean;
+  motivoNoLaborable?: string | null;
+  esDiaSeleccionado?: boolean;
 }
 
 export interface AuditLog {

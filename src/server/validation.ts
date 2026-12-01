@@ -289,6 +289,8 @@ export const suggestSlotsSchema = z.object({
   idAno: z.coerce.number().int().positive(),
   idSeccion: z.coerce.number().int().positive(),
   idMateria: z.coerce.number().int().positive(),
+  diaSemana: z.enum(['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes']).optional(),
+  duracionMinutos: z.coerce.number().int().min(15).max(240).optional(),
   aula: z.string().trim().max(50).optional().nullable(),
   idHorarioExcluir: z.preprocess(emptyToUndefined, z.coerce.number().int().positive().optional()),
 });

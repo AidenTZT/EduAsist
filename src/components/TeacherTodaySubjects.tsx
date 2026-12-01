@@ -6,7 +6,6 @@ import {
   CheckCircle2,
   ChevronRight,
   Clock,
-  MapPin,
   RefreshCw,
   Sparkles,
   UserCheck,
@@ -508,8 +507,8 @@ export const TeacherTodaySubjects: React.FC<TeacherTodaySubjectsProps> = ({
 
                   <div className="flex items-center justify-between pt-2 border-t border-slate-200/70 dark:border-[#27272A] text-[11px]">
                     <span className="inline-flex items-center gap-1 text-slate-500 dark:text-slate-400 font-medium">
-                      <MapPin className="w-3 h-3 shrink-0" />
-                      <span>{block.aula || 'Aula asignada'}</span>
+                      <BookOpen className="w-3 h-3 shrink-0" />
+                      <span>{block.diaSemana}</span>
                     </span>
 
                     <span className="inline-flex items-center gap-1 font-bold text-indigo-600 dark:text-indigo-400 group-hover:translate-x-0.5 transition-transform">

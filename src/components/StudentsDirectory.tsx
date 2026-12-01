@@ -148,6 +148,11 @@ export const StudentsDirectory: React.FC<StudentsDirectoryProps> = ({
   const [reloadingTable, setReloadingTable] = useState<boolean>(false);
   const reloadSeqRef = useRef<number>(0);
 
+  // Searchable Representative Picker state in Student Modal
+  const [repSearchQuery, setRepSearchQuery] = useState<string>('');
+  const [repDropdownOpen, setRepDropdownOpen] = useState<boolean>(false);
+  const repPickerRef = useRef<HTMLDivElement>(null);
+
   const canEdit =
     currentUser?.rol === 'director' ||
     currentUser?.rol === 'coordinador' ||
@@ -169,6 +174,17 @@ export const StudentsDirectory: React.FC<StudentsDirectoryProps> = ({
       setFilterSeccionId(0);
     }
   }, [anos, secciones, filterAnoId, filterSeccionId]);
+
+  useEffect(() => {
+    if (!repDropdownOpen) return;
+    const handleClickOutside = (e: MouseEvent) => {
+      if (repPickerRef.current && !repPickerRef.current.contains(e.target as Node)) {
+        setRepDropdownOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, [repDropdownOpen]);
 
   const handleReloadTable = async () => {
     const seq = ++reloadSeqRef.current;
@@ -311,6 +327,8 @@ export const StudentsDirectory: React.FC<StudentsDirectoryProps> = ({
     setValidationErrors({});
     setFeedback(null);
     setModalError(null);
+    setRepSearchQuery('');
+    setRepDropdownOpen(false);
     if (student) {
       const estado = student.estadoAcademico || 'ACTIVO';
       const isInactive = estado === 'EGRESADO' || estado === 'RETIRADO';
@@ -337,7 +355,7 @@ export const StudentsDirectory: React.FC<StudentsDirectoryProps> = ({
         apellidos: '',
         idAnoActual: firstAno,
         idSeccion: secciones.find((s) => s.idAno === firstAno)?.idSeccion || 0,
-        idRepresentante: representantes[0]?.idRepresentante || 0,
+        idRepresentante: 0,
         estadoAcademico: 'ACTIVO',
       });
     }
@@ -1461,8 +1479,8 @@ export const StudentsDirectory: React.FC<StudentsDirectoryProps> = ({
       {/* Modal: Inscribir / Editar Estudiante */}
       {studentModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4">
-          <div className="bg-white dark:bg-[#121212] rounded-3xl max-w-md w-full shadow-2xl border border-slate-200 dark:border-[#27272A] overflow-hidden">
-            <div className="p-4 bg-slate-50 dark:bg-[#181818] border-b border-slate-200 dark:border-[#27272A] flex items-center justify-between">
+          <div className="bg-white dark:bg-[#121212] rounded-3xl max-w-md w-full max-h-[90vh] flex flex-col shadow-2xl border border-slate-200 dark:border-[#27272A] overflow-hidden">
+            <div className="p-4 bg-slate-50 dark:bg-[#181818] border-b border-slate-200 dark:border-[#27272A] flex items-center justify-between shrink-0">
               <div className="flex items-center space-x-2">
                 <UserPlus className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
                 <h3 className="font-bold text-base text-slate-900 dark:text-[#F4F4F5]">
@@ -1474,7 +1492,7 @@ export const StudentsDirectory: React.FC<StudentsDirectoryProps> = ({
               </button>
             </div>
 
-            <form onSubmit={handleSaveStudent} className="p-5 space-y-4">
+            <form onSubmit={handleSaveStudent} className="p-5 space-y-4 overflow-y-auto">
               <div>
                 <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Cédula</label>
                 <input
@@ -1602,29 +1620,185 @@ export const StudentsDirectory: React.FC<StudentsDirectoryProps> = ({
                 </div>
               </div>
 
-              <div>
+              <div ref={repPickerRef} className="relative">
                 <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                   Representante Asignado
                 </label>
-                <select
-                  value={studentForm.idRepresentante}
-                  onChange={(e) => {
-                    setStudentForm({ ...studentForm, idRepresentante: Number(e.target.value) });
+
+                {(() => {
+                  const normalizeSearch = (val: string) =>
+                    String(val || '')
+                      .normalize('NFD')
+                      .replace(/[\u0300-\u036f]/g, '')
+                      .toLowerCase()
+                      .trim();
+
+                  const selectedRep =
+                    studentForm.idRepresentante > 0
+                      ? representantes.find((r) => r.idRepresentante === studentForm.idRepresentante) || null
+                      : null;
+
+                  const queryNorm = normalizeSearch(repSearchQuery);
+                  const queryDigits = repSearchQuery.replace(/\D/g, '');
+
+                  const sortedReps = [...representantes].sort((a, b) =>
+                    `${a.apellidos} ${a.nombres}`.localeCompare(`${b.apellidos} ${b.nombres}`, 'es')
+                  );
+
+                  const matchedReps = sortedReps.filter((rep) => {
+                    if (!queryNorm && !queryDigits) return true;
+                    const nameForward = normalizeSearch(`${rep.nombres} ${rep.apellidos}`);
+                    const nameReverse = normalizeSearch(`${rep.apellidos} ${rep.nombres}`);
+                    const cedulaNorm = normalizeSearch(rep.cedula);
+                    const cedulaDigits = String(rep.cedula || '').replace(/\D/g, '');
+                    const phoneDigits = String(rep.telefono || '').replace(/\D/g, '');
+
+                    const textHit =
+                      queryNorm.length > 0 &&
+                      (nameForward.includes(queryNorm) ||
+                        nameReverse.includes(queryNorm) ||
+                        cedulaNorm.includes(queryNorm));
+                    const digitHit =
+                      queryDigits.length > 0 &&
+                      (cedulaDigits.includes(queryDigits) || phoneDigits.includes(queryDigits));
+
+                    return textHit || digitHit;
+                  });
+
+                  const selectRep = (rep: Representante) => {
+                    setStudentForm((prev) => ({ ...prev, idRepresentante: rep.idRepresentante }));
+                    setRepSearchQuery('');
+                    setRepDropdownOpen(false);
                     if (validationErrors.idRepresentante) {
                       setValidationErrors((prev) => ({ ...prev, idRepresentante: '' }));
                     }
-                  }}
-                  className="w-full bg-slate-50 dark:bg-[#181818] border border-slate-200 dark:border-[#27272A] text-slate-900 dark:text-[#F4F4F5] rounded-xl px-3 py-2 text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                >
-                  {representantes.length === 0 && (
-                    <option value={0}>No hay representantes registrados</option>
-                  )}
-                  {representantes.map((rep) => (
-                    <option key={rep.idRepresentante} value={rep.idRepresentante}>
-                      {rep.apellidos}, {rep.nombres} ({formatCedula(rep.cedula)})
-                    </option>
-                  ))}
-                </select>
+                  };
+
+                  return (
+                    <div className="space-y-2">
+                      {selectedRep && (
+                        <div className="p-2.5 rounded-xl bg-indigo-50/80 dark:bg-indigo-950/35 border border-indigo-200 dark:border-indigo-800/70 flex items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <p className="text-xs font-bold text-indigo-950 dark:text-indigo-100 truncate">
+                              {selectedRep.apellidos}, {selectedRep.nombres}
+                            </p>
+                            <p className="text-[11px] font-mono text-indigo-700 dark:text-indigo-300 truncate">
+                              {formatCedula(selectedRep.cedula)}
+                              {selectedRep.telefono ? ` • Tel: ${selectedRep.telefono}` : ''}
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setStudentForm((prev) => ({ ...prev, idRepresentante: 0 }));
+                              setRepSearchQuery('');
+                              setRepDropdownOpen(true);
+                            }}
+                            className="px-2 py-1 rounded-lg text-[11px] font-bold text-indigo-700 dark:text-indigo-300 bg-white dark:bg-[#181818] hover:bg-rose-50 dark:hover:bg-rose-950/40 hover:text-rose-600 dark:hover:text-rose-400 border border-indigo-200 dark:border-indigo-800 transition-colors cursor-pointer shrink-0 flex items-center gap-1"
+                            title="Cambiar o limpiar representante seleccionado"
+                          >
+                            <X className="w-3 h-3" />
+                            <span>Cambiar</span>
+                          </button>
+                        </div>
+                      )}
+
+                      <div className="relative">
+                        <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <input
+                          type="text"
+                          value={repSearchQuery}
+                          onFocus={() => setRepDropdownOpen(true)}
+                          onChange={(e) => {
+                            setRepSearchQuery(e.target.value);
+                            setRepDropdownOpen(true);
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Escape') {
+                              setRepDropdownOpen(false);
+                            } else if (e.key === 'Enter' && repDropdownOpen && matchedReps.length > 0) {
+                              e.preventDefault();
+                              selectRep(matchedReps[0]);
+                            }
+                          }}
+                          placeholder={
+                            selectedRep
+                              ? 'Escribir otro nombre, cédula o teléfono para cambiar...'
+                              : 'Buscar representante por nombre, cédula o teléfono...'
+                          }
+                          aria-label="Buscar representante"
+                          className="w-full bg-slate-50 dark:bg-[#181818] border border-slate-200 dark:border-[#27272A] text-slate-900 dark:text-[#F4F4F5] rounded-xl pl-8 pr-8 py-2 text-xs font-medium focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                        />
+                        {repSearchQuery && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setRepSearchQuery('');
+                              setRepDropdownOpen(true);
+                            }}
+                            className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
+                            aria-label="Limpiar búsqueda de representante"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+
+                      {repDropdownOpen && (
+                        <div className="rounded-xl border border-slate-200 dark:border-[#27272A] bg-white dark:bg-[#181818] shadow-lg max-h-52 overflow-y-auto divide-y divide-slate-100 dark:divide-[#27272A]">
+                          {representantes.length === 0 ? (
+                            <div className="p-3 text-center text-xs text-slate-500 dark:text-slate-400">
+                              No hay representantes registrados en el sistema.
+                            </div>
+                          ) : matchedReps.length === 0 ? (
+                            <div className="p-3 text-center space-y-1.5">
+                              <p className="text-xs text-slate-500 dark:text-slate-400">
+                                No se encontraron representantes que coincidan con &ldquo;{repSearchQuery}&rdquo;.
+                              </p>
+                              <button
+                                type="button"
+                                onClick={() => setRepSearchQuery('')}
+                                className="text-[11px] font-bold text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
+                              >
+                                Mostrar todos ({representantes.length})
+                              </button>
+                            </div>
+                          ) : (
+                            matchedReps.map((rep) => {
+                              const isSelected = rep.idRepresentante === studentForm.idRepresentante;
+                              return (
+                                <button
+                                  key={rep.idRepresentante}
+                                  type="button"
+                                  onClick={() => selectRep(rep)}
+                                  className={`w-full text-left px-3 py-2 flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                                    isSelected
+                                      ? 'bg-indigo-50 dark:bg-indigo-950/50 text-indigo-950 dark:text-indigo-100'
+                                      : 'hover:bg-slate-50 dark:hover:bg-[#222226] text-slate-800 dark:text-slate-200'
+                                  }`}
+                                >
+                                  <div className="min-w-0">
+                                    <p className="text-xs font-bold truncate">
+                                      {rep.apellidos}, {rep.nombres}
+                                    </p>
+                                    <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate">
+                                      {formatCedula(rep.cedula)}
+                                      {rep.telefono ? ` • Tel: ${rep.telefono}` : ''}
+                                    </p>
+                                  </div>
+                                  {isSelected && (
+                                    <Check className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
+                                  )}
+                                </button>
+                              );
+                            })
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
+
                 {validationErrors.idRepresentante && (
                   <p className="text-[11px] text-rose-600 dark:text-rose-400 mt-1 font-semibold flex items-center gap-1">
                     <AlertCircle className="w-3.5 h-3.5 shrink-0" />

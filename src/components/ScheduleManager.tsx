@@ -2,7 +2,6 @@ import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   Clock,
   Calendar,
-  Building,
   Plus,
   Trash2,
   Edit2,
@@ -126,7 +125,6 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
     diaSemana: 'Lunes',
     horaInicio: '07:00',
     horaFin: '07:45',
-    aula: 'Aula 101',
   });
   const [formSaving, setFormSaving] = useState<boolean>(false);
   const [formMessage, setFormMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
@@ -184,6 +182,10 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
   // Suggestions for conflict-free slots
   const [slotSuggestions, setSlotSuggestions] = useState<SlotSuggestion[]>([]);
   const [loadingSuggestions, setLoadingSuggestions] = useState<boolean>(false);
+  const [suggestionsLoadedOnce, setSuggestionsLoadedOnce] = useState<boolean>(false);
+  const [suggestionsError, setSuggestionsError] = useState<string | null>(null);
+  const [suggestionDuration, setSuggestionDuration] = useState<number>(45);
+  const [appliedSuggestionKey, setAppliedSuggestionKey] = useState<string | null>(null);
 
   // Horario Delete Confirmation
   const [confirmDeleteHorarioId, setConfirmDeleteHorarioId] = useState<number | null>(null);
@@ -479,7 +481,6 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
           diaSemana: form.diaSemana,
           horaInicio: form.horaInicio,
           horaFin: form.horaFin,
-          aula: form.aula,
         });
         setConflictResult(result);
       } catch (err) {
@@ -498,7 +499,6 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
     form.diaSemana,
     form.horaInicio,
     form.horaFin,
-    form.aula,
     editingHorario,
   ]);
 
@@ -507,30 +507,38 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
     setFormMessage(null);
     setConflictResult(null);
     setForceOverride(false);
+    setSlotSuggestions([]);
+    setSuggestionsLoadedOnce(false);
+    setSuggestionsError(null);
+    setAppliedSuggestionKey(null);
 
     if (horario) {
+      const startH = horario.horaInicio.slice(0, 5);
+      const endH = horario.horaFin.slice(0, 5);
+      const diffMins = toMinutes(endH) - toMinutes(startH);
+      setSuggestionDuration(diffMins >= 15 && diffMins <= 240 ? diffMins : 45);
       setEditingHorario(horario);
       setForm({
         idAno: horario.idAno,
         idSeccion: horario.idSeccion,
         idMateria: horario.idMateria,
         diaSemana: horario.diaSemana,
-        horaInicio: horario.horaInicio.slice(0, 5),
-        horaFin: horario.horaFin.slice(0, 5),
-        aula: horario.aula || 'Aula 101',
+        horaInicio: startH,
+        horaFin: endH,
       });
     } else {
+      setSuggestionDuration(45);
       setEditingHorario(null);
       const firstSec = availableSecciones[0]?.idSeccion || secciones[0]?.idSeccion || 0;
       const firstMat = availableMaterias[0]?.idMateria || materias[0]?.idMateria || 0;
+      const defaultDay = DIAS_SEMANA.includes(activeDay) ? activeDay : 'Lunes';
       setForm({
         idAno: selectedAnoId,
         idSeccion: selectedSeccionId !== 0 ? selectedSeccionId : firstSec,
         idMateria: firstMat,
-        diaSemana: activeDay || 'Lunes',
+        diaSemana: defaultDay,
         horaInicio: '07:00',
         horaFin: '07:45',
-        aula: `Aula ${100 + selectedAnoId}`,
       });
     }
     setModalOpen(true);
@@ -551,17 +559,20 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
     setFormMessage(null);
 
     try {
+      const payload = {
+        idAno: form.idAno,
+        idSeccion: form.idSeccion,
+        idMateria: form.idMateria,
+        diaSemana: form.diaSemana,
+        horaInicio: form.horaInicio,
+        horaFin: form.horaFin,
+        forceIgnoreConflict: forceOverride,
+      };
       if (editingHorario) {
-        await updateHorario(editingHorario.idHorario, {
-          ...form,
-          forceIgnoreConflict: forceOverride,
-        });
+        await updateHorario(editingHorario.idHorario, payload);
         setFormMessage({ type: 'success', text: 'Bloque horario actualizado con éxito.' });
       } else {
-        await createHorario({
-          ...form,
-          forceIgnoreConflict: forceOverride,
-        });
+        await createHorario(payload);
         setFormMessage({ type: 'success', text: 'Bloque horario registrado exitosamente.' });
       }
 
@@ -792,24 +803,61 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
     }
   };
 
-  const handleLoadSuggestions = async () => {
-    if (!form.idAno || !form.idSeccion || !form.idMateria) return;
+  const handleLoadSuggestions = async (overrides?: {
+    idAno?: number;
+    idSeccion?: number;
+    idMateria?: number;
+    diaSemana?: string;
+    duracionMinutos?: number;
+  }) => {
+    const targetAno = overrides?.idAno ?? form.idAno;
+    const targetSeccion = overrides?.idSeccion ?? form.idSeccion;
+    const targetMateria = overrides?.idMateria ?? form.idMateria;
+    const targetDia = overrides?.diaSemana ?? form.diaSemana;
+    const targetDuracion = overrides?.duracionMinutos ?? suggestionDuration;
+
+    if (!targetAno || !targetSeccion || !targetMateria) {
+      setSuggestionsError('Seleccione un año escolar, una sección y una materia para calcular horarios libres.');
+      return;
+    }
+
     setLoadingSuggestions(true);
+    setSuggestionsError(null);
+    setAppliedSuggestionKey(null);
     try {
       const res = await fetchSuggestedSlots({
-        idAno: form.idAno,
-        idSeccion: form.idSeccion,
-        idMateria: form.idMateria,
-        aula: form.aula || undefined,
+        idAno: targetAno,
+        idSeccion: targetSeccion,
+        idMateria: targetMateria,
+        diaSemana: targetDia,
+        duracionMinutos: targetDuracion,
         idHorarioExcluir: editingHorario ? editingHorario.idHorario : undefined,
       });
       setSlotSuggestions(res);
-    } catch (err) {
+      setSuggestionsLoadedOnce(true);
+    } catch (err: any) {
       console.error('Error fetching suggestions:', err);
+      setSuggestionsError(err?.message || 'No se pudieron calcular los horarios libres.');
     } finally {
       setLoadingSuggestions(false);
     }
   };
+
+  useEffect(() => {
+    if (!modalOpen || !suggestionsLoadedOnce) return;
+    if (!form.idAno || !form.idSeccion || !form.idMateria) {
+      setSlotSuggestions([]);
+      return;
+    }
+    void handleLoadSuggestions();
+  }, [
+    modalOpen,
+    form.idAno,
+    form.idSeccion,
+    form.idMateria,
+    form.diaSemana,
+    suggestionDuration,
+  ]);
 
   // Filtered schedules for grid
   const filteredGridHorarios = useMemo(() => {
@@ -1054,9 +1102,6 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
                     <span className="text-xs font-mono font-bold text-slate-700 dark:text-[#A1A1AA]">
                       {liveClassStatus.block.horaInicio} - {liveClassStatus.block.horaFin}
                     </span>
-                    <span className="px-2 py-0.5 rounded-md text-xs font-bold bg-white dark:bg-[#121212] text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800/60">
-                      {liveClassStatus.block.aula || 'Aula 101'}
-                    </span>
                   </div>
 
                   <h3 className="text-2xl font-black tracking-tight text-slate-900 dark:text-[#F4F4F5] pt-1">
@@ -1259,7 +1304,7 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
               Malla Horaria Semanal Oficial
             </h2>
             <p className="text-xs text-slate-500 dark:text-[#A1A1AA]">
-              Distribución visual por días con detección inteligente de cruces de aulas, docentes y recesos institucionales
+              Distribución visual por días con detección inteligente de cruces de sección, docentes, recesos y salida institucional
             </p>
           </div>
 
@@ -1276,10 +1321,10 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
                   onClick={handleAutoResolve}
                   disabled={autoResolving}
                   className="px-3.5 py-2 rounded-xl text-xs font-bold text-emerald-800 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/50 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 border border-emerald-200 dark:border-emerald-800 transition-colors flex items-center space-x-1.5 cursor-pointer shadow-2xs disabled:opacity-50"
-                  title="Resolver automáticamente cualquier solapamiento o choque de materias, docentes o aulas físicas"
+                  title="Resolver automáticamente cualquier solapamiento o choque de materias, secciones, docentes, recesos o salida"
                 >
                   <Wand2 className={`w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 ${autoResolving ? 'animate-spin' : ''}`} />
-                  <span>{autoResolving ? 'Resolviendo...' : 'Auto-Resolver Cruces & Aulas'}</span>
+                  <span>{autoResolving ? 'Resolviendo...' : 'Auto-Resolver Cruces'}</span>
                 </button>
 
                 <button
@@ -1723,9 +1768,6 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
                                   <span className="font-mono bg-indigo-50 dark:bg-indigo-950/50 px-2.5 py-1 rounded-md">
                                     {block.horaInicio.slice(0, 5)} - {block.horaFin.slice(0, 5)}
                                   </span>
-                                  <span className="text-xs px-2.5 py-1 rounded-md bg-slate-100 dark:bg-[#27272A] text-slate-700 dark:text-slate-300 font-medium">
-                                    {block.aula || 'Aula 101'}
-                                  </span>
                                 </div>
 
                                 <p className="font-bold text-sm text-slate-900 dark:text-[#F4F4F5] leading-snug pt-0.5">
@@ -1992,9 +2034,6 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
                                   <span className="font-mono">
                                     {block.horaInicio.slice(0, 5)} - {block.horaFin.slice(0, 5)}
                                   </span>
-                                  <span className="text-[10px] px-1.5 py-0.2 rounded bg-slate-100 dark:bg-[#27272A] text-slate-600 dark:text-slate-300 font-medium">
-                                    {block.aula || 'Aula 101'}
-                                  </span>
                                 </div>
 
                                 <p className="font-bold text-xs text-slate-900 dark:text-[#F4F4F5] leading-tight">
@@ -2145,7 +2184,7 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
       {/* 3. Add / Edit Block Modal with LIVE Anticonflict Validator */}
       {modalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4">
-          <div className="bg-white dark:bg-[#121212] rounded-3xl max-w-lg w-full shadow-2xl border border-slate-200 dark:border-[#27272A] p-6 animate-in fade-in zoom-in-95 duration-150">
+          <div className="bg-white dark:bg-[#121212] rounded-3xl max-w-lg w-full max-h-[90vh] overflow-y-auto shadow-2xl border border-slate-200 dark:border-[#27272A] p-6 animate-in fade-in zoom-in-95 duration-150">
             <div className="flex items-center justify-between pb-4 border-b border-slate-100 dark:border-[#27272A] mb-4">
               <div className="flex items-center space-x-2.5">
                 <div className="p-2 bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 rounded-xl">
@@ -2303,25 +2342,157 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
                 </div>
               </div>
 
-              <div>
-                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                  Aula / Espacio Físico:
-                </label>
-                <input
-                  type="text"
-                  value={form.aula}
-                  onChange={(e) => setForm((prev) => ({ ...prev, aula: e.target.value }))}
-                  placeholder="Ej: Aula 101, Lab de Biología, Cancha Techada"
-                  className="w-full px-3.5 py-2 rounded-xl text-xs font-medium border border-slate-200 dark:border-[#27272A] bg-white dark:bg-[#181818] text-slate-900 dark:text-[#F4F4F5] focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                />
+              {/* Sugeridor reactivo de horarios libres (siempre disponible al crear/editar) */}
+              <div className="p-3.5 rounded-2xl bg-indigo-50/70 dark:bg-indigo-950/25 border border-indigo-200/80 dark:border-indigo-800/60 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <span className="text-[11px] font-bold text-indigo-950 dark:text-indigo-200 flex items-center gap-1.5">
+                      <Lightbulb className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                      <span>Bloques libres disponibles</span>
+                    </span>
+                    <select
+                      value={suggestionDuration}
+                      onChange={(e) => setSuggestionDuration(Number(e.target.value))}
+                      aria-label="Duración del bloque sugerido"
+                      className="px-2 py-1 rounded-lg text-[11px] font-bold border border-indigo-200 dark:border-indigo-800 bg-white dark:bg-[#181818] text-indigo-900 dark:text-indigo-200 cursor-pointer"
+                    >
+                      <option value={30}>30 min</option>
+                      <option value={45}>45 min</option>
+                      <option value={60}>60 min</option>
+                      <option value={90}>90 min</option>
+                    </select>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => void handleLoadSuggestions()}
+                    disabled={loadingSuggestions || !form.idAno || !form.idSeccion || !form.idMateria}
+                    className="text-[11px] font-bold text-indigo-700 dark:text-indigo-200 bg-white dark:bg-[#181818] hover:bg-indigo-100/80 dark:hover:bg-indigo-950/70 border border-indigo-200 dark:border-indigo-700 px-3 py-1.5 rounded-xl flex items-center gap-1.5 cursor-pointer shadow-2xs disabled:opacity-50 transition-colors"
+                  >
+                    {loadingSuggestions ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin text-indigo-600 dark:text-indigo-400" />
+                    ) : (
+                      <Sparkles className="w-3.5 h-3.5 text-amber-500" />
+                    )}
+                    <span>{loadingSuggestions ? 'Calculando...' : 'Sugerir horarios libres'}</span>
+                  </button>
+                </div>
+
+                {suggestionsError && (
+                  <p className="text-[11px] font-semibold text-rose-700 dark:text-rose-300 flex items-center gap-1.5">
+                    <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                    <span>{suggestionsError}</span>
+                  </p>
+                )}
+
+                {suggestionsLoadedOnce && !loadingSuggestions && !suggestionsError && slotSuggestions.length === 0 && (
+                  <p className="text-[11px] font-medium text-slate-600 dark:text-slate-300 bg-white/80 dark:bg-[#181818] px-3 py-2 rounded-xl border border-slate-200 dark:border-[#27272A]">
+                    No se encontraron bloques libres de {suggestionDuration} min sin choques de sección, docente, receso ni salida. Prueba reducir la duración o revisar la malla semanal.
+                  </p>
+                )}
+
+                {slotSuggestions.length > 0 && (
+                  <div className="space-y-2 animate-in fade-in duration-150">
+                    {(() => {
+                      const sameDaySlots = slotSuggestions.filter((s) => s.diaSemana === form.diaSemana);
+                      const otherDaySlots = slotSuggestions.filter((s) => s.diaSemana !== form.diaSemana);
+                      const dayHolidayWarning = sameDaySlots.find((s) => s.esNoLaborable && s.motivoNoLaborable);
+
+                      const renderSlotButton = (s: SlotSuggestion, idx: number, showDay: boolean) => {
+                        const slotKey = `${s.diaSemana}-${s.horaInicio}-${s.horaFin}`;
+                        const isApplied =
+                          appliedSuggestionKey === slotKey ||
+                          (form.diaSemana === s.diaSemana &&
+                            form.horaInicio === s.horaInicio &&
+                            form.horaFin === s.horaFin);
+
+                        return (
+                          <button
+                            key={`${slotKey}-${idx}`}
+                            type="button"
+                            onClick={() => {
+                              setForm((prev) => ({
+                                ...prev,
+                                diaSemana: s.diaSemana,
+                                horaInicio: s.horaInicio,
+                                horaFin: s.horaFin,
+                              }));
+                              setForceOverride(false);
+                              setAppliedSuggestionKey(slotKey);
+                            }}
+                            className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold cursor-pointer flex items-center gap-1.5 border transition-all shadow-2xs ${
+                              isApplied
+                                ? 'bg-indigo-600 text-white border-indigo-600'
+                                : s.esNoLaborable
+                                ? 'bg-amber-50 dark:bg-amber-950/40 hover:bg-amber-100 dark:hover:bg-amber-900/50 border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-200'
+                                : 'bg-white dark:bg-[#181818] hover:bg-emerald-50 dark:hover:bg-emerald-950/40 border-emerald-300 dark:border-emerald-800 text-emerald-900 dark:text-emerald-200'
+                            }`}
+                            title={
+                              s.esNoLaborable && s.motivoNoLaborable
+                                ? `Aplicar ${s.horaInicio} - ${s.horaFin} (${s.diaSemana} esta semana es no laborable: ${s.motivoNoLaborable})`
+                                : `Aplicar bloque ${s.diaSemana} ${s.horaInicio} - ${s.horaFin}`
+                            }
+                          >
+                            <Check className={`w-3 h-3 shrink-0 ${isApplied ? 'text-white' : 'text-emerald-600 dark:text-emerald-400'}`} />
+                            <span className="font-mono">
+                              {showDay ? `${s.diaSemana} ` : ''}
+                              {s.horaInicio} - {s.horaFin}
+                            </span>
+                            {s.esNoLaborable && (
+                              <span className="text-[9px] uppercase tracking-wide px-1 py-0.2 rounded bg-amber-200/80 dark:bg-amber-900/70 text-amber-900 dark:text-amber-200">
+                                Feriado sem.
+                              </span>
+                            )}
+                          </button>
+                        );
+                      };
+
+                      return (
+                        <>
+                          {dayHolidayWarning && (
+                            <p className="text-[11px] font-semibold text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 px-2.5 py-1.5 rounded-xl">
+                              Nota (America/Caracas): El {form.diaSemana} ({dayHolidayWarning.fechaReferencia}) figura como no laborable ({dayHolidayWarning.motivoNoLaborable}); los bloques mostrados aplican para la malla semanal recurrente.
+                            </p>
+                          )}
+
+                          {sameDaySlots.length > 0 ? (
+                            <div className="space-y-1">
+                              <p className="text-[10px] font-bold uppercase tracking-wider text-indigo-900 dark:text-indigo-300">
+                                Disponibles el {form.diaSemana} (clic para aplicar):
+                              </p>
+                              <div className="flex flex-wrap gap-1.5">
+                                {sameDaySlots.map((s, idx) => renderSlotButton(s, idx, false))}
+                              </div>
+                            </div>
+                          ) : (
+                            <p className="text-[11px] font-medium text-amber-800 dark:text-amber-300">
+                              No quedan huecos libres el {form.diaSemana}. Alternativas en otros días:
+                            </p>
+                          )}
+
+                          {otherDaySlots.length > 0 && (
+                            <div className="space-y-1 pt-1 border-t border-indigo-200/60 dark:border-indigo-800/50">
+                              <p className="text-[10px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400">
+                                Otras opciones en la semana:
+                              </p>
+                              <div className="flex flex-wrap gap-1.5">
+                                {otherDaySlots.map((s, idx) => renderSlotButton(s, idx, true))}
+                              </div>
+                            </div>
+                          )}
+                        </>
+                      );
+                    })()}
+                  </div>
+                )}
               </div>
 
               {/* LIVE Anticonflict Feedback Card */}
-              <div className="pt-2">
+              <div className="pt-1">
                 {conflictChecking ? (
                   <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#181818] text-slate-500 dark:text-[#A1A1AA] text-xs flex items-center gap-2">
                     <Clock className="w-4 h-4 animate-spin text-indigo-600 dark:text-indigo-400" />
-                    <span>Verificando disponibilidad de docente, aula y sección...</span>
+                    <span>Verificando disponibilidad de sección, docente, recesos y salida...</span>
                   </div>
                 ) : conflictResult?.hasConflict ? (
                   <div className="p-3.5 rounded-2xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 space-y-2">
@@ -2335,52 +2506,6 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
                         <li key={i}>{c.message}</li>
                       ))}
                     </ul>
-
-                    {/* Auto-suggest conflict-free slots */}
-                    <div className="pt-2 border-t border-rose-200/80 dark:border-rose-800/60 space-y-2">
-                      <div className="flex items-center justify-between">
-                        <button
-                          type="button"
-                          onClick={handleLoadSuggestions}
-                          disabled={loadingSuggestions}
-                          className="text-[11px] font-bold text-indigo-700 dark:text-indigo-300 bg-white dark:bg-[#181818] hover:bg-indigo-50 dark:hover:bg-indigo-950/50 border border-indigo-200 dark:border-indigo-800 px-3 py-1.5 rounded-xl flex items-center gap-1.5 cursor-pointer shadow-2xs"
-                        >
-                          <Lightbulb className="w-3.5 h-3.5 text-amber-500" />
-                          <span>{loadingSuggestions ? 'Buscando huecos libres...' : 'Sugerir Horarios Libres'}</span>
-                        </button>
-                      </div>
-
-                      {slotSuggestions.length > 0 && (
-                        <div className="p-2.5 rounded-xl bg-white/90 dark:bg-[#181818] border border-indigo-200 dark:border-indigo-800 space-y-1.5 animate-in fade-in duration-200">
-                          <p className="text-[10px] font-bold uppercase tracking-wider text-indigo-900 dark:text-indigo-300">
-                            Huecos Disponibles (Sin Choque con Aulas/Docente/Receso):
-                          </p>
-                          <div className="flex flex-wrap gap-1.5">
-                            {slotSuggestions.map((s, idx) => (
-                              <button
-                                key={idx}
-                                type="button"
-                                onClick={() => {
-                                  setForm((prev) => ({
-                                    ...prev,
-                                    diaSemana: s.diaSemana,
-                                    horaInicio: s.horaInicio,
-                                    horaFin: s.horaFin,
-                                    aula: s.aula,
-                                  }));
-                                  setSlotSuggestions([]);
-                                }}
-                                className="px-2.5 py-1 bg-emerald-50 dark:bg-emerald-950/50 hover:bg-emerald-100 border border-emerald-300 dark:border-emerald-800 text-emerald-900 dark:text-emerald-200 font-bold rounded-lg text-[10px] cursor-pointer flex items-center gap-1 shadow-2xs transition-all"
-                                title="Haga clic para aplicar este bloque automáticamente"
-                              >
-                                <Check className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
-                                <span>{s.bloqueTexto} ({s.aula})</span>
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-                      )}
-                    </div>
 
                     <div className="pt-2 border-t border-rose-200/80 dark:border-rose-800/60 flex items-center gap-2">
                       <input
@@ -2399,7 +2524,7 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
                   <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/35 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200 text-xs flex items-center gap-2">
                     <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
                     <span className="font-semibold">
-                      Horario disponible: Sin colisión de aula, docente, recesos ni hora de salida.
+                      Horario disponible: Sin colisión de sección, docente, recesos ni hora de salida.
                     </span>
                   </div>
                 )}

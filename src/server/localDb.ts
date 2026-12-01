@@ -4580,6 +4580,31 @@ export async function getHorarios(filter?: {
   return list.sort((a, b) => a.idAno - b.idAno || a.idSeccion - b.idSeccion || a.horaInicio.localeCompare(b.horaInicio));
 }
 
+function getCaracasCurrentWeekDatesByDay(): Record<string, string> {
+  const DIAS = ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes'];
+  const todayYmd = getLocalTodayDateString();
+  const baseDate = new Date(`${todayYmd}T12:00:00Z`);
+  const dow = baseDate.getUTCDay(); // 0=Dom, 1=Lun .. 6=Sab
+  const mondayOffset = dow === 6 ? 2 : dow === 0 ? 1 : 1 - dow;
+  const monday = new Date(baseDate.getTime());
+  monday.setUTCDate(monday.getUTCDate() + mondayOffset);
+
+  const map: Record<string, string> = {};
+  for (let i = 0; i < DIAS.length; i++) {
+    const d = new Date(monday.getTime());
+    d.setUTCDate(monday.getUTCDate() + i);
+    map[DIAS[i]] = d.toISOString().slice(0, 10);
+  }
+  return map;
+}
+
+function minutesToHHMM(totalMinutes: number): string {
+  const clamped = Math.max(0, Math.min(23 * 60 + 59, Math.round(totalMinutes)));
+  const hh = String(Math.floor(clamped / 60)).padStart(2, '0');
+  const mm = String(clamped % 60).padStart(2, '0');
+  return `${hh}:${mm}`;
+}
+
 function detectHorarioConflictInDb(
   db: DatabaseState,
   data: {
@@ -4594,7 +4619,7 @@ function detectHorarioConflictInDb(
   }
 ): ConflictoHorarioResult {
   const conflicts: ConflictoHorarioItem[] = [];
-  const { idHorario, idAno, idSeccion, idMateria, diaSemana, horaInicio, horaFin, aula } = data;
+  const { idHorario, idAno, idSeccion, idMateria, diaSemana, horaInicio, horaFin } = data;
 
   const activeRecesos = db.recesosInstitucionales
     .filter((r) => r.activo)
@@ -4654,29 +4679,13 @@ function detectHorarioConflictInDb(
     }
   }
 
-  if (aula && aula.trim()) {
-    const cleanAula = aula.trim().toLowerCase();
-    for (const s of otherSchedules) {
-      if (s.aula && s.aula.trim().toLowerCase() === cleanAula) {
-        if (timeOverlaps(horaInicio, horaFin, s.horaInicio, s.horaFin)) {
-          conflicts.push({
-            type: 'aula',
-            message: `Conflicto de Aula: El "${aula}" ya está ocupada por ${s.nombreNivel} (Sección ${s.nombreSeccion}) para "${s.nombreMateria}" de ${s.horaInicio} a ${s.horaFin}.`,
-            details: {
-              aula,
-              seccion: `${s.nombreNivel} (${s.nombreSeccion})`,
-              materia: s.nombreMateria,
-              horarioExistente: `${s.horaInicio} - ${s.horaFin}`,
-            },
-          });
-        }
-      }
-    }
-  }
-
-  const currentMateriaAssignment = db.docenteMaterias.find((a) => a.idMateria === Number(idMateria));
-  if (currentMateriaAssignment && currentMateriaAssignment.idUsuario) {
+  const assignedTeachers = db.docenteMaterias.filter((a) => a.idMateria === Number(idMateria) && a.idUsuario);
+  const seenTeacherIds = new Set<number>();
+  for (const currentMateriaAssignment of assignedTeachers) {
     const teacherId = currentMateriaAssignment.idUsuario;
+    if (seenTeacherIds.has(teacherId)) continue;
+    seenTeacherIds.add(teacherId);
+
     const teacher = userMap.get(teacherId);
     const teacherName = teacher ? `${teacher.nombre} ${teacher.apellidos}` : `Docente #${teacherId}`;
     const teacherMateriaIds = new Set(
@@ -4722,47 +4731,186 @@ export async function suggestConflictFreeSlots(data: {
   idAno: number;
   idSeccion: number;
   idMateria: number;
+  diaSemana?: string;
+  duracionMinutos?: number;
   aula?: string | null;
   idHorarioExcluir?: number;
 }): Promise<SlotSuggestion[]> {
+  const db = await readDb();
   const DIAS = ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes'];
-  const BLOQUES = [
-    { inicio: '07:00', fin: '07:45', texto: '07:00 - 07:45' },
-    { inicio: '07:45', fin: '08:30', texto: '07:45 - 08:30' },
-    { inicio: '08:30', fin: '09:15', texto: '08:30 - 09:15' },
-    { inicio: '09:45', fin: '10:30', texto: '09:45 - 10:30' },
-    { inicio: '10:30', fin: '11:15', texto: '10:30 - 11:15' },
-    { inicio: '11:15', fin: '12:00', texto: '11:15 - 12:00' },
-  ];
+  const blockDuration =
+    data.duracionMinutos && Number.isFinite(Number(data.duracionMinutos))
+      ? Math.max(15, Math.min(240, Math.round(Number(data.duracionMinutos))))
+      : 45;
+
+  const targetAno = Number(data.idAno);
+  const targetSeccion = Number(data.idSeccion);
+  const targetMateria = Number(data.idMateria);
+  const excludeId = data.idHorarioExcluir ? Number(data.idHorarioExcluir) : undefined;
+
+  const activeSalidas = db.salidasInstitucionales
+    .filter((s) => s.activo)
+    .filter((s) => {
+      const sAno = s.idAno != null && Number(s.idAno) > 0 ? Number(s.idAno) : null;
+      return sAno === null || sAno === targetAno;
+    });
+
+  const applicableSalidaMin =
+    activeSalidas.length > 0
+      ? Math.min(...activeSalidas.map((s) => timeToMinutes(s.horaSalida)))
+      : null;
+
+  const anoSchedules = db.horarios.filter((h) => h.idAno === targetAno);
+  const minExistingStart = anoSchedules.reduce(
+    (min, h) => Math.min(min, timeToMinutes(h.horaInicio)),
+    7 * 60
+  );
+  const maxExistingEnd = anoSchedules.reduce(
+    (max, h) => Math.max(max, timeToMinutes(h.horaFin)),
+    0
+  );
+
+  const dayStartMin = Math.min(7 * 60, minExistingStart > 0 ? minExistingStart : 7 * 60);
+  const rawDayEndMin =
+    applicableSalidaMin !== null && applicableSalidaMin > dayStartMin
+      ? applicableSalidaMin
+      : Math.max(12 * 60 + 30, maxExistingEnd || 12 * 60 + 30);
+  const dayEndMin = Math.min(20 * 60, Math.max(dayStartMin + blockDuration, rawDayEndMin));
+
+  const activeRecesos = db.recesosInstitucionales
+    .filter((r) => r.activo)
+    .map((r) => ({
+      start: timeToMinutes(r.horaInicio),
+      end: timeToMinutes(r.horaFin),
+    }))
+    .filter((r) => r.end > r.start);
+
+  const teacherIds = new Set(
+    db.docenteMaterias
+      .filter((dm) => dm.idMateria === targetMateria && dm.idUsuario)
+      .map((dm) => dm.idUsuario)
+  );
+  const teacherMateriaIds = new Set(
+    db.docenteMaterias
+      .filter((dm) => teacherIds.has(dm.idUsuario))
+      .map((dm) => dm.idMateria)
+  );
+
+  const weekDates = getCaracasCurrentWeekDatesByDay();
+  const lapsoMap = new Map(db.lapsosEscolares.map((l) => [l.id, l]));
+  const dayHolidayStatus = new Map<string, VerificarDiaNoLaborableResult>();
+  for (const dia of DIAS) {
+    dayHolidayStatus.set(dia, evaluateDiaNoLaborable(db.diasNoLaborables, weekDates[dia], lapsoMap));
+  }
+
+  const preferredDay = data.diaSemana && DIAS.includes(data.diaSemana) ? data.diaSemana : null;
+  const remainingDays = DIAS.filter((d) => d !== preferredDay).sort((a, b) => {
+    const aNonWorking = dayHolidayStatus.get(a)?.esNoLaborable ? 1 : 0;
+    const bNonWorking = dayHolidayStatus.get(b)?.esNoLaborable ? 1 : 0;
+    return aNonWorking - bNonWorking;
+  });
+  const orderedDays = preferredDay ? [preferredDay, ...remainingDays] : remainingDays;
 
   const suggestions: SlotSuggestion[] = [];
-  const targetAula = data.aula || 'Aula';
 
-  for (const dia of DIAS) {
-    for (const bloque of BLOQUES) {
-      const check = await detectHorarioConflict({
-        idHorario: data.idHorarioExcluir,
-        idAno: data.idAno,
-        idSeccion: data.idSeccion,
-        idMateria: data.idMateria,
-        diaSemana: dia,
-        horaInicio: bloque.inicio,
-        horaFin: bloque.fin,
-        aula: targetAula,
-      });
+  for (const dia of orderedDays) {
+    const dayBlocked: Array<{ start: number; end: number }> = [...activeRecesos];
 
-      if (!check.hasConflict) {
-        suggestions.push({
-          diaSemana: dia,
-          horaInicio: bloque.inicio,
-          horaFin: bloque.fin,
-          aula: targetAula,
-          bloqueTexto: `${dia} ${bloque.texto}`,
-        });
-        if (suggestions.length >= 6) return suggestions;
+    for (const h of db.horarios) {
+      if (h.diaSemana !== dia) continue;
+      if (excludeId && h.idHorario === excludeId) continue;
+      const isSameSection = h.idAno === targetAno && h.idSeccion === targetSeccion;
+      const isSameTeacher = teacherMateriaIds.has(h.idMateria);
+      if (isSameSection || isSameTeacher) {
+        const sMin = timeToMinutes(h.horaInicio);
+        const eMin = timeToMinutes(h.horaFin);
+        if (eMin > sMin) {
+          dayBlocked.push({ start: sMin, end: eMin });
+        }
       }
     }
+
+    const clipped = dayBlocked
+      .map((b) => ({
+        start: Math.max(dayStartMin, b.start),
+        end: Math.min(dayEndMin, b.end),
+      }))
+      .filter((b) => b.end > b.start)
+      .sort((a, b) => a.start - b.start || a.end - b.end);
+
+    const merged: Array<{ start: number; end: number }> = [];
+    for (const interval of clipped) {
+      const last = merged[merged.length - 1];
+      if (!last || interval.start > last.end) {
+        merged.push({ ...interval });
+      } else {
+        last.end = Math.max(last.end, interval.end);
+      }
+    }
+
+    const freeGaps: Array<{ start: number; end: number }> = [];
+    let cursor = dayStartMin;
+    for (const b of merged) {
+      if (b.start - cursor >= blockDuration) {
+        freeGaps.push({ start: cursor, end: b.start });
+      }
+      cursor = Math.max(cursor, b.end);
+    }
+    if (dayEndMin - cursor >= blockDuration) {
+      freeGaps.push({ start: cursor, end: dayEndMin });
+    }
+
+    const holidayInfo = dayHolidayStatus.get(dia);
+    const isPreferred = preferredDay === dia;
+    let addedForDay = 0;
+    const maxForThisDay = isPreferred ? 6 : 3;
+
+    for (const gap of freeGaps) {
+      let slotStart = gap.start;
+      while (slotStart + blockDuration <= gap.end) {
+        const slotEnd = slotStart + blockDuration;
+        const inicio = minutesToHHMM(slotStart);
+        const fin = minutesToHHMM(slotEnd);
+
+        const check = detectHorarioConflictInDb(db, {
+          idHorario: excludeId,
+          idAno: targetAno,
+          idSeccion: targetSeccion,
+          idMateria: targetMateria,
+          diaSemana: dia,
+          horaInicio: inicio,
+          horaFin: fin,
+        });
+
+        if (!check.hasConflict) {
+          suggestions.push({
+            diaSemana: dia,
+            horaInicio: inicio,
+            horaFin: fin,
+            aula: null,
+            bloqueTexto: `${dia} ${inicio} - ${fin}`,
+            fechaReferencia: weekDates[dia],
+            esNoLaborable: Boolean(holidayInfo?.esNoLaborable),
+            motivoNoLaborable: holidayInfo?.motivo ?? null,
+            esDiaSeleccionado: isPreferred,
+          });
+          addedForDay++;
+          if (suggestions.length >= 12 || addedForDay >= maxForThisDay) {
+            break;
+          }
+        }
+        slotStart = slotEnd;
+      }
+      if (suggestions.length >= 12 || addedForDay >= maxForThisDay) {
+        break;
+      }
+    }
+
+    if (suggestions.length >= 12) {
+      break;
+    }
   }
+
   return suggestions;
 }
 
@@ -4873,7 +5021,6 @@ export async function autoResolveHorarioConflicts(): Promise<AutoResolveResult> 
       idSeccion: number;
       idMateria: number;
       teacherId: number;
-      room: string;
       originalAula: string | null;
       slotIdx: number;
     }
@@ -4884,13 +5031,11 @@ export async function autoResolveHorarioConflicts(): Promise<AutoResolveResult> 
       idSeccion: h.idSeccion,
       idMateria: h.idMateria,
       teacherId: materiaTeacherMap.get(h.idMateria) || 0,
-      room: (h.aula || '').trim().toLowerCase(),
       originalAula: h.aula ? h.aula.trim() : null,
       slotIdx: getSlotIdx(h.diaSemana, h.horaInicio),
     }));
 
     const slotTeacherCounts: Map<number, number>[] = Array.from({ length: totalSlots }, () => new Map());
-    const slotRoomCounts: Map<string, number>[] = Array.from({ length: totalSlots }, () => new Map());
     const slotSalidaPenaltyByAno = new Map<string, number>();
 
     for (const s of activeSalidas) {
@@ -4914,19 +5059,12 @@ export async function autoResolveHorarioConflicts(): Promise<AutoResolveResult> 
         const tc = slotTeacherCounts[b.slotIdx];
         tc.set(b.teacherId, (tc.get(b.teacherId) || 0) + 1);
       }
-      if (b.room) {
-        const rc = slotRoomCounts[b.slotIdx];
-        rc.set(b.room, (rc.get(b.room) || 0) + 1);
-      }
     }
 
     function slotScore(s: number): number {
       let score = 0;
       for (const count of slotTeacherCounts[s].values()) {
         if (count > 1) score += (count - 1) * 10;
-      }
-      for (const count of slotRoomCounts[s].values()) {
-        if (count > 1) score += (count - 1) * 20;
       }
       return score;
     }
@@ -4981,14 +5119,10 @@ export async function autoResolveHorarioConflicts(): Promise<AutoResolveResult> 
         getSalidaPenaltyForBlock(bB, sB);
 
       if (bA.teacherId > 0) slotTeacherCounts[sA].set(bA.teacherId, slotTeacherCounts[sA].get(bA.teacherId)! - 1);
-      if (bA.room) slotRoomCounts[sA].set(bA.room, slotRoomCounts[sA].get(bA.room)! - 1);
       if (bB.teacherId > 0) slotTeacherCounts[sB].set(bB.teacherId, slotTeacherCounts[sB].get(bB.teacherId)! - 1);
-      if (bB.room) slotRoomCounts[sB].set(bB.room, slotRoomCounts[sB].get(bB.room)! - 1);
 
       if (bA.teacherId > 0) slotTeacherCounts[sB].set(bA.teacherId, (slotTeacherCounts[sB].get(bA.teacherId) || 0) + 1);
-      if (bA.room) slotRoomCounts[sB].set(bA.room, (slotRoomCounts[sB].get(bA.room) || 0) + 1);
       if (bB.teacherId > 0) slotTeacherCounts[sA].set(bB.teacherId, (slotTeacherCounts[sA].get(bB.teacherId) || 0) + 1);
-      if (bB.room) slotRoomCounts[sA].set(bB.room, (slotRoomCounts[sA].get(bB.room) || 0) + 1);
 
       const post =
         slotScore(sA) +
@@ -5003,14 +5137,10 @@ export async function autoResolveHorarioConflicts(): Promise<AutoResolveResult> 
         totalScore += delta;
       } else {
         if (bA.teacherId > 0) slotTeacherCounts[sB].set(bA.teacherId, slotTeacherCounts[sB].get(bA.teacherId)! - 1);
-        if (bA.room) slotRoomCounts[sB].set(bA.room, slotRoomCounts[sB].get(bA.room)! - 1);
         if (bB.teacherId > 0) slotTeacherCounts[sA].set(bB.teacherId, slotTeacherCounts[sA].get(bB.teacherId)! - 1);
-        if (bB.room) slotRoomCounts[sA].set(bB.room, slotRoomCounts[sA].get(bB.room)! - 1);
 
         if (bA.teacherId > 0) slotTeacherCounts[sA].set(bA.teacherId, slotTeacherCounts[sA].get(bA.teacherId)! + 1);
-        if (bA.room) slotRoomCounts[sA].set(bA.room, slotRoomCounts[sA].get(bA.room)! + 1);
         if (bB.teacherId > 0) slotTeacherCounts[sB].set(bB.teacherId, slotTeacherCounts[sB].get(bB.teacherId)! + 1);
-        if (bB.room) slotRoomCounts[sB].set(bB.room, slotRoomCounts[sB].get(bB.room)! + 1);
       }
     }
 
@@ -5038,7 +5168,7 @@ export async function autoResolveHorarioConflicts(): Promise<AutoResolveResult> 
       finalConflicts: totalScore,
       message:
         totalScore === 0
-          ? 'Todos los choques y conflictos de horarios, aulas, recesos y salidas fueron resueltos con éxito (0 conflictos).'
+          ? 'Todos los choques y conflictos de horarios, secciones, docentes, recesos y salidas fueron resueltos con éxito (0 conflictos).'
           : `Se optimizó la malla horaria reduciendo los conflictos de ${initialConflicts} a ${totalScore}.`,
     };
   });

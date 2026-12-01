@@ -928,6 +928,8 @@ export async function fetchSuggestedSlots(data: {
   idAno: number;
   idSeccion: number;
   idMateria: number;
+  diaSemana?: string;
+  duracionMinutos?: number;
   aula?: string;
   idHorarioExcluir?: number;
 }): Promise<SlotSuggestion[]> {
