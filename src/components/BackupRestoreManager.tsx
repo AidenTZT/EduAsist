@@ -289,6 +289,7 @@ export const BackupRestoreManager: React.FC<BackupRestoreManagerProps> = ({
   // 2. Manejo de archivo seleccionado para restauración
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
 
     if (!file.name.endsWith('.json')) {
@@ -1019,7 +1020,7 @@ export const BackupRestoreManager: React.FC<BackupRestoreManagerProps> = ({
       {/* Modal de Confirmación de Restauración */}
       {showRestoreModal && fileContent && (
         <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-[#121212] rounded-3xl max-w-lg w-full border border-slate-200 dark:border-[#27272A] shadow-2xl p-6 space-y-5 animate-in fade-in zoom-in-95 duration-150">
+          <div className="bg-white dark:bg-[#121212] rounded-3xl max-w-lg w-full max-h-[90vh] overflow-y-auto border border-slate-200 dark:border-[#27272A] shadow-2xl p-6 space-y-5 animate-in fade-in zoom-in-95 duration-150">
             <div className="flex items-center space-x-3 text-amber-600 dark:text-amber-400">
               <AlertCircle className="w-6 h-6" />
               <h3 className="font-black text-base text-slate-900 dark:text-[#F4F4F5]">
@@ -1074,8 +1075,8 @@ export const BackupRestoreManager: React.FC<BackupRestoreManagerProps> = ({
               <button
                 type="button"
                 onClick={handleConfirmRestore}
-                disabled={restoring}
-                className="px-5 py-2.5 rounded-xl text-xs font-bold bg-amber-600 hover:bg-amber-700 text-white shadow-xs flex items-center space-x-2 cursor-pointer disabled:opacity-50"
+                disabled={restoring || !fileContent?.metadata?.checksumSha256}
+                className="px-5 py-2.5 rounded-xl text-xs font-bold bg-amber-600 hover:bg-amber-700 text-white shadow-xs flex items-center space-x-2 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 <span>{restoring ? 'Restaurando...' : 'Sí, Ejecutar Restauración'}</span>
               </button>
@@ -1087,7 +1088,7 @@ export const BackupRestoreManager: React.FC<BackupRestoreManagerProps> = ({
       {/* Modal de Confirmación de Reinicio a Semilla Maestra */}
       {showResetModal && (
         <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-[#121212] rounded-3xl max-w-lg w-full border border-rose-200 dark:border-rose-900 shadow-2xl p-6 space-y-5 animate-in fade-in zoom-in-95 duration-150">
+          <div className="bg-white dark:bg-[#121212] rounded-3xl max-w-lg w-full max-h-[90vh] overflow-y-auto border border-rose-200 dark:border-rose-900 shadow-2xl p-6 space-y-5 animate-in fade-in zoom-in-95 duration-150">
             <div className="flex items-center space-x-3 text-rose-600 dark:text-rose-400">
               <ShieldAlert className="w-6 h-6" />
               <h3 className="font-black text-base text-slate-900 dark:text-[#F4F4F5]">

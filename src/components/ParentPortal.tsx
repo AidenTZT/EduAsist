@@ -38,6 +38,7 @@ import {
   Inbox,
   CheckCheck,
   AlertTriangle,
+  Archive,
 } from 'lucide-react';
 import type {
   Representante,
@@ -50,6 +51,7 @@ import type {
   LapsoEscolar,
   LapsoBreakdownStats,
   NotificacionRepresentante,
+  ResumenAsistenciaConsolidado,
 } from '../types.ts';
 import {
   loginWithCredentials,
@@ -1364,6 +1366,10 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
       )
     : allStudentAttendances;
 
+  const studentResumenesHistoricos: ResumenAsistenciaConsolidado[] = (
+    portalData?.resumenesHistoricos || []
+  ).filter((r) => r.estudianteId === currentStudent?.idEstudiante);
+
   const childLapsoBreakdown: LapsoBreakdownStats[] = portalLapsos.map((lapso) => {
     const items = allStudentAttendances.filter(
       (a) =>
@@ -1917,6 +1923,7 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
 
           {/* Tab 1: Attendance with Exact Server Arrival Time (Table-to-Card on Mobile) */}
           {activeTab === 'asistencias' && (
+            <div className="space-y-4">
             <div className="bg-white dark:bg-[#121212] rounded-3xl border border-slate-200 dark:border-[#27272A] shadow-xs overflow-hidden">
               <div className="p-4 bg-slate-50/80 dark:bg-[#181818] border-b border-slate-200 dark:border-[#27272A] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>
@@ -2136,6 +2143,101 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
                   </div>
                 </>
               )}
+            </div>
+
+            {studentResumenesHistoricos.length > 0 && (
+              <div className="bg-white dark:bg-[#121212] rounded-3xl border border-slate-200 dark:border-[#27272A] shadow-xs overflow-hidden">
+                <div className="p-4 bg-slate-50/80 dark:bg-[#181818] border-b border-slate-200 dark:border-[#27272A] flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div className="flex items-center gap-2.5">
+                    <div className="p-2 rounded-xl bg-indigo-50 dark:bg-indigo-950/50 text-indigo-600 dark:text-indigo-400">
+                      <Archive className="w-4 h-4" />
+                    </div>
+                    <div>
+                      <h3 className="font-bold text-sm text-slate-900 dark:text-[#F4F4F5]">
+                        Historial Compactado de Períodos Cerrados
+                      </h3>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        Resúmenes consolidados de años o lapsos cerrados oficialmente
+                      </p>
+                    </div>
+                  </div>
+                  <span className="text-xs font-semibold px-2.5 py-1 rounded-md bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 whitespace-nowrap self-start sm:self-auto">
+                    {studentResumenesHistoricos.length}{' '}
+                    {studentResumenesHistoricos.length === 1 ? 'período' : 'períodos'}
+                  </span>
+                </div>
+
+                <div className="p-4 grid grid-cols-1 md:grid-cols-2 gap-3">
+                  {studentResumenesHistoricos.map((resumen) => {
+                    const justifTotal = resumen.justificados + resumen.reposoMedico;
+                    const isHighlighted =
+                      selectedLapsoId > 0 && resumen.lapsoId === selectedLapsoId;
+                    return (
+                      <div
+                        key={resumen.idResumen}
+                        className={`p-4 rounded-2xl border space-y-3 transition-colors ${
+                          isHighlighted
+                            ? 'bg-indigo-50/60 dark:bg-indigo-950/30 border-indigo-300 dark:border-indigo-700'
+                            : 'bg-slate-50/70 dark:bg-[#181818] border-slate-200/80 dark:border-[#27272A]'
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <p className="text-sm font-bold text-slate-900 dark:text-[#F4F4F5] truncate">
+                              {resumen.lapsoNombre || 'Consolidado del período'}
+                            </p>
+                            <p className="text-xs text-slate-500 dark:text-slate-400">
+                              Año Lectivo {resumen.anioLectivo}
+                              {resumen.nombreNivel ? ` • ${resumen.nombreNivel}` : ''}
+                            </p>
+                          </div>
+                          <span className="px-2.5 py-1 rounded-full text-xs font-black bg-indigo-100 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 shrink-0">
+                            {resumen.porcentajeAsistencia.toFixed(1)}%
+                          </span>
+                        </div>
+
+                        <div className="grid grid-cols-5 gap-1.5 text-center text-[11px]">
+                          <div className="bg-white dark:bg-[#121212] rounded-xl py-1.5 px-1 border border-slate-200/70 dark:border-[#27272A]">
+                            <div className="font-black text-slate-800 dark:text-[#F4F4F5]">
+                              {resumen.totalRegistros}
+                            </div>
+                            <div className="text-[10px] text-slate-400">Total</div>
+                          </div>
+                          <div className="bg-white dark:bg-[#121212] rounded-xl py-1.5 px-1 border border-slate-200/70 dark:border-[#27272A]">
+                            <div className="font-black text-emerald-600 dark:text-emerald-400">
+                              {resumen.presentes}
+                            </div>
+                            <div className="text-[10px] text-slate-400">Pres.</div>
+                          </div>
+                          <div className="bg-white dark:bg-[#121212] rounded-xl py-1.5 px-1 border border-slate-200/70 dark:border-[#27272A]">
+                            <div className="font-black text-amber-600 dark:text-amber-400">
+                              {resumen.tardes}
+                            </div>
+                            <div className="text-[10px] text-slate-400">Tarde</div>
+                          </div>
+                          <div className="bg-white dark:bg-[#121212] rounded-xl py-1.5 px-1 border border-slate-200/70 dark:border-[#27272A]">
+                            <div className="font-black text-rose-600 dark:text-rose-400">
+                              {resumen.ausentes}
+                            </div>
+                            <div className="text-[10px] text-slate-400">Aus.</div>
+                          </div>
+                          <div className="bg-white dark:bg-[#121212] rounded-xl py-1.5 px-1 border border-slate-200/70 dark:border-[#27272A]">
+                            <div className="font-black text-violet-600 dark:text-violet-400">
+                              {justifTotal}
+                            </div>
+                            <div className="text-[10px] text-slate-400">Justif.</div>
+                          </div>
+                        </div>
+
+                        <p className="text-[11px] text-slate-400 dark:text-slate-500">
+                          Compactado el {formatDateEs(resumen.fechaCompactacion.slice(0, 10))}
+                        </p>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
             </div>
           )}
 

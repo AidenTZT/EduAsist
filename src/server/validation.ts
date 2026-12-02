@@ -1081,6 +1081,16 @@ export const updateEstudianteSchema = z.object({
   estadoAcademico: z.enum(['ACTIVO', 'EGRESADO', 'RETIRADO']).optional(),
 });
 
+const ACADEMIC_YEAR_RANGE_REGEX = /^(\d{4})\s*[-–—/]\s*(\d{4})$/;
+
+function isValidAcademicYearPeriod(val: string): boolean {
+  const match = String(val || '').trim().match(ACADEMIC_YEAR_RANGE_REGEX);
+  if (!match) return false;
+  const startYear = Number(match[1]);
+  const endYear = Number(match[2]);
+  return startYear >= 2000 && startYear <= 2100 && endYear > startYear && endYear - startYear <= 2;
+}
+
 export const cierreAnioEscolarSchema = z
   .object({
     anioLectivo: z.preprocess(
@@ -1098,8 +1108,12 @@ export const cierreAnioEscolarSchema = z
       z
         .string()
         .trim()
-        .min(4, 'El nuevo año lectivo debe tener al menos 4 caracteres (ej. 2026 - 2027).')
+        .min(9, 'El nuevo año lectivo debe tener formato "YYYY - YYYY" (ej. 2026 - 2027).')
         .max(40)
+        .refine(isValidAcademicYearPeriod, {
+          message:
+            'El nuevo año lectivo debe usar el formato "YYYY - YYYY" con año final posterior al inicial (ej. 2026 - 2027).',
+        })
         .optional()
     ),
     dryRun: z.boolean().optional().default(false),
@@ -1203,14 +1217,6 @@ export const resetDatabaseSchema = z.object({
   }),
 });
 
-export const cierreBackupFilenameSchema = z
-  .string()
-  .trim()
-  .refine((val) => !val.includes('..') && !val.includes('/') && !val.includes('\\'), {
-    message: 'Nombre de archivo de respaldo inválido.',
-  })
-  .regex(/^cierre-[a-zA-Z0-9._-]+\.json$/, 'Nombre de archivo de respaldo inválido.');
-
 export const backupLogsQuerySchema = z.object({
   page: z.preprocess(
     emptyToUndefined,
@@ -1258,6 +1264,10 @@ export const resumenesAsistenciaQuerySchema = z.object({
   estudianteId: z.preprocess(
     emptyToUndefined,
     z.coerce.number().int().positive('ID de estudiante inválido.').optional()
+  ),
+  lapsoId: z.preprocess(
+    emptyToUndefined,
+    z.coerce.number().int().positive('ID de lapso inválido.').optional()
   ),
 });
 

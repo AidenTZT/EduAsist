@@ -10,6 +10,7 @@ import {
   startInstitutionalMilestoneScheduler,
 } from './src/server/api.ts';
 import { isOriginAllowedForRequest } from './src/server/auth.ts';
+import { flushPendingAuditLogs } from './src/server/localDb.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -146,7 +147,30 @@ if (!isProd) {
   });
 }
 
-app.listen(PORT, '0.0.0.0', () => {
+const httpServer = app.listen(PORT, '0.0.0.0', () => {
   console.log(`[Seguridad] EduAsist activo en http://0.0.0.0:${PORT} (Modo: ${isProd ? 'Producción' : 'Desarrollo'})`);
   startInstitutionalMilestoneScheduler();
+});
+
+let shuttingDown = false;
+async function handleGracefulShutdown(signal: string) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  console.log(`[Sistema] Señal ${signal} recibida. Guardando bitácora pendiente...`);
+  try {
+    await flushPendingAuditLogs();
+  } catch (err) {
+    console.error('[Sistema] Error al vaciar bitácora en apagado:', err);
+  }
+  httpServer.close(() => {
+    process.exit(0);
+  });
+  setTimeout(() => process.exit(0), 4000).unref();
+}
+
+process.on('SIGTERM', () => {
+  void handleGracefulShutdown('SIGTERM');
+});
+process.on('SIGINT', () => {
+  void handleGracefulShutdown('SIGINT');
 });

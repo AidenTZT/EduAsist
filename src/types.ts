@@ -429,6 +429,7 @@ export interface PortalRepresentanteData {
     modificadoPorNombre?: string | null;
     fechaModificacion?: string | null;
   }>;
+  resumenesHistoricos?: ResumenAsistenciaConsolidado[];
 }
 
 export interface AutoResolveResult {
@@ -577,47 +578,6 @@ export interface CierreAnioEscolarMetricas {
   lapsosAfectadosCount: number;
 }
 
-export interface CierreAnioEscolarSnapshot {
-  metadata: {
-    sistema: string;
-    tipo: 'CIERRE_ANIO_LECTIVO_Y_COMPACTACION';
-    fechaGeneracion: string;
-    generadoPor: { id?: number; email?: string; rol?: string };
-    parametros: {
-      anioLectivoObjetivo?: string | null;
-      lapsoIds?: number[];
-      incluirInactivosAniosAnteriores: boolean;
-      incluirLapsosCerrados: boolean;
-      nuevoAnoLectivo?: string | null;
-    };
-    anoLectivoActivoAntes: string;
-    anoLectivoActivoDespues: string;
-    conteos: {
-      estudiantesInvolucrados: number;
-      lapsosInvolucrados: number;
-      materiasInvolucradas?: number;
-      seccionesInvolucradas?: number;
-      resumenesGenerados: number;
-      asistenciasRespaldadas: number;
-    };
-  };
-  data: {
-    estudiantesInvolucrados: Estudiante[];
-    lapsosInvolucrados: LapsoEscolar[];
-    anosEscolares?: AnoEscolar[];
-    seccionesInvolucradas?: Seccion[];
-    materiasInvolucradas?: Materia[];
-    resumenesGenerados: ResumenAsistenciaConsolidado[];
-    asistenciasRespaldadas: RegistroAsistencia[];
-  };
-}
-
-export interface RespaldoCierreArchivoMeta {
-  filename: string;
-  sizeBytes: number;
-  createdAt: string;
-}
-
 export interface CierreAnioEscolarResponse {
   success: boolean;
   dryRun: boolean;
@@ -626,8 +586,7 @@ export interface CierreAnioEscolarResponse {
   anosDisponibles: string[];
   lapsosDisponibles: LapsoEscolar[];
   resumenesGenerados: ResumenAsistenciaConsolidado[];
-  respaldoSnapshot?: CierreAnioEscolarSnapshot | null;
-  respaldoArchivoId?: string | null;
+  advertencias?: string[];
 }
 
 export interface LimpiezaAntiguosRequest {

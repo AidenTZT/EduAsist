@@ -55,7 +55,6 @@ import {
   resumenesAsistenciaQuerySchema,
   restoreBackupSchema,
   resetDatabaseSchema,
-  cierreBackupFilenameSchema,
   backupLogsQuerySchema,
   backupLogIdParamSchema,
   configuracionEntrySchema,
@@ -3359,60 +3358,21 @@ apiRouter.post(
 apiRouter.get(
   '/mantenimiento/resumenes-asistencia',
   requireAuth,
-  requireRole('director', 'coordinador'),
+  requireRole('director', 'coordinador', 'coordinador_seccional'),
   validateQuery(resumenesAsistenciaQuerySchema),
-  async (_req: Request, res: Response) => {
+  async (req: Request, res: Response) => {
     try {
       const query = res.locals.validatedQuery as {
         anioLectivo?: string;
         estudianteId?: number;
+        lapsoId?: number;
       };
-      res.json(await db.getResumenesAsistencia(query));
+      const allowedAnos = isCoordinadorSeccional(req.user)
+        ? getCoordinadorSeccionalAnos(req.user)
+        : undefined;
+      res.json(await db.getResumenesAsistencia({ ...query, allowedAnos }));
     } catch (e: any) {
       sendInternalError(res, 'GET /mantenimiento/resumenes-asistencia', e, 'Error al consultar resúmenes consolidados.');
-    }
-  }
-);
-
-apiRouter.get(
-  '/mantenimiento/cierre-anio-escolar/respaldos',
-  requireAuth,
-  requireRole('director'),
-  async (_req: Request, res: Response) => {
-    try {
-      res.json(await db.listCierreBackups());
-    } catch (e: any) {
-      sendInternalError(res, 'GET /mantenimiento/cierre-anio-escolar/respaldos', e, 'Error al listar respaldos de cierre.');
-    }
-  }
-);
-
-apiRouter.get(
-  '/mantenimiento/cierre-anio-escolar/respaldos/:filename',
-  requireAuth,
-  requireRole('director'),
-  async (req: Request, res: Response) => {
-    try {
-      const parsed = cierreBackupFilenameSchema.safeParse(req.params.filename);
-      if (!parsed.success) {
-        res.status(400).json({
-          error: parsed.error.issues[0]?.message || 'Nombre de archivo de respaldo inválido.',
-        });
-        return;
-      }
-      const snapshot = await db.readCierreBackupFile(parsed.data);
-      await db.logAuditEvent({
-        ...getAuditAuthorFromReq(req),
-        accion: 'BACKUP_CIERRE_DESCARGADO',
-        entidad: 'resumenes_asistencia',
-        idEntidad: parsed.data,
-        detalles: { filename: parsed.data },
-      });
-      res.setHeader('Content-Disposition', `attachment; filename="${parsed.data}"`);
-      res.json(snapshot);
-    } catch (e: any) {
-      const status = e?.statusCode === 404 ? 404 : 400;
-      res.status(status).json({ error: e.message || 'No se pudo descargar el respaldo.' });
     }
   }
 );

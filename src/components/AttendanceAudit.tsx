@@ -24,6 +24,7 @@ import {
   ChevronsLeft,
   ChevronsRight,
   CalendarRange,
+  Archive,
 } from 'lucide-react';
 import type {
   AnoEscolar,
@@ -37,12 +38,14 @@ import type {
   AttendanceSummaryStats,
   LapsoEscolar,
   LapsoBreakdownStats,
+  ResumenAsistenciaConsolidado,
 } from '../types.ts';
 import {
   fetchAsistenciaGeneral,
   fetchAuditLogs,
   fetchConfiguracion,
   fetchLapsos,
+  fetchResumenesAsistencia,
   updateAsistenciaJustificacion,
 } from '../lib/api.ts';
 import {
@@ -343,8 +346,11 @@ export const AttendanceAudit: React.FC<AttendanceAuditProps> = ({
   const [logPagination, setLogPagination] = useState<PaginationMeta>(EMPTY_PAGINATION);
   const [selectedLogDetail, setSelectedLogDetail] = useState<AuditLog | null>(null);
   const [reloadingData, setReloadingData] = useState<boolean>(false);
+  const [resumenesHistoricos, setResumenesHistoricos] = useState<ResumenAsistenciaConsolidado[]>([]);
+  const [loadingResumenes, setLoadingResumenes] = useState<boolean>(false);
   const attendanceSeqRef = useRef<number>(0);
   const logsSeqRef = useRef<number>(0);
+  const resumenesSeqRef = useRef<number>(0);
 
   useEffect(() => {
     fetchConfiguracion()
@@ -483,12 +489,34 @@ export const AttendanceAudit: React.FC<AttendanceAuditProps> = ({
     }
   };
 
+  const loadResumenesHistoricos = async () => {
+    if (!isAuthorized) return;
+    const seq = ++resumenesSeqRef.current;
+    setLoadingResumenes(true);
+    try {
+      const list = await fetchResumenesAsistencia({
+        lapsoId: selectedLapsoId || undefined,
+      });
+      if (seq !== resumenesSeqRef.current) return;
+      setResumenesHistoricos(list);
+    } catch (err) {
+      if (seq !== resumenesSeqRef.current) return;
+      console.warn('No se pudieron consultar los resúmenes históricos compactados:', err);
+      setResumenesHistoricos([]);
+    } finally {
+      if (seq === resumenesSeqRef.current) {
+        setLoadingResumenes(false);
+      }
+    }
+  };
+
   const handleReloadAudit = async () => {
     setReloadingData(true);
     try {
       if (subTab === 'asistencias') {
         await Promise.all([
           loadGeneralAttendance(),
+          loadResumenesHistoricos(),
           fetchLapsos()
             .then((list) => setLapsos(list))
             .catch(() => {}),
@@ -534,6 +562,12 @@ export const AttendanceAudit: React.FC<AttendanceAuditProps> = ({
     selectedEstadoFilter,
     debouncedSearch,
   ]);
+
+  useEffect(() => {
+    if (isAuthorized && subTab === 'asistencias') {
+      loadResumenesHistoricos();
+    }
+  }, [isAuthorized, subTab, selectedLapsoId]);
 
   useEffect(() => {
     if (isAuthorized && subTab === 'seguridad' && currentUser?.rol === 'director') {
@@ -1364,6 +1398,127 @@ export const AttendanceAudit: React.FC<AttendanceAuditProps> = ({
               itemLabel="registros"
             />
           </div>
+
+          {(() => {
+            const normalizedSearch = debouncedSearch.trim().toLowerCase();
+            const filteredResumenes = resumenesHistoricos.filter((r) => {
+              if (selectedAnoId > 0 && r.anioEscolarId !== selectedAnoId) return false;
+              if (normalizedSearch) {
+                const haystack = `${r.estudianteNombre || ''} ${r.estudianteCedula || ''} ${r.anioLectivo} ${r.lapsoNombre || ''} ${r.nombreNivel || ''}`.toLowerCase();
+                if (!haystack.includes(normalizedSearch)) return false;
+              }
+              return true;
+            });
+
+            if (filteredResumenes.length === 0 && !loadingResumenes) {
+              return null;
+            }
+
+            return (
+              <div className="bg-white dark:bg-[#121212] rounded-2xl border border-slate-200 dark:border-[#27272A] overflow-hidden shadow-xs">
+                <div className="px-4 py-3.5 bg-slate-50 dark:bg-[#181818] border-b border-slate-200 dark:border-[#27272A] flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2.5">
+                    <div className="p-2 rounded-xl bg-indigo-50 dark:bg-indigo-950/50 text-indigo-600 dark:text-indigo-400">
+                      <Archive className="w-4 h-4" />
+                    </div>
+                    <div>
+                      <h3 className="text-xs font-bold uppercase tracking-wider text-slate-800 dark:text-[#F4F4F5]">
+                        Resúmenes Históricos Compactados ({filteredResumenes.length})
+                      </h3>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        Consolidados preservados de cierres de año y lapsos compactados
+                      </p>
+                    </div>
+                  </div>
+                  {loadingResumenes && (
+                    <span className="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400">
+                      Actualizando resúmenes...
+                    </span>
+                  )}
+                </div>
+
+                {filteredResumenes.length > 0 && (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse text-xs">
+                      <thead>
+                        <tr className="bg-slate-50/70 dark:bg-[#181818]/70 border-b border-slate-200 dark:border-[#27272A] text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
+                          <th className="py-2.5 px-4 min-w-[180px]">Estudiante</th>
+                          <th className="py-2.5 px-4 min-w-[110px]">Año / Nivel</th>
+                          <th className="py-2.5 px-4 min-w-[130px]">Lapso</th>
+                          <th className="py-2.5 px-3 text-center">Pres.</th>
+                          <th className="py-2.5 px-3 text-center">Tarde</th>
+                          <th className="py-2.5 px-3 text-center">Aus.</th>
+                          <th className="py-2.5 px-3 text-center">Justif.</th>
+                          <th className="py-2.5 px-3 text-center">Total</th>
+                          <th className="py-2.5 px-3 text-center">Asist. %</th>
+                          <th className="py-2.5 px-4">Compactado</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 dark:divide-[#27272A]">
+                        {filteredResumenes.slice(0, 100).map((r) => (
+                          <tr
+                            key={r.idResumen}
+                            className="hover:bg-slate-50/70 dark:hover:bg-[#181818]/70 transition-colors"
+                          >
+                            <td className="py-2.5 px-4">
+                              <div className="font-bold text-slate-900 dark:text-[#F4F4F5]">
+                                {r.estudianteNombre || `Estudiante #${r.estudianteId}`}
+                              </div>
+                              <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                                {r.estudianteCedula ? formatCedula(r.estudianteCedula) : `ID ${r.estudianteId}`}
+                                {r.estadoAcademico && r.estadoAcademico !== 'ACTIVO' ? ` • ${r.estadoAcademico}` : ''}
+                              </div>
+                            </td>
+                            <td className="py-2.5 px-4">
+                              <div className="font-semibold text-slate-800 dark:text-slate-200">
+                                {r.anioLectivo}
+                              </div>
+                              {r.nombreNivel && (
+                                <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                                  {r.nombreNivel}
+                                </div>
+                              )}
+                            </td>
+                            <td className="py-2.5 px-4 text-slate-700 dark:text-slate-300 font-medium">
+                              {r.lapsoNombre || 'Consolidado anual'}
+                            </td>
+                            <td className="py-2.5 px-3 text-center font-bold text-emerald-600 dark:text-emerald-400 tabular-nums">
+                              {r.presentes}
+                            </td>
+                            <td className="py-2.5 px-3 text-center font-bold text-amber-600 dark:text-amber-400 tabular-nums">
+                              {r.tardes}
+                            </td>
+                            <td className="py-2.5 px-3 text-center font-bold text-rose-600 dark:text-rose-400 tabular-nums">
+                              {r.ausentes}
+                            </td>
+                            <td className="py-2.5 px-3 text-center font-bold text-violet-600 dark:text-violet-400 tabular-nums">
+                              {r.justificados + r.reposoMedico}
+                            </td>
+                            <td className="py-2.5 px-3 text-center font-bold text-slate-800 dark:text-[#F4F4F5] tabular-nums">
+                              {r.totalRegistros}
+                            </td>
+                            <td className="py-2.5 px-3 text-center">
+                              <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-black bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800">
+                                {r.porcentajeAsistencia.toFixed(1)}%
+                              </span>
+                            </td>
+                            <td className="py-2.5 px-4 text-[11px] text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                              {formatDateEs(r.fechaCompactacion.slice(0, 10))}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                    {filteredResumenes.length > 100 && (
+                      <div className="px-4 py-2 text-[11px] text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-[#181818] border-t border-slate-200 dark:border-[#27272A]">
+                        Mostrando los primeros 100 resúmenes de {filteredResumenes.length}. Utiliza el buscador o los filtros de Año/Lapso para acotar resultados.
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
         </div>
       )}
 

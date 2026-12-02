@@ -6,6 +6,7 @@ import { assertNoNumbersInName } from '../lib/validation.ts';
 import {
   getDefaultCargoForRol,
   getLocalNowTimeHHMM,
+  getLocalNowTimeHHMMSS,
   getLocalTodayDateString,
   resolveUserCargo,
 } from '../lib/utils.ts';
@@ -48,8 +49,6 @@ import type {
   ResumenAsistenciaConsolidado,
   CierreAnioEscolarRequest,
   CierreAnioEscolarResponse,
-  CierreAnioEscolarSnapshot,
-  RespaldoCierreArchivoMeta,
   LimpiezaAntiguosRequest,
   LimpiezaAntiguosResponse,
   BackupLog,
@@ -312,7 +311,7 @@ async function normalizeAndEnsureIntegrity(raw: Partial<DatabaseState>): Promise
       ? raw.notificacionesRepresentante.map((n, idx) => ({
           idNotificacion: Number(n.idNotificacion) || idx + 1,
           idRepresentante: Number(n.idRepresentante),
-          tipo: (['asistencia', 'justificacion', 'receso', 'salida'].includes(String(n.tipo))
+          tipo: (['asistencia', 'justificacion', 'receso', 'salida', 'hora_libre'].includes(String(n.tipo))
             ? n.tipo
             : 'asistencia') as TipoNotificacionRepresentante,
           titulo: String(n.titulo || 'Notificación Escolar'),
@@ -3399,7 +3398,7 @@ function extractCyclePromotions(db: DatabaseState, cicloActual: string): Promoci
         : null;
     if (!d) continue;
     const logCiclo = typeof d.cicloLectivo === 'string' ? d.cicloLectivo.trim() : '';
-    if (logCiclo && logCiclo !== cicloActual) continue;
+    if (logCiclo && normalizeAnioLabel(logCiclo) !== normalizeAnioLabel(cicloActual)) continue;
     if (!logCiclo) continue;
 
     const anioOrigenId = Number(d.anioOrigenId || 0);
@@ -4119,7 +4118,7 @@ export async function registrarAsistenciaBatch(
     }
 
     const now = new Date();
-    const serverTime = now.toTimeString().split(' ')[0];
+    const serverTime = getLocalNowTimeHHMMSS();
     const nowIso = now.toISOString();
     const results: RegistroAsistencia[] = [];
     const changedRecords: RegistroAsistencia[] = [];
@@ -5324,7 +5323,12 @@ export async function getPortalRepresentanteData(
     };
   });
 
-  const inboxResult = await getNotificacionesRepresentante(idRepresentante, { limit: 60 });
+  const studentIdSet = new Set(misEstudiantes.map((e) => e.idEstudiante));
+  const [inboxResult, allResumenes] = await Promise.all([
+    getNotificacionesRepresentante(idRepresentante, { limit: 60 }),
+    getResumenesAsistencia(),
+  ]);
+  const resumenesHistoricos = allResumenes.filter((r) => studentIdSet.has(r.estudianteId));
 
   return {
     representante: rep,
@@ -5357,6 +5361,7 @@ export async function getPortalRepresentanteData(
         modificadoPorNombre: a.modificadoPorNombre ?? null,
         fechaModificacion: a.fechaModificacion ?? null,
       })),
+    resumenesHistoricos,
   };
 }
 
@@ -5413,7 +5418,7 @@ function appendAuditLogInMemory(db: DatabaseState, entry: AuditLogInput): AuditL
   };
   db.auditLogs.unshift(logEntry);
 
-  // Al alcanzar el límite de 2000 registros, podar primero los más antiguos de rutina y proteger eventos críticos
+  // Al alcanzar el límite de 2000 registros, podar únicamente eventos de rutina antiguos y proteger siempre eventos críticos
   while (db.auditLogs.length > 2000) {
     let removeIdx = -1;
     for (let i = db.auditLogs.length - 1; i >= 0; i--) {
@@ -5426,7 +5431,7 @@ function appendAuditLogInMemory(db: DatabaseState, entry: AuditLogInput): AuditL
     if (removeIdx !== -1) {
       db.auditLogs.splice(removeIdx, 1);
     } else {
-      db.auditLogs.pop();
+      break;
     }
   }
   return logEntry;
@@ -5799,7 +5804,7 @@ export async function getBackupLogsPaginated(params: {
     if (fs.existsSync(BACKUPS_DIR)) {
       const entries = await fs.promises.readdir(BACKUPS_DIR, { withFileTypes: true });
       for (const entry of entries) {
-        if (entry.isFile() && ANY_BACKUP_FILENAME_RE.test(entry.name)) {
+        if (entry.isFile() && FULL_BACKUP_FILENAME_RE.test(entry.name)) {
           existingDiskFiles.add(entry.name);
         }
       }
@@ -5829,7 +5834,7 @@ export async function getBackupLogsPaginated(params: {
       descargableEnServidor: Boolean(
         log.estado === 'exitoso' &&
           log.archivoNombre &&
-          ANY_BACKUP_FILENAME_RE.test(log.archivoNombre) &&
+          FULL_BACKUP_FILENAME_RE.test(log.archivoNombre) &&
           existingDiskFiles.has(log.archivoNombre)
       ),
     });
@@ -5869,7 +5874,7 @@ export async function readBackupFileByLogId(
     err.statusCode = 404;
     throw err;
   }
-  if (!log.archivoNombre || !ANY_BACKUP_FILENAME_RE.test(log.archivoNombre)) {
+  if (!log.archivoNombre || !FULL_BACKUP_FILENAME_RE.test(log.archivoNombre)) {
     const err = new Error(
       'Este respaldo fue descargado directamente en el navegador y no posee copia archivada en disco del servidor.'
     ) as Error & { statusCode?: number };
@@ -6118,7 +6123,7 @@ export async function restoreFullDatabaseBackup(
         : db.notificacionesRepresentante.filter((n) => restoredRepIds.has(n.idRepresentante)),
       resumenesAsistencia: Array.isArray(backupData.resumenesAsistencia)
         ? backupData.resumenesAsistencia
-        : db.resumenesAsistencia,
+        : [],
     });
 
     // Preservar al Director activo que ejecuta la restauración para evitar pérdida de acceso o sesión vigente
@@ -7067,15 +7072,44 @@ function appendNotificacionesBatchInMemory(
   }
 
   if (createdList.length > 0) {
-    // Conservar máximo MAX_NOTIFICATIONS_PER_REP por representante y límite global acotado
-    const countByRep = new Map<number, number>();
-    db.notificacionesRepresentante = db.notificacionesRepresentante
-      .filter((n) => {
-        const c = (countByRep.get(n.idRepresentante) || 0) + 1;
-        countByRep.set(n.idRepresentante, c);
-        return c <= MAX_NOTIFICATIONS_PER_REP;
-      })
-      .slice(0, MAX_NOTIFICATIONS_GLOBAL);
+    // Conservar máximo MAX_NOTIFICATIONS_PER_REP por representante y límite global acotado,
+    // priorizando siempre las notificaciones no leídas sobre las ya leídas.
+    const byRep = new Map<number, NotificacionRepresentante[]>();
+    for (const n of db.notificacionesRepresentante) {
+      const list = byRep.get(n.idRepresentante) || [];
+      list.push(n);
+      byRep.set(n.idRepresentante, list);
+    }
+    const perRepTrimmed: NotificacionRepresentante[] = [];
+    for (const itemsForRep of byRep.values()) {
+      if (itemsForRep.length <= MAX_NOTIFICATIONS_PER_REP) {
+        perRepTrimmed.push(...itemsForRep);
+        continue;
+      }
+      const unread = itemsForRep.filter((n) => !n.leida);
+      const read = itemsForRep.filter((n) => n.leida);
+      const keptUnread = unread.slice(0, MAX_NOTIFICATIONS_PER_REP);
+      const remaining = Math.max(0, MAX_NOTIFICATIONS_PER_REP - keptUnread.length);
+      perRepTrimmed.push(...keptUnread, ...read.slice(0, remaining));
+    }
+
+    if (perRepTrimmed.length > MAX_NOTIFICATIONS_GLOBAL) {
+      const allUnread = perRepTrimmed
+        .filter((n) => !n.leida)
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.idNotificacion - a.idNotificacion);
+      const allRead = perRepTrimmed
+        .filter((n) => n.leida)
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.idNotificacion - a.idNotificacion);
+      const keptUnread = allUnread.slice(0, MAX_NOTIFICATIONS_GLOBAL);
+      const remainingGlobal = Math.max(0, MAX_NOTIFICATIONS_GLOBAL - keptUnread.length);
+      db.notificacionesRepresentante = [...keptUnread, ...allRead.slice(0, remainingGlobal)].sort(
+        (a, b) => b.createdAt.localeCompare(a.createdAt) || b.idNotificacion - a.idNotificacion
+      );
+    } else {
+      db.notificacionesRepresentante = perRepTrimmed.sort(
+        (a, b) => b.createdAt.localeCompare(a.createdAt) || b.idNotificacion - a.idNotificacion
+      );
+    }
   }
 
   return createdList;
@@ -7167,6 +7201,15 @@ function normalizeAnioLabel(val: string): string {
     .replace(/\s+/g, ' ');
 }
 
+function formatCanonicalAnioLabel(val: string): string {
+  const trimmed = String(val || '').trim();
+  const match = trimmed.match(/^(\d{4})\s*[-–—/]\s*(\d{4})$/);
+  if (match) {
+    return `${match[1]} - ${match[2]}`;
+  }
+  return trimmed;
+}
+
 function inferAnioLectivoFromDate(
   fechaYmd: string,
   lapsos: LapsoEscolar[],
@@ -7180,7 +7223,8 @@ function inferAnioLectivoFromDate(
     const year = Number(fechaYmd.slice(0, 4));
     const month = Number(fechaYmd.slice(5, 7));
     if (year > 2000 && month >= 1 && month <= 12) {
-      const startYear = month >= 8 ? year : year - 1;
+      // Calendario escolar venezolano: inicia en septiembre (mes >= 9); agosto corresponde al cierre del ciclo saliente.
+      const startYear = month >= 9 ? year : year - 1;
       return { anioLectivo: `${startYear} - ${startYear + 1}`, lapso: null };
     }
   }
@@ -7194,11 +7238,15 @@ function isStudentInactive(est: Estudiante | undefined): boolean {
 export async function getResumenesAsistencia(filters?: {
   anioLectivo?: string;
   estudianteId?: number;
+  lapsoId?: number;
+  allowedAnos?: number[];
 }): Promise<ResumenAsistenciaConsolidado[]> {
   const db = await readDb();
   const estMap = new Map(db.estudiantes.map((e) => [e.idEstudiante, e]));
   const anoMap = new Map(db.anosEscolares.map((a) => [a.idAno, a.nombreNivel]));
   const lapsoMap = new Map(db.lapsosEscolares.map((l) => [l.id, l]));
+  const allowedSet =
+    filters?.allowedAnos !== undefined ? new Set(filters.allowedAnos.map(Number)) : null;
 
   let list = db.resumenesAsistencia.map((r) => {
     const est = estMap.get(r.estudianteId);
@@ -7216,18 +7264,24 @@ export async function getResumenesAsistencia(filters?: {
       estudianteCedula: r.estudianteCedula || est?.cedula,
       estudianteNombre:
         r.estudianteNombre || (est ? `${est.apellidos}, ${est.nombres}` : `Estudiante #${r.estudianteId}`),
-      estadoAcademico: r.estadoAcademico || est?.estadoAcademico || 'EGRESADO',
+      estadoAcademico: r.estadoAcademico || est?.estadoAcademico || 'RETIRADO',
       nombreNivel: nivel,
       lapsoNombre: r.lapsoNombre ?? lapso?.nombre ?? null,
     };
   });
 
+  if (allowedSet) {
+    list = list.filter((r) => r.anioEscolarId != null && allowedSet.has(Number(r.anioEscolarId)));
+  }
   if (filters?.anioLectivo) {
     const target = normalizeAnioLabel(filters.anioLectivo);
     list = list.filter((r) => normalizeAnioLabel(r.anioLectivo) === target);
   }
   if (filters?.estudianteId) {
     list = list.filter((r) => r.estudianteId === Number(filters.estudianteId));
+  }
+  if (filters?.lapsoId) {
+    list = list.filter((r) => r.lapsoId === Number(filters.lapsoId));
   }
 
   return list.sort(
@@ -7238,9 +7292,7 @@ export async function getResumenesAsistencia(filters?: {
   );
 }
 
-const CIERRE_BACKUP_FILENAME_RE = /^cierre-[a-zA-Z0-9._-]+\.json$/;
 const FULL_BACKUP_FILENAME_RE = /^backup_eduasist_[a-zA-Z0-9._-]+\.json$/;
-const ANY_BACKUP_FILENAME_RE = /^(?:cierre-|backup_eduasist_)[a-zA-Z0-9._-]+\.json$/;
 
 function resolveConfinedBackupPath(filename: string): string {
   const safeName = String(filename || '').trim();
@@ -7249,7 +7301,7 @@ function resolveConfinedBackupPath(filename: string): string {
     safeName.includes('..') ||
     safeName.includes('/') ||
     safeName.includes('\\') ||
-    !ANY_BACKUP_FILENAME_RE.test(safeName)
+    !FULL_BACKUP_FILENAME_RE.test(safeName)
   ) {
     throw new Error('Nombre de archivo de respaldo inválido.');
   }
@@ -7259,67 +7311,6 @@ function resolveConfinedBackupPath(filename: string): string {
     throw new Error('Ruta de archivo de respaldo fuera del directorio permitido.');
   }
   return resolved;
-}
-
-async function writeCierreBackupFileAtomic(
-  filename: string,
-  snapshot: CierreAnioEscolarSnapshot
-): Promise<number> {
-  const resolved = resolveConfinedBackupPath(filename);
-  await fs.promises.mkdir(BACKUPS_DIR, { recursive: true });
-  const serialized = JSON.stringify(snapshot, null, 2);
-  const tmpPath = `${resolved}.${process.pid}.${Date.now()}.tmp`;
-  let fh: fs.promises.FileHandle | null = null;
-  try {
-    fh = await fs.promises.open(tmpPath, 'w');
-    await fh.writeFile(serialized, 'utf-8');
-    await fh.sync();
-    await fh.close();
-    fh = null;
-    await fs.promises.rename(tmpPath, resolved);
-    return Buffer.byteLength(serialized, 'utf8');
-  } catch (err) {
-    if (fh) {
-      await fh.close().catch(() => {});
-    }
-    await fs.promises.unlink(tmpPath).catch(() => {});
-    throw err;
-  }
-}
-
-export async function listCierreBackups(): Promise<RespaldoCierreArchivoMeta[]> {
-  try {
-    if (!fs.existsSync(BACKUPS_DIR)) return [];
-    const entries = await fs.promises.readdir(BACKUPS_DIR, { withFileTypes: true });
-    const items: RespaldoCierreArchivoMeta[] = [];
-    for (const entry of entries) {
-      if (!entry.isFile() || !CIERRE_BACKUP_FILENAME_RE.test(entry.name)) continue;
-      const fullPath = resolveConfinedBackupPath(entry.name);
-      const stat = await fs.promises.stat(fullPath);
-      items.push({
-        filename: entry.name,
-        sizeBytes: stat.size,
-        createdAt: stat.mtime.toISOString(),
-      });
-    }
-    return items.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-  } catch (err) {
-    console.warn('[LocalDB] Error listando respaldos de cierre:', err);
-    return [];
-  }
-}
-
-export async function readCierreBackupFile(filename: string): Promise<CierreAnioEscolarSnapshot> {
-  const resolved = resolveConfinedBackupPath(filename);
-  if (!fs.existsSync(resolved)) {
-    const err = new Error('El archivo de respaldo de cierre solicitado no existe.') as Error & {
-      statusCode?: number;
-    };
-    err.statusCode = 404;
-    throw err;
-  }
-  const raw = await fs.promises.readFile(resolved, 'utf-8');
-  return JSON.parse(raw) as CierreAnioEscolarSnapshot;
 }
 
 export async function ejecutarCierreAnioEscolar(
@@ -7340,7 +7331,9 @@ export async function ejecutarCierreAnioEscolar(
     const nowIso = new Date().toISOString();
     const anoLectivoActual =
       db.configuracionInstitucional.find((c) => c.clave === 'ano_lectivo')?.valor || '2025 - 2026';
-    const nuevoAnoLectivo = params.nuevoAnoLectivo?.trim() || undefined;
+    const nuevoAnoLectivo = params.nuevoAnoLectivo?.trim()
+      ? formatCanonicalAnioLabel(params.nuevoAnoLectivo)
+      : undefined;
     const isSameAsActiveYear = Boolean(
       nuevoAnoLectivo && normalizeAnioLabel(nuevoAnoLectivo) === normalizeAnioLabel(anoLectivoActual)
     );
@@ -7362,7 +7355,6 @@ export async function ejecutarCierreAnioEscolar(
 
     const estMap = new Map(db.estudiantes.map((e) => [e.idEstudiante, e]));
     const matMap = new Map(db.materias.map((m) => [m.idMateria, m]));
-    const secMap = new Map(db.secciones.map((s) => [s.idSeccion, s]));
     const anoMap = new Map(db.anosEscolares.map((a) => [a.idAno, a.nombreNivel]));
     const lapsoMap = new Map(db.lapsosEscolares.map((l) => [l.id, l]));
 
@@ -7374,6 +7366,31 @@ export async function ejecutarCierreAnioEscolar(
             `El lapso "${lapsoSel.nombre}" (${lapsoSel.anioEscolar}) aún se encuentra activo. Desactívelo o indique un nuevo año lectivo para cerrar el período.`
           );
         }
+      }
+    }
+
+    // Advertencias preventivas previas al cierre del año escolar vigente
+    const advertencias: string[] = [];
+    if (isClosingActiveYear) {
+      const activeStudentsCount = db.estudiantes.filter((e) => !isStudentInactive(e)).length;
+      if (activeStudentsCount > 0) {
+        advertencias.push(
+          `Aún hay ${activeStudentsCount} estudiante(s) con estado ACTIVO sin promover o egresar para el ciclo saliente.`
+        );
+      }
+      const activeLapsosCount = db.lapsosEscolares.filter((l) => l.activo).length;
+      if (activeLapsosCount > 0) {
+        advertencias.push(
+          `Al confirmar el cierre se desactivará(n) ${activeLapsosCount} lapso(s) activo(s); deberá crear y activar los nuevos lapsos para ${anoLectivoDespues}.`
+        );
+      }
+      const openSuplenciasCount = db.suplenciasDocentes.filter(
+        (s) => s.activo !== false && !s.fechaFin
+      ).length;
+      if (openSuplenciasCount > 0) {
+        advertencias.push(
+          `Se cerrará(n) automáticamente ${openSuplenciasCount} suplencia(s) docente(s) activa(s) sin fecha de finalización al concluir el ciclo.`
+        );
       }
     }
 
@@ -7454,6 +7471,7 @@ export async function ejecutarCierreAnioEscolar(
       estudianteId: number;
       est?: Estudiante;
       anioEscolarId: number | null;
+      anioCountMap: Map<number, number>;
       anioLectivo: string;
       lapsoId: number | null;
       lapsoNombre: string | null;
@@ -7469,8 +7487,6 @@ export async function ejecutarCierreAnioEscolar(
     const studentIdsInvolved = new Set<number>();
     const inactiveStudentIdsInvolved = new Set<number>();
     const lapsoIdsInvolved = new Set<number>();
-    const materiaIdsInvolved = new Set<number>();
-    const seccionIdsInvolved = new Set<number>();
     const purgedIds = new Set<number>();
 
     for (const item of candidates) {
@@ -7484,6 +7500,7 @@ export async function ejecutarCierreAnioEscolar(
           estudianteId: rec.idEstudiante,
           est,
           anioEscolarId,
+          anioCountMap: new Map<number, number>(),
           anioLectivo,
           lapsoId,
           lapsoNombre: lapso?.nombre ?? null,
@@ -7497,6 +7514,10 @@ export async function ejecutarCierreAnioEscolar(
         buckets.set(key, bucket);
       }
 
+      if (anioEscolarId != null) {
+        bucket.anioCountMap.set(anioEscolarId, (bucket.anioCountMap.get(anioEscolarId) || 0) + 1);
+      }
+
       bucket.totalRegistros++;
       if (rec.estado === 'Presente') bucket.presentes++;
       else if (rec.estado === 'Ausente') bucket.ausentes++;
@@ -7507,12 +7528,6 @@ export async function ejecutarCierreAnioEscolar(
       studentIdsInvolved.add(rec.idEstudiante);
       if (isStudentInactive(est)) {
         inactiveStudentIdsInvolved.add(rec.idEstudiante);
-      }
-      if (est?.idSeccion) {
-        seccionIdsInvolved.add(est.idSeccion);
-      }
-      if (rec.idMateria) {
-        materiaIdsInvolved.add(rec.idMateria);
       }
       if (lapsoId != null) {
         lapsoIdsInvolved.add(lapsoId);
@@ -7547,17 +7562,31 @@ export async function ejecutarCierreAnioEscolar(
             10
           : 0;
 
+      // Elegir el anioEscolarId predominante entre los registros del bloque si hubo materias mixtas
+      let resolvedAnioEscolarId = b.anioEscolarId;
+      if (b.anioCountMap.size > 0) {
+        let bestCount = -1;
+        for (const [anoId, cnt] of b.anioCountMap.entries()) {
+          if (cnt > bestCount) {
+            bestCount = cnt;
+            resolvedAnioEscolarId = anoId;
+          }
+        }
+      }
+
+      const finalAnioEscolarId = resolvedAnioEscolarId ?? prev?.anioEscolarId ?? null;
+
       const summaryRecord: ResumenAsistenciaConsolidado = {
         idResumen: prev ? prev.idResumen : nextResumenId++,
         estudianteId: b.estudianteId,
-        estudianteCedula: b.est?.cedula,
+        estudianteCedula: b.est?.cedula ?? prev?.estudianteCedula,
         estudianteNombre: b.est
           ? `${b.est.apellidos}, ${b.est.nombres}`
           : prev?.estudianteNombre || `Estudiante #${b.estudianteId}`,
-        estadoAcademico: b.est?.estadoAcademico || prev?.estadoAcademico || 'EGRESADO',
-        anioEscolarId: b.anioEscolarId ?? prev?.anioEscolarId ?? null,
+        estadoAcademico: b.est?.estadoAcademico || prev?.estadoAcademico || 'RETIRADO',
+        anioEscolarId: finalAnioEscolarId,
         nombreNivel:
-          (b.anioEscolarId ? anoMap.get(b.anioEscolarId) : undefined) ||
+          (finalAnioEscolarId ? anoMap.get(finalAnioEscolarId) : undefined) ||
           (b.est?.estadoAcademico === 'EGRESADO'
             ? 'Egresado'
             : b.est?.estadoAcademico === 'RETIRADO'
@@ -7590,94 +7619,8 @@ export async function ejecutarCierreAnioEscolar(
     const asistenciasADepurar = purgedIds.size;
     const asistenciasConservadas = totalAsistenciasAntes - asistenciasADepurar;
 
-    let respaldoSnapshot: CierreAnioEscolarSnapshot | null = null;
-    let respaldoArchivoId: string | null = null;
-
     if (mutate) {
-      // 1. Generar y persistir en disco paquete de respaldo JSON estructurado (incluyendo catálogo referenciado) ANTES de mutar/depurar
-      const estudiantesInvolucrados = Array.from(studentIdsInvolved)
-        .map((id) => estMap.get(id))
-        .filter((e): e is Estudiante => Boolean(e));
-      const lapsosInvolucrados = Array.from(lapsoIdsInvolved)
-        .map((id) => lapsoMap.get(id))
-        .filter((l): l is LapsoEscolar => Boolean(l));
-      const materiasInvolucradas = Array.from(materiaIdsInvolved)
-        .map((id) => matMap.get(id))
-        .filter((m): m is Materia => Boolean(m));
-      const seccionesInvolucradas = Array.from(seccionIdsInvolved)
-        .map((id) => secMap.get(id))
-        .filter((s): s is Seccion => Boolean(s));
-      const asistenciasRespaldadas = candidates.map((c) => c.rec);
-
-      respaldoSnapshot = {
-        metadata: {
-          sistema: 'EduAsist - Cierre de Año Lectivo y Compactación Histórica',
-          tipo: 'CIERRE_ANIO_LECTIVO_Y_COMPACTACION',
-          fechaGeneracion: nowIso,
-          generadoPor: authorInfo || { email: 'director@eduasist.edu', rol: 'director' },
-          parametros: {
-            anioLectivoObjetivo: params.anioLectivo || null,
-            lapsoIds: params.lapsoIds || [],
-            incluirInactivosAniosAnteriores: incluirInactivos,
-            incluirLapsosCerrados,
-            nuevoAnoLectivo: isClosingActiveYear ? nuevoAnoLectivo! : null,
-          },
-          anoLectivoActivoAntes: anoLectivoActual,
-          anoLectivoActivoDespues: anoLectivoDespues,
-          conteos: {
-            estudiantesInvolucrados: estudiantesInvolucrados.length,
-            lapsosInvolucrados: lapsosInvolucrados.length,
-            materiasInvolucradas: materiasInvolucradas.length,
-            seccionesInvolucradas: seccionesInvolucradas.length,
-            resumenesGenerados: generatedSummaries.length,
-            asistenciasRespaldadas: asistenciasRespaldadas.length,
-          },
-        },
-        data: {
-          estudiantesInvolucrados,
-          lapsosInvolucrados,
-          anosEscolares: db.anosEscolares,
-          seccionesInvolucradas,
-          materiasInvolucradas,
-          resumenesGenerados: generatedSummaries,
-          asistenciasRespaldadas,
-        },
-      };
-
-      const safeAnioTag = normalizeAnioLabel(params.anioLectivo || anoLectivoActual).replace(
-        /[^a-zA-Z0-9_-]/g,
-        ''
-      );
-      const backupFilename = `cierre-${safeAnioTag || 'historico'}-${Date.now()}.json`;
-      const backupSizeBytes = await writeCierreBackupFileAtomic(backupFilename, respaldoSnapshot);
-      respaldoArchivoId = backupFilename;
-      const closureChecksum = computeBackupChecksum(
-        respaldoSnapshot.data as unknown as Record<string, unknown>
-      );
-      const totalRegistrosCierre =
-        estudiantesInvolucrados.length +
-        lapsosInvolucrados.length +
-        materiasInvolucradas.length +
-        seccionesInvolucradas.length +
-        generatedSummaries.length +
-        asistenciasRespaldadas.length;
-
-      // 2. Registrar en backupLogs dentro de la misma transacción consolidada
-      const cierreBackupLog = appendBackupLogInMemory(db, {
-        fechaHora: nowIso,
-        usuarioId: authorInfo?.id ?? null,
-        usuarioNombre: resolveBackupAuthorName(db, authorInfo),
-        usuarioEmail: authorInfo?.email ?? null,
-        tipo: 'cierre_anio',
-        origen: 'previo_cierre',
-        estado: 'exitoso',
-        tamanoBytes: backupSizeBytes,
-        totalRegistros: totalRegistrosCierre,
-        checksum: closureChecksum,
-        archivoNombre: backupFilename,
-      });
-
-      // 3. Aplicar resúmenes consolidados y depurar filas detalladas únicamente después de persistir el respaldo
+      // 1. Consolidar resúmenes directamente en db.resumenesAsistencia y limpiar asistencias compactadas
       for (const item of pendingUpdates) {
         if (item.existingIdx !== undefined) {
           db.resumenesAsistencia[item.existingIdx] = item.record;
@@ -7690,14 +7633,27 @@ export async function ejecutarCierreAnioEscolar(
         db.asistencia = db.asistencia.filter((a) => !purgedIds.has(a.idAsistencia));
       }
 
-      // 4. Si se especificó un nuevo año lectivo, cerrar lapsos del año saliente y actualizar configuración
+      // 2. Si se especificó un nuevo año lectivo, desactivar TODOS los lapsos activos, cerrar suplencias indefinidas y actualizar configuración
+      let closedLapsosCount = 0;
+      let closedSuplenciasCount = 0;
       if (isClosingActiveYear && nuevoAnoLectivo) {
-        const closingNorm = normalizeAnioLabel(anoLectivoActual);
-        db.lapsosEscolares = db.lapsosEscolares.map((l) =>
-          normalizeAnioLabel(l.anioEscolar) === closingNorm
-            ? { ...l, activo: false, updatedAt: nowIso }
-            : l
-        );
+        db.lapsosEscolares = db.lapsosEscolares.map((l) => {
+          if (l.activo) {
+            closedLapsosCount++;
+            return { ...l, activo: false, updatedAt: nowIso };
+          }
+          return l;
+        });
+
+        const todayYmd = getLocalTodayDateString();
+        db.suplenciasDocentes = db.suplenciasDocentes.map((s) => {
+          if (s.activo !== false && !s.fechaFin) {
+            closedSuplenciasCount++;
+            return { ...s, activo: false, fechaFin: todayYmd, updatedAt: nowIso };
+          }
+          return s;
+        });
+
         upsertConfigEntry(
           db,
           'ano_lectivo',
@@ -7706,6 +7662,7 @@ export async function ejecutarCierreAnioEscolar(
         );
       }
 
+      // 3. Registrar evento atómicamente en db.auditLogs
       appendAuditLogInMemory(db, {
         idUsuario: authorInfo?.id ?? null,
         emailOCedula: authorInfo?.email ?? null,
@@ -7718,11 +7675,6 @@ export async function ejecutarCierreAnioEscolar(
         detalles: {
           anoLectivoAntes: anoLectivoActual,
           anoLectivoDespues,
-          respaldoGenerado: Boolean(respaldoSnapshot),
-          respaldoArchivoId: respaldoArchivoId ?? null,
-          backupLogId: cierreBackupLog.id,
-          tamanoBytes: backupSizeBytes,
-          checksumSha256: closureChecksum,
           asistenciasCompactadas: asistenciasADepurar,
           asistenciasDepuradas: asistenciasADepurar,
           asistenciasConservadas,
@@ -7730,6 +7682,10 @@ export async function ejecutarCierreAnioEscolar(
           resumenesNuevos: resumenesNuevosCount,
           resumenesActualizados: resumenesActualizadosCount,
           estudiantesAfectados: studentIdsInvolved.size,
+          estudiantesInactivosAfectados: inactiveStudentIdsInvolved.size,
+          lapsosAfectados: lapsoIdsInvolved.size,
+          lapsosCerrados: closedLapsosCount,
+          suplenciasCerradas: closedSuplenciasCount,
         },
       });
     }
@@ -7744,7 +7700,11 @@ export async function ejecutarCierreAnioEscolar(
         : isClosingActiveYear
         ? `Vista previa: se cerrará el año lectivo ${anoLectivoActual} y se activará ${anoLectivoDespues} (sin registros históricos elegibles para depurar).`
         : 'No se encontraron registros históricos elegibles para compactar con los filtros actuales. Los registros del año lectivo activo permanecen protegidos.'
-      : `Cierre y compactación completados: ${asistenciasADepurar} asistencia(s) respaldadas en servidor (${respaldoArchivoId}) y depuradas en ${generatedSummaries.length} resumen(es) consolidado(s). Se conservaron ${asistenciasConservadas} registro(s) vigentes.`;
+      : isClosingActiveYear
+      ? asistenciasADepurar > 0
+        ? `Cierre del año lectivo ${anoLectivoActual} → ${anoLectivoDespues} completado: ${asistenciasADepurar} asistencia(s) compactadas en ${generatedSummaries.length} resumen(es) consolidado(s). Se conservaron ${asistenciasConservadas} registro(s) vigentes.`
+        : `Cierre de año lectivo completado: se activó ${anoLectivoDespues} (sin registros históricos pendientes por compactar). Se conservaron ${asistenciasConservadas} registro(s) vigentes.`
+      : `Compactación completada: ${asistenciasADepurar} asistencia(s) consolidadas en ${generatedSummaries.length} resumen(es) histórico(s). Se conservaron ${asistenciasConservadas} registro(s) vigentes.`;
 
     return {
       success: true,
@@ -7767,8 +7727,7 @@ export async function ejecutarCierreAnioEscolar(
       anosDisponibles: Array.from(anosDisponiblesSet).sort((a, b) => b.localeCompare(a)),
       lapsosDisponibles,
       resumenesGenerados: generatedSummaries,
-      respaldoSnapshot,
-      respaldoArchivoId,
+      ...(advertencias.length > 0 ? { advertencias } : {}),
     };
   };
 
@@ -7781,25 +7740,7 @@ export async function ejecutarCierreAnioEscolar(
     throw new Error('Debe confirmar explícitamente la operación antes de ejecutar la compactación.');
   }
 
-  try {
-    return await withWriteLock((db) => runComputation(db, true));
-  } catch (err: any) {
-    await recordBackupLogOutcome({
-      usuarioId: authorInfo?.id ?? null,
-      usuarioNombre: authorInfo?.nombre ?? null,
-      usuarioEmail: authorInfo?.email ?? null,
-      rol: authorInfo?.rol ?? 'director',
-      ipOrigen: authorInfo?.ipOrigen ?? null,
-      userAgent: authorInfo?.userAgent ?? null,
-      tipo: 'cierre_anio',
-      origen: 'previo_cierre',
-      estado: 'fallido',
-      tamanoBytes: 0,
-      totalRegistros: 0,
-      detalleError: err?.message || 'Error al generar el respaldo previo al cierre de año escolar.',
-    });
-    throw err;
-  }
+  return withWriteLock((db) => runComputation(db, true));
 }
 
 export async function limpiarDatosAntiguos(
@@ -7843,6 +7784,16 @@ export async function limpiarDatosAntiguos(
     const notificacionesTotalAntes = db.notificacionesRepresentante.length;
     const hitosTotalAntes = db.milestoneDispatches.length;
 
+    const repActiveMap = new Map(db.representantes.map((r) => [r.idRepresentante, r.activo !== false]));
+    const repHasActiveStudent = new Map<number, boolean>();
+    for (const est of db.estudiantes) {
+      if (!isStudentInactive(est)) {
+        repHasActiveStudent.set(est.idRepresentante, true);
+      } else if (!repHasActiveStudent.has(est.idRepresentante)) {
+        repHasActiveStudent.set(est.idRepresentante, false);
+      }
+    }
+
     const pushToKeep: PushSubscriptionRecord[] = [];
     let pushEliminadas = 0;
 
@@ -7855,12 +7806,16 @@ export async function limpiarDatosAntiguos(
       }
       const refDateStr = sub.lastUsed || sub.createdAt;
       const refMs = refDateStr ? Date.parse(refDateStr) : NaN;
+      const isRepActive = repActiveMap.get(sub.idRepresentante) === true;
+      const hasActiveChild = repHasActiveStudent.get(sub.idRepresentante) === true;
+      const isOwnerAbandonedStale =
+        (!isRepActive || !hasActiveChild) && !Number.isNaN(refMs) && refMs < pushCutoffMs;
       const isInactiveStale = !sub.activa && !Number.isNaN(refMs) && refMs < pushCutoffMs;
       const isExtremeAbandonedActive =
         Boolean(sub.activa) && !Number.isNaN(refMs) && refMs < extremeActivePushCutoffMs;
 
-      // Proteger suscripciones activas recientes; purgar solo inactivas vencidas o inactividad extrema (>=365d)
-      if (isInactiveStale || isExtremeAbandonedActive) {
+      // Proteger suscripciones activas de familias activas; purgar inactivas vencidas, cuentas sin alumnos activos vencidas o abandono >=365d
+      if (isInactiveStale || isOwnerAbandonedStale || isExtremeAbandonedActive) {
         pushEliminadas++;
       } else {
         pushToKeep.push(sub);
@@ -7907,7 +7862,7 @@ export async function limpiarDatosAntiguos(
       }
     }
 
-    // Limpieza opcional de historial antiguo de hitos despachados
+    // Limpieza opcional de historial antiguo de hitos despachados (con zona horaria Venezuela en fallback de fecha)
     const hitosToKeep: MilestoneDispatchRecord[] = [];
     let hitosEliminados = 0;
     for (const hito of db.milestoneDispatches) {
@@ -7915,7 +7870,11 @@ export async function limpiarDatosAntiguos(
         hitosToKeep.push(hito);
         continue;
       }
-      const refStr = hito.sentAt || hito.date;
+      const refStr =
+        hito.sentAt ||
+        (/^\d{4}-\d{2}-\d{2}$/.test(String(hito.date || ''))
+          ? `${hito.date}T23:59:59-04:00`
+          : hito.date);
       const refMs = refStr ? Date.parse(refStr) : NaN;
       const isOlderThanThreshold = !Number.isNaN(refMs) && refMs < hitosCutoffMs;
       if (isOlderThanThreshold) {

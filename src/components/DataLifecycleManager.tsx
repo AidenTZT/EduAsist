@@ -1,7 +1,6 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import {
   Archive,
-  Download,
   Trash2,
   ShieldCheck,
   ShieldAlert,
@@ -12,9 +11,7 @@ import {
   FileSpreadsheet,
   Search,
   Layers,
-  Lock,
   Sparkles,
-  HardDriveDownload,
   ChevronLeft,
   ChevronRight,
 } from 'lucide-react';
@@ -22,35 +19,18 @@ import type {
   Usuario,
   ResumenAsistenciaConsolidado,
   CierreAnioEscolarResponse,
-  CierreAnioEscolarSnapshot,
-  RespaldoCierreArchivoMeta,
   LimpiezaAntiguosResponse,
 } from '../types.ts';
 import {
   fetchResumenesAsistencia,
   ejecutarCierreAnioEscolar,
   limpiarDatosAntiguos,
-  fetchCierreBackups,
-  fetchCierreBackupSnapshot,
 } from '../lib/api.ts';
 import { ReloadTableButton } from './ReloadTableButton.tsx';
-import { formatDateTimeCaracas, getLocalTodayDateString } from '../lib/utils.ts';
 
 interface DataLifecycleManagerProps {
   currentUser: Usuario | null;
   onDataChanged?: () => Promise<void> | void;
-}
-
-function downloadJsonFile(data: unknown, filename: string): void {
-  const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json;charset=utf-8' });
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement('a');
-  anchor.href = url;
-  anchor.download = filename;
-  document.body.appendChild(anchor);
-  anchor.click();
-  anchor.remove();
-  URL.revokeObjectURL(url);
 }
 
 function normalizeAnioCanonical(val: string): string {
@@ -84,20 +64,14 @@ export const DataLifecycleManager: React.FC<DataLifecycleManagerProps> = ({
   const [previewClosure, setPreviewClosure] = useState<CierreAnioEscolarResponse | null>(null);
   const [previewClosureKey, setPreviewClosureKey] = useState<string>('');
   const [loadingClosurePreview, setLoadingClosurePreview] = useState<boolean>(false);
+  const [closurePreviewError, setClosurePreviewError] = useState<string | null>(null);
   const [executingClosure, setExecutingClosure] = useState<boolean>(false);
   const [showClosureModal, setShowClosureModal] = useState<boolean>(false);
   const [closureConfirmText, setClosureConfirmText] = useState<string>('');
   const [closureModalError, setClosureModalError] = useState<string | null>(null);
-  const [lastSnapshot, setLastSnapshot] = useState<{
-    filename: string;
-    snapshot: CierreAnioEscolarSnapshot;
-  } | null>(null);
-  const [serverBackups, setServerBackups] = useState<RespaldoCierreArchivoMeta[]>([]);
-  const [downloadingBackupName, setDownloadingBackupName] = useState<string | null>(null);
 
   const closureReqIdRef = useRef<number>(0);
   const resumenesSeqRef = useRef<number>(0);
-  const backupsSeqRef = useRef<number>(0);
 
   const closureParamsKey = useMemo(
     () =>
@@ -128,6 +102,21 @@ export const DataLifecycleManager: React.FC<DataLifecycleManagerProps> = ({
     return normalizeAnioCanonical(trimmed) === normalizeAnioCanonical(active);
   }, [nuevoAnoLectivo, previewClosure]);
 
+  const nuevoAnoFormatError = useMemo(() => {
+    const trimmed = nuevoAnoLectivo.trim();
+    if (!trimmed) return null;
+    const match = trimmed.match(/^(\d{4})\s*[-–—/]\s*(\d{4})$/);
+    if (!match) {
+      return 'Formato inválido. Use "YYYY - YYYY" (ej. 2026 - 2027).';
+    }
+    const startYear = Number(match[1]);
+    const endYear = Number(match[2]);
+    if (startYear < 2000 || startYear > 2100 || endYear <= startYear || endYear - startYear > 2) {
+      return 'El año final debe ser posterior al año inicial (ej. 2026 - 2027).';
+    }
+    return null;
+  }, [nuevoAnoLectivo]);
+
   // =========================================================================
   // 2. ESTADO DE RETENCIÓN Y LIMPIEZA DE DATOS ANTIGUOS
   // =========================================================================
@@ -143,6 +132,7 @@ export const DataLifecycleManager: React.FC<DataLifecycleManagerProps> = ({
   const [previewRetention, setPreviewRetention] = useState<LimpiezaAntiguosResponse | null>(null);
   const [previewRetentionKey, setPreviewRetentionKey] = useState<string>('');
   const [loadingRetentionPreview, setLoadingRetentionPreview] = useState<boolean>(false);
+  const [retentionPreviewError, setRetentionPreviewError] = useState<string | null>(null);
   const [executingRetention, setExecutingRetention] = useState<boolean>(false);
   const [showRetentionModal, setShowRetentionModal] = useState<boolean>(false);
   const [retentionModalError, setRetentionModalError] = useState<string | null>(null);
@@ -188,9 +178,15 @@ export const DataLifecycleManager: React.FC<DataLifecycleManagerProps> = ({
 
   const loadClosurePreview = useCallback(async () => {
     if (!isDirector) return;
+    if (nuevoAnoFormatError) {
+      setClosurePreviewError(null);
+      setLoadingClosurePreview(false);
+      return;
+    }
     const reqId = ++closureReqIdRef.current;
     const keySnapshot = closureParamsKey;
     setLoadingClosurePreview(true);
+    setClosurePreviewError(null);
     try {
       const res = await ejecutarCierreAnioEscolar({
         ...(anioObjetivo ? { anioLectivo: anioObjetivo } : {}),
@@ -204,13 +200,11 @@ export const DataLifecycleManager: React.FC<DataLifecycleManagerProps> = ({
       if (reqId === closureReqIdRef.current) {
         setPreviewClosure(res);
         setPreviewClosureKey(keySnapshot);
+        setClosurePreviewError(null);
       }
     } catch (err: any) {
       if (reqId === closureReqIdRef.current) {
-        setFeedback({
-          type: 'error',
-          text: err?.message || 'Error al calcular la vista previa de compactación.',
-        });
+        setClosurePreviewError(err?.message || 'Error al calcular la vista previa de compactación.');
       }
     } finally {
       if (reqId === closureReqIdRef.current) {
@@ -225,6 +219,7 @@ export const DataLifecycleManager: React.FC<DataLifecycleManagerProps> = ({
     incluirInactivosAniosAnteriores,
     incluirLapsosCerrados,
     nuevoAnoLectivo,
+    nuevoAnoFormatError,
   ]);
 
   const loadRetentionPreview = useCallback(async () => {
@@ -232,6 +227,7 @@ export const DataLifecycleManager: React.FC<DataLifecycleManagerProps> = ({
     const reqId = ++retentionReqIdRef.current;
     const keySnapshot = retentionParamsKey;
     setLoadingRetentionPreview(true);
+    setRetentionPreviewError(null);
     try {
       const res = await limpiarDatosAntiguos({
         diasRetencionPush: Math.min(3650, Math.max(7, Number(diasRetencionPush) || 90)),
@@ -248,13 +244,11 @@ export const DataLifecycleManager: React.FC<DataLifecycleManagerProps> = ({
       if (reqId === retentionReqIdRef.current) {
         setPreviewRetention(res);
         setPreviewRetentionKey(keySnapshot);
+        setRetentionPreviewError(null);
       }
     } catch (err: any) {
       if (reqId === retentionReqIdRef.current) {
-        setFeedback({
-          type: 'error',
-          text: err?.message || 'Error al analizar registros obsoletos.',
-        });
+        setRetentionPreviewError(err?.message || 'Error al analizar registros obsoletos.');
       }
     } finally {
       if (reqId === retentionReqIdRef.current) {
@@ -295,24 +289,11 @@ export const DataLifecycleManager: React.FC<DataLifecycleManagerProps> = ({
     }
   }, [isDirector]);
 
-  const loadServerBackups = useCallback(async () => {
-    if (!isDirector) return;
-    const seq = ++backupsSeqRef.current;
-    try {
-      const list = await fetchCierreBackups();
-      if (seq !== backupsSeqRef.current) return;
-      setServerBackups(list);
-    } catch {
-      // Silencioso si aún no hay carpeta
-    }
-  }, [isDirector]);
-
-  // Carga inicial de resúmenes y respaldos guardados en servidor
+  // Carga inicial de resúmenes consolidados
   useEffect(() => {
     if (!isDirector) return;
     loadResumenes();
-    loadServerBackups();
-  }, [isDirector, loadResumenes, loadServerBackups]);
+  }, [isDirector, loadResumenes]);
 
   // Recalcular vista previa de cierre/compactación automáticamente (debounce 350ms) al cambiar parámetros
   useEffect(() => {
@@ -343,27 +324,12 @@ export const DataLifecycleManager: React.FC<DataLifecycleManagerProps> = ({
     );
   };
 
-  const handleDownloadServerBackup = async (filename: string) => {
-    setDownloadingBackupName(filename);
-    try {
-      const snapshot = await fetchCierreBackupSnapshot(filename);
-      downloadJsonFile(snapshot, filename);
-      setFeedback({
-        type: 'success',
-        text: `Respaldo de cierre descargado desde el servidor (${filename}).`,
-      });
-    } catch (err: any) {
-      setFeedback({
-        type: 'error',
-        text: err?.message || 'No se pudo descargar el archivo de respaldo del servidor.',
-      });
-    } finally {
-      setDownloadingBackupName(null);
-    }
-  };
-
   const handleConfirmClosure = async () => {
     setClosureModalError(null);
+    if (nuevoAnoFormatError) {
+      setClosureModalError(nuevoAnoFormatError);
+      return;
+    }
     if (!isClosurePreviewSynced) {
       setClosureModalError('La vista previa está recalculándose o desactualizada. Espere a que coincida con los parámetros actuales.');
       return;
@@ -390,25 +356,22 @@ export const DataLifecycleManager: React.FC<DataLifecycleManagerProps> = ({
         confirmado: true,
       });
 
-      if (res.respaldoSnapshot) {
-        const filename =
-          res.respaldoArchivoId ||
-          `cierre_anio_eduasist_${(anioObjetivo || res.metricas.anoLectivoActivoActual || 'historico').replace(/[^a-zA-Z0-9_-]/g, '-')}_${getLocalTodayDateString()}.json`;
-        downloadJsonFile(res.respaldoSnapshot, filename);
-        setLastSnapshot({ filename, snapshot: res.respaldoSnapshot });
-      }
-
       setShowClosureModal(false);
       setClosureModalError(null);
       setClosureConfirmText('');
       setNuevoAnoLectivo('');
       setSelectedLapsoIds([]);
+
+      const nuevoAnioAplicado =
+        res.metricas.anoLectivoActivoDespues !== res.metricas.anoLectivoActivoActual
+          ? ` Año lectivo activo actualizado a ${res.metricas.anoLectivoActivoDespues}.`
+          : '';
       setFeedback({
         type: 'success',
-        text: `${res.mensaje} Se guardó copia de seguridad en servidor y se descargó el JSON al equipo.`,
+        text: `${res.mensaje}${nuevoAnioAplicado}`,
       });
 
-      await Promise.all([loadClosurePreview(), loadResumenes(), loadServerBackups()]);
+      await Promise.all([loadClosurePreview(), loadResumenes()]);
       await onDataChanged?.();
     } catch (err: any) {
       setClosureModalError(err?.message || 'Error al ejecutar el cierre de año lectivo y compactación.');
@@ -522,16 +485,6 @@ export const DataLifecycleManager: React.FC<DataLifecycleManagerProps> = ({
             )}
             <span>{feedback.text}</span>
           </div>
-          {lastSnapshot && feedback.type === 'success' && (
-            <button
-              type="button"
-              onClick={() => downloadJsonFile(lastSnapshot.snapshot, lastSnapshot.filename)}
-              className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold flex items-center gap-1.5 shrink-0 cursor-pointer"
-            >
-              <Download className="w-3.5 h-3.5" />
-              <span>Descargar Respaldo</span>
-            </button>
-          )}
         </div>
       )}
 
@@ -550,8 +503,8 @@ export const DataLifecycleManager: React.FC<DataLifecycleManagerProps> = ({
                   Cierre de Año Lectivo y Compactación de Asistencias
                 </h3>
                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800">
-                  <Lock className="w-3 h-3" />
-                  Respaldo en Servidor + JSON Previo
+                  <ShieldCheck className="w-3 h-3" />
+                  Consolidación Atómica
                 </span>
               </div>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
@@ -603,9 +556,17 @@ export const DataLifecycleManager: React.FC<DataLifecycleManagerProps> = ({
                 placeholder="Ej: 2027 - 2028 (dejar vacío para no cambiar)"
                 value={nuevoAnoLectivo}
                 onChange={(e) => setNuevoAnoLectivo(e.target.value)}
+                onBlur={() => {
+                  const m = nuevoAnoLectivo.trim().match(/^(\d{4})\s*[-–—/]\s*(\d{4})$/);
+                  if (m) setNuevoAnoLectivo(`${m[1]} - ${m[2]}`);
+                }}
                 className="w-full bg-white dark:bg-[#121212] border border-slate-200 dark:border-[#27272A] rounded-xl px-3 py-2 text-xs font-mono text-slate-900 dark:text-[#F4F4F5] focus:outline-none focus:ring-2 focus:ring-indigo-500"
               />
-              {isNuevoAnoSameAsActive ? (
+              {nuevoAnoFormatError ? (
+                <p className="text-[11px] font-semibold text-rose-600 dark:text-rose-400 mt-1">
+                  {nuevoAnoFormatError}
+                </p>
+              ) : isNuevoAnoSameAsActive ? (
                 <p className="text-[11px] font-semibold text-rose-600 dark:text-rose-400 mt-1">
                   El período ingresado equivale al año lectivo activo actual ({previewClosure?.metricas.anoLectivoActivoActual}). Indique un nuevo período distinto.
                 </p>
@@ -671,13 +632,43 @@ export const DataLifecycleManager: React.FC<DataLifecycleManagerProps> = ({
           </div>
         </div>
 
-        {/* Estado de sincronización de Vista Previa */}
-        {!isClosurePreviewSynced && (
+        {/* Estado de sincronización o error de Vista Previa */}
+        {closurePreviewError ? (
+          <div className="px-3.5 py-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900/60 text-xs font-semibold text-rose-800 dark:text-rose-300 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0 text-rose-600 dark:text-rose-400" />
+              <span>{closurePreviewError}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => void loadClosurePreview()}
+              className="px-3 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+            >
+              <RefreshCw className="w-3 h-3" />
+              <span>Reintentar</span>
+            </button>
+          </div>
+        ) : !isClosurePreviewSynced && !nuevoAnoFormatError ? (
           <div className="px-3.5 py-2 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/60 text-xs font-semibold text-amber-800 dark:text-amber-300 flex items-center gap-2">
             <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
             <span>
               Sincronizando vista previa con los parámetros seleccionados... La ejecución se habilitará al finalizar el cálculo.
             </span>
+          </div>
+        ) : null}
+
+        {/* Advertencias preventivas del cierre */}
+        {previewClosure?.advertencias && previewClosure.advertencias.length > 0 && isClosurePreviewSynced && (
+          <div className="p-3.5 rounded-xl bg-amber-50/80 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/60 space-y-1.5">
+            <div className="flex items-center gap-1.5 text-xs font-bold text-amber-800 dark:text-amber-300">
+              <ShieldAlert className="w-4 h-4 shrink-0" />
+              <span>Advertencias Previas al Cierre del Ciclo Escolar:</span>
+            </div>
+            <ul className="text-[11px] text-amber-800 dark:text-amber-200 space-y-1 list-disc list-inside">
+              {previewClosure.advertencias.map((adv, idx) => (
+                <li key={idx}>{adv}</li>
+              ))}
+            </ul>
           </div>
         )}
 
@@ -729,7 +720,7 @@ export const DataLifecycleManager: React.FC<DataLifecycleManagerProps> = ({
             <strong className="font-mono text-slate-900 dark:text-[#F4F4F5]">
               {previewClosure?.metricas.anoLectivoActivoActual || 'N/D'}
             </strong>
-            {nuevoAnoLectivo.trim() && !isNuevoAnoSameAsActive && (
+            {nuevoAnoLectivo.trim() && !isNuevoAnoSameAsActive && !nuevoAnoFormatError && (
               <>
                 {' '}→ Nuevo:{' '}
                 <strong className="font-mono text-indigo-600 dark:text-indigo-400">
@@ -740,17 +731,6 @@ export const DataLifecycleManager: React.FC<DataLifecycleManagerProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {lastSnapshot && (
-              <button
-                type="button"
-                onClick={() => downloadJsonFile(lastSnapshot.snapshot, lastSnapshot.filename)}
-                className="px-3.5 py-2.5 rounded-xl text-xs font-bold bg-slate-100 dark:bg-[#181818] hover:bg-slate-200 dark:hover:bg-[#202024] text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-[#27272A] flex items-center gap-1.5 cursor-pointer"
-              >
-                <Download className="w-4 h-4" />
-                <span>Último Respaldo JSON</span>
-              </button>
-            )}
-
             <button
               type="button"
               onClick={() => {
@@ -761,6 +741,8 @@ export const DataLifecycleManager: React.FC<DataLifecycleManagerProps> = ({
               disabled={
                 executingClosure ||
                 !isClosurePreviewSynced ||
+                Boolean(closurePreviewError) ||
+                Boolean(nuevoAnoFormatError) ||
                 isNuevoAnoSameAsActive ||
                 !previewClosure ||
                 (previewClosure.metricas.asistenciasACompactar === 0 && !nuevoAnoLectivo.trim())
@@ -768,47 +750,10 @@ export const DataLifecycleManager: React.FC<DataLifecycleManagerProps> = ({
               className="px-4 py-2.5 rounded-xl text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white shadow-xs flex items-center gap-2 transition-colors cursor-pointer disabled:opacity-45"
             >
               <ShieldCheck className="w-4 h-4" />
-              <span>Respaldar y Compactar Período</span>
+              <span>Ejecutar Cierre y Compactación</span>
             </button>
           </div>
         </div>
-
-        {/* Respaldos de Cierre Almacenados en Servidor (Recuperación ante fallo de descarga) */}
-        {serverBackups.length > 0 && (
-          <div className="pt-3 border-t border-slate-100 dark:border-[#27272A] space-y-2">
-            <div className="flex items-center gap-2 text-xs font-bold text-slate-700 dark:text-zinc-300">
-              <HardDriveDownload className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-              <span>Respaldos de Cierre Guardados en Servidor ({serverBackups.length})</span>
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              {serverBackups.slice(0, 6).map((b) => (
-                <div
-                  key={b.filename}
-                  className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#181818] border border-slate-200/80 dark:border-[#27272A] text-xs"
-                >
-                  <div className="min-w-0">
-                    <p className="font-mono font-semibold text-slate-800 dark:text-zinc-200 truncate">
-                      {b.filename}
-                    </p>
-                    <p className="text-[11px] font-mono text-slate-500 dark:text-zinc-400">
-                      {(b.sizeBytes / 1024).toFixed(1)} KB ·{' '}
-                      {formatDateTimeCaracas(b.createdAt)}
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => handleDownloadServerBackup(b.filename)}
-                    disabled={downloadingBackupName === b.filename}
-                    className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold flex items-center gap-1 shrink-0 cursor-pointer disabled:opacity-50"
-                  >
-                    <Download className="w-3.5 h-3.5" />
-                    <span>{downloadingBackupName === b.filename ? '...' : 'Descargar'}</span>
-                  </button>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
       </div>
 
       {/* =================================================================== */}
@@ -872,6 +817,9 @@ export const DataLifecycleManager: React.FC<DataLifecycleManagerProps> = ({
                 max={3650}
                 value={diasRetencionPush}
                 onChange={(e) => setDiasRetencionPush(Number(e.target.value))}
+                onBlur={() =>
+                  setDiasRetencionPush((v) => Math.min(3650, Math.max(7, Math.round(Number(v) || 90))))
+                }
                 className="w-24 bg-white dark:bg-[#121212] border border-slate-200 dark:border-[#27272A] rounded-lg px-2.5 py-1.5 text-xs font-mono font-bold text-slate-900 dark:text-[#F4F4F5] text-right"
               />
             </div>
@@ -903,6 +851,8 @@ export const DataLifecycleManager: React.FC<DataLifecycleManagerProps> = ({
               <span className="text-[11px] font-mono font-bold text-amber-600 dark:text-amber-400">
                 {isRetentionPreviewSynced && previewRetention
                   ? `${previewRetention.logsEliminados} por depurar`
+                  : retentionPreviewError
+                  ? 'Error'
                   : 'Calculando...'}
               </span>
             </div>
@@ -915,6 +865,9 @@ export const DataLifecycleManager: React.FC<DataLifecycleManagerProps> = ({
                 max={3650}
                 value={diasRetencionLogs}
                 onChange={(e) => setDiasRetencionLogs(Number(e.target.value))}
+                onBlur={() =>
+                  setDiasRetencionLogs((v) => Math.min(3650, Math.max(30, Math.round(Number(v) || 180))))
+                }
                 className="w-24 bg-white dark:bg-[#121212] border border-slate-200 dark:border-[#27272A] rounded-lg px-2.5 py-1.5 text-xs font-mono font-bold text-slate-900 dark:text-[#F4F4F5] text-right"
               />
             </div>
@@ -946,6 +899,8 @@ export const DataLifecycleManager: React.FC<DataLifecycleManagerProps> = ({
               <span className="text-[11px] font-mono font-bold text-amber-600 dark:text-amber-400">
                 {isRetentionPreviewSynced && previewRetention
                   ? `${previewRetention.notificacionesEliminadas ?? 0} por depurar`
+                  : retentionPreviewError
+                  ? 'Error'
                   : 'Calculando...'}
               </span>
             </div>
@@ -958,6 +913,11 @@ export const DataLifecycleManager: React.FC<DataLifecycleManagerProps> = ({
                 max={3650}
                 value={diasRetencionNotificaciones}
                 onChange={(e) => setDiasRetencionNotificaciones(Number(e.target.value))}
+                onBlur={() =>
+                  setDiasRetencionNotificaciones((v) =>
+                    Math.min(3650, Math.max(7, Math.round(Number(v) || 90)))
+                  )
+                }
                 className="w-24 bg-white dark:bg-[#121212] border border-slate-200 dark:border-[#27272A] rounded-lg px-2.5 py-1.5 text-xs font-mono font-bold text-slate-900 dark:text-[#F4F4F5] text-right"
               />
             </div>
@@ -989,6 +949,8 @@ export const DataLifecycleManager: React.FC<DataLifecycleManagerProps> = ({
               <span className="text-[11px] font-mono font-bold text-amber-600 dark:text-amber-400">
                 {isRetentionPreviewSynced && previewRetention
                   ? `${previewRetention.hitosEliminados ?? 0} por depurar`
+                  : retentionPreviewError
+                  ? 'Error'
                   : 'Calculando...'}
               </span>
             </div>
@@ -1001,6 +963,9 @@ export const DataLifecycleManager: React.FC<DataLifecycleManagerProps> = ({
                 max={3650}
                 value={diasRetencionHitos}
                 onChange={(e) => setDiasRetencionHitos(Number(e.target.value))}
+                onBlur={() =>
+                  setDiasRetencionHitos((v) => Math.min(3650, Math.max(7, Math.round(Number(v) || 90))))
+                }
                 className="w-24 bg-white dark:bg-[#121212] border border-slate-200 dark:border-[#27272A] rounded-lg px-2.5 py-1.5 text-xs font-mono font-bold text-slate-900 dark:text-[#F4F4F5] text-right"
               />
             </div>
@@ -1016,14 +981,29 @@ export const DataLifecycleManager: React.FC<DataLifecycleManagerProps> = ({
           </div>
         </div>
 
-        {!isRetentionPreviewSynced && (
+        {retentionPreviewError ? (
+          <div className="px-3.5 py-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900/60 text-xs font-semibold text-rose-800 dark:text-rose-300 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0 text-rose-600 dark:text-rose-400" />
+              <span>{retentionPreviewError}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => void loadRetentionPreview()}
+              className="px-3 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+            >
+              <RefreshCw className="w-3 h-3" />
+              <span>Reintentar</span>
+            </button>
+          </div>
+        ) : !isRetentionPreviewSynced ? (
           <div className="px-3.5 py-2 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/60 text-xs font-semibold text-amber-800 dark:text-amber-300 flex items-center gap-2">
             <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
             <span>
               Recalculando vista previa de retención según los nuevos umbrales...
             </span>
           </div>
-        )}
+        ) : null}
 
         {previewRetention && Object.keys(previewRetention.desgloseLogsPorAccion || {}).length > 0 && (
           <div className="bg-amber-50/50 dark:bg-amber-950/20 p-3.5 rounded-xl border border-amber-200/70 dark:border-amber-900/50 space-y-2">
@@ -1053,6 +1033,7 @@ export const DataLifecycleManager: React.FC<DataLifecycleManagerProps> = ({
             disabled={
               executingRetention ||
               !isRetentionPreviewSynced ||
+              Boolean(retentionPreviewError) ||
               !previewRetention ||
               (previewRetention.pushEliminadas === 0 &&
                 previewRetention.logsEliminados === 0 &&
@@ -1112,7 +1093,7 @@ export const DataLifecycleManager: React.FC<DataLifecycleManagerProps> = ({
             <ReloadTableButton
               onReload={async () => {
                 setFeedback(null);
-                await Promise.all([loadResumenes(), loadServerBackups()]);
+                await loadResumenes();
               }}
               loading={loadingResumenes}
             />
@@ -1238,7 +1219,7 @@ export const DataLifecycleManager: React.FC<DataLifecycleManagerProps> = ({
       {/* =================================================================== */}
       {showClosureModal && previewClosure && (
         <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-[#121212] rounded-3xl max-w-lg w-full border border-indigo-200 dark:border-indigo-900 shadow-2xl p-6 space-y-5">
+          <div className="bg-white dark:bg-[#121212] rounded-3xl max-w-lg w-full max-h-[90vh] overflow-y-auto border border-indigo-200 dark:border-indigo-900 shadow-2xl p-6 space-y-5">
             <div className="flex items-center space-x-3 text-indigo-600 dark:text-indigo-400">
               <Sparkles className="w-6 h-6" />
               <h3 className="font-black text-base text-slate-900 dark:text-[#F4F4F5]">
@@ -1248,8 +1229,7 @@ export const DataLifecycleManager: React.FC<DataLifecycleManagerProps> = ({
 
             <div className="text-xs text-slate-600 dark:text-slate-400 space-y-2 leading-relaxed">
               <p>
-                Antes de depurar registros diarios, el sistema guardará un{' '}
-                <strong>respaldo de seguridad en el servidor</strong> (con catálogo de años, secciones y materias) y descargará automáticamente el paquete JSON.
+                Esta operación consolidará los totales en el historial de resúmenes por estudiante y depurará los registros diarios seleccionados de forma atómica en la base de datos, dejando constancia en la bitácora de auditoría.
               </p>
               <div className="bg-slate-50 dark:bg-[#181818] p-3.5 rounded-2xl border border-slate-200 dark:border-[#27272A] font-mono text-[11px] space-y-1 text-slate-700 dark:text-slate-300">
                 <p>• Asistencias a compactar y depurar: {previewClosure.metricas.asistenciasACompactar}</p>
@@ -1259,6 +1239,16 @@ export const DataLifecycleManager: React.FC<DataLifecycleManagerProps> = ({
                   <p>• Nuevo año lectivo a activar: {nuevoAnoLectivo.trim()}</p>
                 )}
               </div>
+              {previewClosure.advertencias && previewClosure.advertencias.length > 0 && (
+                <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900/60 text-[11px] text-amber-800 dark:text-amber-200 space-y-1">
+                  <p className="font-bold">Advertencias:</p>
+                  <ul className="list-disc list-inside space-y-0.5">
+                    {previewClosure.advertencias.map((adv, idx) => (
+                      <li key={idx}>{adv}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
             </div>
 
             {closureModalError && (
@@ -1300,13 +1290,14 @@ export const DataLifecycleManager: React.FC<DataLifecycleManagerProps> = ({
                 disabled={
                   executingClosure ||
                   !isClosurePreviewSynced ||
+                  Boolean(nuevoAnoFormatError) ||
                   isNuevoAnoSameAsActive ||
                   closureConfirmText.trim().toUpperCase() !== 'COMPACTAR'
                 }
                 className="px-5 py-2.5 rounded-xl text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white shadow-xs flex items-center space-x-2 cursor-pointer disabled:opacity-40"
               >
-                <Download className="w-4 h-4" />
-                <span>{executingClosure ? 'Compactando...' : 'Respaldar y Ejecutar'}</span>
+                <ShieldCheck className="w-4 h-4" />
+                <span>{executingClosure ? 'Compactando...' : 'Confirmar y Compactar'}</span>
               </button>
             </div>
           </div>
@@ -1318,7 +1309,7 @@ export const DataLifecycleManager: React.FC<DataLifecycleManagerProps> = ({
       {/* =================================================================== */}
       {showRetentionModal && previewRetention && (
         <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-[#121212] rounded-3xl max-w-md w-full border border-amber-200 dark:border-amber-900 shadow-2xl p-6 space-y-5">
+          <div className="bg-white dark:bg-[#121212] rounded-3xl max-w-md w-full max-h-[90vh] overflow-y-auto border border-amber-200 dark:border-amber-900 shadow-2xl p-6 space-y-5">
             <div className="flex items-center space-x-3 text-amber-600 dark:text-amber-400">
               <AlertCircle className="w-6 h-6" />
               <h3 className="font-black text-base text-slate-900 dark:text-[#F4F4F5]">
