@@ -101,6 +101,7 @@ export interface LapsoEscolar {
   fechaFin: string; // YYYY-MM-DD
   anioEscolar: string; // ej. "2025 - 2026"
   activo: boolean;
+  cerradoAt?: string | null;
   createdAt?: string | null;
   updatedAt?: string | null;
 }
@@ -259,7 +260,7 @@ export interface VerificarDiaNoLaborableResult {
 
 export interface PromocionMasivaPayload {
   anioOrigenId: number;
-  seccionOrigenId: number;
+  seccionOrigenId: number | null;
   anioDestinoId: number | 'EGRESADO';
   seccionDestinoId?: number | null;
   estudiantesIds: number[];
@@ -291,6 +292,7 @@ export interface PromocionCicloAuditItem {
   seccionDestinoId: number | null;
   destinoLabel: string;
   promovidosCount: number;
+  estudiantesIds?: number[];
   usuario: string;
   confirmarDoble?: boolean;
 }
@@ -301,6 +303,8 @@ export interface EstadoPromocionesCicloResponse {
   origenesPromovidosKeys: string[];
   destinosConPromocionesAnos: number[];
   destinosConPromocionesKeys: string[];
+  estudiantesPromovidosCicloIds: number[];
+  lapsoActivo?: { id: number; nombre: string; anioEscolar: string } | null;
 }
 
 export interface RegistroAsistencia {

@@ -751,6 +751,40 @@ apiRouter.delete(
   }
 );
 
+async function ensureActiveLapsoOrBlock(
+  req: Request,
+  res: Response,
+  options: {
+    entidad: string;
+    idEntidad?: number | string | null;
+    message: string;
+    operacion: string;
+    detalles?: Record<string, any>;
+  }
+): Promise<boolean> {
+  const activeLapso = await db.getActiveLapso();
+  if (activeLapso) return true;
+
+  await db.logAuditEvent({
+    ...getAuditAuthorFromReq(req),
+    accion: 'OPERACION_PAUSADA_SIN_LAPSO_ACTIVO',
+    entidad: options.entidad,
+    idEntidad: options.idEntidad ?? null,
+    detalles: {
+      motivo: 'vacaciones_o_receso_sin_lapso_activo',
+      operacion: options.operacion,
+      mensaje: options.message,
+      ...(options.detalles || {}),
+    },
+  });
+
+  res.status(409).json({
+    error: options.message,
+    code: db.NO_ACTIVE_LAPSO_ERROR_CODE,
+  });
+  return false;
+}
+
 apiRouter.post(
   '/salidas/:id/notificar',
   requireAuth,
@@ -759,6 +793,16 @@ apiRouter.post(
   async (req: Request, res: Response) => {
     try {
       const idSalida = res.locals.validatedParams.id as number;
+      if (
+        !(await ensureActiveLapsoOrBlock(req, res, {
+          entidad: 'salidas_institucionales',
+          idEntidad: idSalida,
+          message: db.NO_ACTIVE_LAPSO_NOTIFICATION_ERROR,
+          operacion: 'notificar_salida_manual',
+        }))
+      ) {
+        return;
+      }
 
       const clock = getSchoolClockInTimezone();
       const author = getAuditAuthorFromReq(req);
@@ -850,7 +894,14 @@ apiRouter.post(
         mensaje: `Alerta de salida en curso para ${payload.subscriptions.length} dispositivo(s) de ${payload.targets.length} representante(s).`,
       });
     } catch (e: any) {
-      res.status(400).json({ error: e.message || 'Error al enviar notificación de hora de salida.' });
+      const statusCode =
+        e instanceof db.NoActiveLapsoError || e?.code === db.NO_ACTIVE_LAPSO_ERROR_CODE || e?.status === 409
+          ? 409
+          : 400;
+      res.status(statusCode).json({
+        error: e.message || 'Error al enviar notificación de hora de salida.',
+        ...(e?.code ? { code: e.code } : {}),
+      });
     }
   }
 );
@@ -864,6 +915,21 @@ apiRouter.post(
     try {
       const idAno = Number(req.body.idAno);
       if (!(await assertCoordinadorSeccionalAno(req, res, idAno, 'notificaciones_hora_libre'))) {
+        return;
+      }
+      if (
+        !(await ensureActiveLapsoOrBlock(req, res, {
+          entidad: 'notificaciones_hora_libre',
+          idEntidad: `${idAno}-${Number(req.body.idSeccion)}-${Number(req.body.idMateria)}`,
+          message: db.NO_ACTIVE_LAPSO_NOTIFICATION_ERROR,
+          operacion: 'notificar_hora_libre',
+          detalles: {
+            idAno,
+            idSeccion: Number(req.body.idSeccion),
+            idMateria: Number(req.body.idMateria),
+          },
+        }))
+      ) {
         return;
       }
 
@@ -1074,7 +1140,7 @@ apiRouter.patch(
       const updated = await db.activateLapso(id, activo);
       await db.logAuditEvent({
         ...getAuditAuthorFromReq(req),
-        accion: 'LAPSO_ESCOLAR_ACTIVADO',
+        accion: updated.activo ? 'LAPSO_ESCOLAR_ACTIVADO' : 'LAPSO_ESCOLAR_CERRADO',
         entidad: 'lapsos_escolares',
         idEntidad: id,
         detalles: {
@@ -1085,6 +1151,22 @@ apiRouter.patch(
         },
       });
       res.json(updated);
+    } catch (e: any) {
+      res.status(400).json({ error: e.message });
+    }
+  }
+);
+
+apiRouter.post(
+  '/lapsos/:id/cerrar',
+  requireAuth,
+  requireRole('director', 'coordinador'),
+  validatePositiveIntParam('id', 'lapso escolar'),
+  async (req: Request, res: Response) => {
+    try {
+      const id = res.locals.validatedParams.id as number;
+      const closed = await db.closeLapso(id, getAuditAuthorFromReq(req));
+      res.json(closed);
     } catch (e: any) {
       res.status(400).json({ error: e.message });
     }
@@ -2289,29 +2371,7 @@ apiRouter.post(
   validateBody(promoverEstudiantesSchema),
   async (req: Request, res: Response) => {
     try {
-      const result = await db.promoverEstudiantesMasivo(req.body);
-      await db.logAuditEvent({
-        ...getAuditAuthorFromReq(req),
-        accion: 'PROMOCION_MASIVA_ESTUDIANTES',
-        entidad: 'estudiantes',
-        idEntidad: String(req.body.anioDestinoId),
-        detalles: {
-          cicloLectivo: result.cicloLectivo,
-          fechaPromocion: new Date().toISOString(),
-          anioOrigenId: req.body.anioOrigenId,
-          anioOrigenNombre: result.anioOrigenNombre,
-          seccionOrigenId: req.body.seccionOrigenId,
-          seccionOrigenNombre: result.seccionOrigenNombre,
-          anioDestinoId: req.body.anioDestinoId,
-          seccionDestinoId: req.body.seccionDestinoId ?? null,
-          promovidosCount: result.promovidosCount,
-          estadoDestino: result.estadoDestino,
-          destinoLabel: result.destinoLabel,
-          confirmarDoble: Boolean(req.body.confirmarDoble),
-          advertenciasAplicadas: result.advertenciasAplicadas || [],
-          estudiantesIds: result.estudiantesPromovidos,
-        },
-      });
+      const result = await db.promoverEstudiantesMasivo(req.body, getAuditAuthorFromReq(req));
       res.json(result);
     } catch (e: any) {
       if (e?.code === 'PROMOTION_DOUBLE_CONFIRM_REQUIRED' || e?.statusCode === 409) {
@@ -2605,6 +2665,18 @@ apiRouter.get(
 const handleRegistrarAsistenciaBatch = async (req: Request, res: Response) => {
   try {
     const { idMateria, fecha, records } = req.body;
+    if (
+      !(await ensureActiveLapsoOrBlock(req, res, {
+        entidad: 'asistencia',
+        idEntidad: idMateria,
+        message: db.NO_ACTIVE_LAPSO_ATTENDANCE_ERROR,
+        operacion: 'registrar_asistencia_batch',
+        detalles: { idMateria, fecha },
+      }))
+    ) {
+      return;
+    }
+
     const nonWorkingCheck = await db.verificarDiaNoLaborable(fecha);
     if (nonWorkingCheck.esNoLaborable) {
       return res.status(400).json({
@@ -2723,7 +2795,14 @@ const handleRegistrarAsistenciaBatch = async (req: Request, res: Response) => {
       pushTimedOut,
     });
   } catch (e: any) {
-    res.status(400).json({ error: e.message });
+    const statusCode =
+      e instanceof db.NoActiveLapsoError || e?.code === db.NO_ACTIVE_LAPSO_ERROR_CODE || e?.status === 409
+        ? 409
+        : 400;
+    res.status(statusCode).json({
+      error: e.message,
+      ...(e?.code ? { code: e.code } : {}),
+    });
   }
 };
 
@@ -2759,6 +2838,17 @@ const handleUpdateAsistenciaJustificacion = async (req: Request, res: Response) 
       if (!(await assertCoordinadorSeccionalAno(req, res, existing.idAno, 'asistencia'))) {
         return;
       }
+    }
+
+    if (
+      !(await ensureActiveLapsoOrBlock(req, res, {
+        entidad: 'asistencia',
+        idEntidad: idAsistencia,
+        message: db.NO_ACTIVE_LAPSO_ATTENDANCE_ERROR,
+        operacion: 'actualizar_justificacion_asistencia',
+      }))
+    ) {
+      return;
     }
 
     const { estado, motivoJustificacion, numeroJustificante, fechaRecepcionDocumento } = req.body;
@@ -2830,7 +2920,14 @@ const handleUpdateAsistenciaJustificacion = async (req: Request, res: Response) 
       pushTimedOut,
     });
   } catch (e: any) {
-    res.status(400).json({ error: e.message || 'Error al actualizar el registro de asistencia.' });
+    const statusCode =
+      e instanceof db.NoActiveLapsoError || e?.code === db.NO_ACTIVE_LAPSO_ERROR_CODE || e?.status === 409
+        ? 409
+        : 400;
+    res.status(statusCode).json({
+      error: e.message || 'Error al actualizar el registro de asistencia.',
+      ...(e?.code ? { code: e.code } : {}),
+    });
   }
 };
 
@@ -3640,13 +3737,31 @@ apiRouter.post(
         tipo: 'receso' | 'salida';
         mensajePersonalizado?: string;
       };
+      if (
+        !(await ensureActiveLapsoOrBlock(req, res, {
+          entidad: 'push_notifications',
+          idEntidad: tipo,
+          message: db.NO_ACTIVE_LAPSO_NOTIFICATION_ERROR,
+          operacion: 'disparar_hito_push_manual',
+          detalles: { tipo },
+        }))
+      ) {
+        return;
+      }
       const result = await enqueueManualMilestonePush(tipo, {
         mensajePersonalizado,
         author: getAuditAuthorFromReq(req),
       });
       res.status(result.queued ? 202 : 200).json(result);
     } catch (e: any) {
-      res.status(400).json({ error: e.message || 'Error al disparar notificación de hito.' });
+      const statusCode =
+        e instanceof db.NoActiveLapsoError || e?.code === db.NO_ACTIVE_LAPSO_ERROR_CODE || e?.status === 409
+          ? 409
+          : 400;
+      res.status(statusCode).json({
+        error: e.message || 'Error al disparar notificación de hito.',
+        ...(e?.code ? { code: e.code } : {}),
+      });
     }
   }
 );

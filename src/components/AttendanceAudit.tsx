@@ -24,6 +24,7 @@ import {
   ChevronsLeft,
   ChevronsRight,
   CalendarRange,
+  CalendarOff,
   Archive,
 } from 'lucide-react';
 import type {
@@ -64,6 +65,9 @@ interface AttendanceAuditProps {
   secciones?: Seccion[];
   materias: Materia[];
   currentUser?: Usuario | null;
+  activeLapso?: LapsoEscolar | null;
+  lapsoLoaded?: boolean;
+  onOpenLapsosConfig?: () => void;
   onRefreshData?: () => Promise<void> | void;
 }
 
@@ -272,6 +276,9 @@ export const AttendanceAudit: React.FC<AttendanceAuditProps> = ({
   secciones = [],
   materias,
   currentUser,
+  activeLapso: propActiveLapso,
+  lapsoLoaded: propLapsoLoaded = false,
+  onOpenLapsosConfig,
   onRefreshData,
 }) => {
   // Restricción RBAC: Acceso reservado a Director, Coordinador y Coordinador Seccional (acotado a sus años)
@@ -284,6 +291,7 @@ export const AttendanceAudit: React.FC<AttendanceAuditProps> = ({
 
   // Granular Filters for General Attendance (Mensual por defecto para carga inicial liviana)
   const [lapsos, setLapsos] = useState<LapsoEscolar[]>([]);
+  const [lapsosLoaded, setLapsosLoaded] = useState<boolean>(false);
   const [selectedLapsoId, setSelectedLapsoId] = useState<number>(0);
   const [selectedAnoId, setSelectedAnoId] = useState<number>(0);
   const [selectedSeccionId, setSelectedSeccionId] = useState<number>(0);
@@ -364,10 +372,19 @@ export const AttendanceAudit: React.FC<AttendanceAuditProps> = ({
 
     if (isAuthorized) {
       fetchLapsos()
-        .then((list) => setLapsos(list))
+        .then((list) => {
+          setLapsos(list);
+          setLapsosLoaded(true);
+        })
         .catch(() => {});
     }
   }, [isAuthorized]);
+
+  const effectiveLapsoLoaded = propLapsoLoaded || lapsosLoaded;
+  const effectiveActiveLapso: LapsoEscolar | null = propLapsoLoaded
+    ? propActiveLapso ?? null
+    : lapsos.find((l) => l.activo) || null;
+  const isVacationNoLapso = effectiveLapsoLoaded && !effectiveActiveLapso;
 
   // Debounce búsqueda de asistencia (300ms) y reinicio a página 1
   useEffect(() => {
@@ -518,7 +535,10 @@ export const AttendanceAudit: React.FC<AttendanceAuditProps> = ({
           loadGeneralAttendance(),
           loadResumenesHistoricos(),
           fetchLapsos()
-            .then((list) => setLapsos(list))
+            .then((list) => {
+              setLapsos(list);
+              setLapsosLoaded(true);
+            })
             .catch(() => {}),
           Promise.resolve(onRefreshData?.()).catch((err: any) => {
             setAttendanceError(
@@ -606,6 +626,13 @@ export const AttendanceAudit: React.FC<AttendanceAuditProps> = ({
   const handleSaveJustification = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingRecord) return;
+
+    if (isVacationNoLapso) {
+      setModalError(
+        'No hay un lapso escolar activo (período de vacaciones o receso). Las justificaciones y modificaciones de asistencia están pausadas hasta activar el próximo lapso.'
+      );
+      return;
+    }
 
     const trimmedMotivo = modalMotivo.trim();
     if (trimmedMotivo.length < 3) {
@@ -1058,6 +1085,34 @@ export const AttendanceAudit: React.FC<AttendanceAuditProps> = ({
             </div>
           </div>
 
+          {isVacationNoLapso && (
+            <div className="p-4 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/80 text-amber-950 dark:text-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <div className="p-2 rounded-xl bg-amber-100 dark:bg-amber-900/60 text-amber-700 dark:text-amber-300 shrink-0">
+                  <CalendarOff className="w-5 h-5" />
+                </div>
+                <div className="space-y-0.5 text-xs">
+                  <p className="font-extrabold">
+                    Período de Vacaciones o Receso Escolar (Sin lapso activo)
+                  </p>
+                  <p className="text-amber-800 dark:text-amber-300/90 leading-relaxed">
+                    La consulta histórica y exportación de reportes PDF siguen disponibles, pero el registro y las justificaciones o modificaciones de asistencia permanecen pausados hasta activar el próximo lapso escolar.
+                  </p>
+                </div>
+              </div>
+              {onOpenLapsosConfig &&
+                (currentUser?.rol === 'director' || currentUser?.rol === 'coordinador') && (
+                  <button
+                    type="button"
+                    onClick={onOpenLapsosConfig}
+                    className="px-3.5 py-2 rounded-xl text-xs font-bold bg-amber-600 hover:bg-amber-700 text-white shrink-0 self-start sm:self-center cursor-pointer transition-colors"
+                  >
+                    Ir a Lapsos Escolares
+                  </button>
+                )}
+            </div>
+          )}
+
           {attendanceError && (
             <div className="p-3.5 rounded-2xl text-xs font-semibold flex items-center justify-between gap-2 border bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-900 text-rose-800 dark:text-rose-300">
               <div className="flex items-center gap-2">
@@ -1373,11 +1428,17 @@ export const AttendanceAudit: React.FC<AttendanceAuditProps> = ({
                         >
                           <button
                             type="button"
+                            disabled={isVacationNoLapso}
                             onClick={() => openJustificationModal(r)}
-                            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-[11px] font-bold bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 hover:bg-indigo-600 hover:text-white dark:hover:bg-indigo-600 dark:hover:text-white transition-colors cursor-pointer"
+                            title={
+                              isVacationNoLapso
+                                ? 'Modificación pausada: no hay un lapso escolar activo'
+                                : 'Gestionar justificación o reposo médico'
+                            }
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-[11px] font-bold bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 hover:bg-indigo-600 hover:text-white dark:hover:bg-indigo-600 dark:hover:text-white transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-indigo-50 disabled:hover:text-indigo-700 dark:disabled:hover:bg-indigo-950/40 dark:disabled:hover:text-indigo-300"
                           >
                             <Edit3 className="w-3 h-3" />
-                            <span>Justificar</span>
+                            <span>{isVacationNoLapso ? 'Pausado' : 'Justificar'}</span>
                           </button>
                         </td>
                       </tr>
@@ -1750,6 +1811,15 @@ export const AttendanceAudit: React.FC<AttendanceAuditProps> = ({
             </div>
 
             <form onSubmit={handleSaveJustification} className="p-5 space-y-4">
+              {isVacationNoLapso && (
+                <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/80 text-amber-900 dark:text-amber-200 text-xs font-semibold flex items-start gap-2">
+                  <CalendarOff className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                  <span>
+                    Modo de vacaciones o receso activo (sin lapso escolar activo). La edición y justificación de registros está pausada hasta iniciar el próximo lapso.
+                  </span>
+                </div>
+              )}
+
               {/* Student & Class Summary */}
               <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-[#181818] border border-slate-200 dark:border-[#27272A] grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
                 <div>
@@ -1788,8 +1858,9 @@ export const AttendanceAudit: React.FC<AttendanceAuditProps> = ({
                       <button
                         key={opt.value}
                         type="button"
+                        disabled={isVacationNoLapso}
                         onClick={() => setModalEstado(opt.value)}
-                        className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer ${
+                        className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed ${
                           isSelected
                             ? opt.activeClass
                             : 'bg-slate-50 dark:bg-[#181818] border-slate-200 dark:border-[#27272A] text-slate-700 dark:text-slate-300 hover:border-indigo-300 dark:hover:border-indigo-700'
@@ -1819,10 +1890,11 @@ export const AttendanceAudit: React.FC<AttendanceAuditProps> = ({
                   required
                   minLength={3}
                   maxLength={500}
+                  disabled={isVacationNoLapso}
                   value={modalMotivo}
                   onChange={(e) => setModalMotivo(e.target.value)}
                   placeholder="Ej: Reposo médico por cuadro viral de 48 horas emitido por Centro de Salud..."
-                  className="w-full bg-slate-50 dark:bg-[#181818] border border-slate-200 dark:border-[#27272A] rounded-xl px-3 py-2 text-xs text-slate-900 dark:text-[#F4F4F5] focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  className="w-full bg-slate-50 dark:bg-[#181818] border border-slate-200 dark:border-[#27272A] rounded-xl px-3 py-2 text-xs text-slate-900 dark:text-[#F4F4F5] focus:outline-none focus:ring-2 focus:ring-indigo-500 disabled:opacity-60"
                 />
                 <div className="flex justify-between text-[10px] text-slate-400 mt-1">
                   <span>Obligatorio para auditoría institucional</span>
@@ -1841,10 +1913,11 @@ export const AttendanceAudit: React.FC<AttendanceAuditProps> = ({
                     <input
                       type="text"
                       maxLength={80}
+                      disabled={isVacationNoLapso}
                       value={modalNumeroJustificante}
                       onChange={(e) => setModalNumeroJustificante(e.target.value)}
                       placeholder="Ej: REP-2026-0148"
-                      className="w-full bg-slate-50 dark:bg-[#181818] border border-slate-200 dark:border-[#27272A] rounded-xl pl-8 pr-3 py-2 text-xs font-mono text-slate-900 dark:text-[#F4F4F5] focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                      className="w-full bg-slate-50 dark:bg-[#181818] border border-slate-200 dark:border-[#27272A] rounded-xl pl-8 pr-3 py-2 text-xs font-mono text-slate-900 dark:text-[#F4F4F5] focus:outline-none focus:ring-2 focus:ring-indigo-500 disabled:opacity-60"
                     />
                   </div>
                 </div>
@@ -1857,9 +1930,10 @@ export const AttendanceAudit: React.FC<AttendanceAuditProps> = ({
                     <Calendar className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5" />
                     <input
                       type="date"
+                      disabled={isVacationNoLapso}
                       value={modalFechaRecepcion}
                       onChange={(e) => setModalFechaRecepcion(e.target.value)}
-                      className="w-full bg-slate-50 dark:bg-[#181818] border border-slate-200 dark:border-[#27272A] rounded-xl pl-8 pr-3 py-2 text-xs font-medium text-slate-900 dark:text-[#F4F4F5] focus:outline-none focus:ring-2 focus:ring-indigo-500 cursor-pointer"
+                      className="w-full bg-slate-50 dark:bg-[#181818] border border-slate-200 dark:border-[#27272A] rounded-xl pl-8 pr-3 py-2 text-xs font-medium text-slate-900 dark:text-[#F4F4F5] focus:outline-none focus:ring-2 focus:ring-indigo-500 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
                     />
                   </div>
                 </div>
@@ -1903,8 +1977,8 @@ export const AttendanceAudit: React.FC<AttendanceAuditProps> = ({
                 </button>
                 <button
                   type="submit"
-                  disabled={savingJustification}
-                  className="px-5 py-2 rounded-xl text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white shadow-sm flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  disabled={savingJustification || isVacationNoLapso}
+                  className="px-5 py-2 rounded-xl text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white shadow-sm flex items-center gap-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   {savingJustification ? (
                     <>

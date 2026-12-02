@@ -13,6 +13,7 @@ import {
   Square,
   History,
   ArrowDownWideNarrow,
+  RefreshCw,
 } from 'lucide-react';
 import type {
   AnoEscolar,
@@ -22,7 +23,12 @@ import type {
   EstadoPromocionesCicloResponse,
 } from '../types.ts';
 import { fetchEstadoPromocionesCiclo, promoverEstudiantes } from '../lib/api.ts';
-import { formatCedula, formatDateCaracas, sortStudentsByCedula } from '../lib/utils.ts';
+import {
+  compareAcademicYears,
+  formatCedula,
+  formatDateCaracas,
+  sortStudentsByCedula,
+} from '../lib/utils.ts';
 import { ReloadTableButton } from './ReloadTableButton.tsx';
 
 interface StudentPromotionManagerProps {
@@ -33,6 +39,9 @@ interface StudentPromotionManagerProps {
   onRefreshData: () => Promise<void> | void;
 }
 
+type OriginSectionSelection = number | 'SIN_SECCION';
+type SelectionFilterMode = 'todos' | 'seleccionados' | 'no_seleccionados';
+
 export const StudentPromotionManager: React.FC<StudentPromotionManagerProps> = ({
   anos,
   secciones,
@@ -42,34 +51,82 @@ export const StudentPromotionManager: React.FC<StudentPromotionManagerProps> = (
 }) => {
   const isAuthorized = currentUser?.rol === 'director' || currentUser?.rol === 'coordinador';
 
-  const sortedAnosAsc = useMemo(() => [...anos].sort((a, b) => a.idAno - b.idAno), [anos]);
-  const sortedAnosDesc = useMemo(() => [...anos].sort((a, b) => b.idAno - a.idAno), [anos]);
+  const sortedAnosAsc = useMemo(
+    () => [...anos].sort((a, b) => compareAcademicYears(a, b)),
+    [anos]
+  );
+  const sortedAnosDesc = useMemo(
+    () => [...anos].sort((a, b) => compareAcademicYears(b, a)),
+    [anos]
+  );
+  const activeAnosAsc = useMemo(
+    () => sortedAnosAsc.filter((a) => a.activo !== false),
+    [sortedAnosAsc]
+  );
+  const activeAnosDesc = useMemo(
+    () => sortedAnosDesc.filter((a) => a.activo !== false),
+    [sortedAnosDesc]
+  );
 
-  // Iniciar siempre por el último año escolar que aún tenga estudiantes activos (orden inverso)
+  // Conteo de activos por año para mostrar progreso descendente y habilitar años inactivos con matrícula residual
+  const activeCountByYear = useMemo(() => {
+    const map = new Map<number, number>();
+    for (const est of estudiantes) {
+      if ((est.estadoAcademico ?? 'ACTIVO') === 'ACTIVO' && est.idAnoActual) {
+        map.set(est.idAnoActual, (map.get(est.idAnoActual) || 0) + 1);
+      }
+    }
+    return map;
+  }, [estudiantes]);
+
+  // En origen mostramos años activos + cualquier año inactivo que aún conserve estudiantes activos
+  const originAnosDesc = useMemo(
+    () =>
+      sortedAnosDesc.filter(
+        (a) => a.activo !== false || (activeCountByYear.get(a.idAno) || 0) > 0
+      ),
+    [sortedAnosDesc, activeCountByYear]
+  );
+
+  // Iniciar siempre por el último año escolar activo que aún tenga estudiantes activos (orden inverso)
   const recommendedStartAnoId = useMemo(() => {
-    const highestWithActive = sortedAnosDesc.find((ano) =>
-      estudiantes.some((e) => e.estadoAcademico === 'ACTIVO' && e.idAnoActual === ano.idAno)
+    const highestActiveWithStudents = activeAnosDesc.find(
+      (ano) => (activeCountByYear.get(ano.idAno) || 0) > 0
     );
-    return highestWithActive?.idAno || sortedAnosDesc[0]?.idAno || 1;
-  }, [sortedAnosDesc, estudiantes]);
+    if (highestActiveWithStudents) return highestActiveWithStudents.idAno;
+
+    const highestAnyWithStudents = originAnosDesc.find(
+      (ano) => (activeCountByYear.get(ano.idAno) || 0) > 0
+    );
+    if (highestAnyWithStudents) return highestAnyWithStudents.idAno;
+
+    return activeAnosDesc[0]?.idAno || sortedAnosDesc[0]?.idAno || 1;
+  }, [activeAnosDesc, originAnosDesc, sortedAnosDesc, activeCountByYear]);
 
   const [anioOrigenId, setAnioOrigenId] = useState<number>(recommendedStartAnoId);
-  const [seccionOrigenId, setSeccionOrigenId] = useState<number>(() => {
+  const [seccionOrigenId, setSeccionOrigenId] = useState<OriginSectionSelection>(() => {
     const secs = secciones.filter((s) => s.idAno === recommendedStartAnoId);
-    return secs[0]?.idSeccion || 0;
+    if (secs[0]) return secs[0].idSeccion;
+    const hasNoSection = estudiantes.some(
+      (e) =>
+        (e.estadoAcademico ?? 'ACTIVO') === 'ACTIVO' &&
+        e.idAnoActual === recommendedStartAnoId &&
+        (e.idSeccion == null || e.idSeccion <= 0)
+    );
+    return hasNoSection ? 'SIN_SECCION' : 0;
   });
 
   const [anioDestinoId, setAnioDestinoId] = useState<number | 'EGRESADO'>(() => {
-    const idx = sortedAnosAsc.findIndex((a) => a.idAno === recommendedStartAnoId);
-    if (idx !== -1 && idx + 1 < sortedAnosAsc.length) {
-      return sortedAnosAsc[idx + 1].idAno;
-    }
-    return 'EGRESADO';
+    const origenObj = sortedAnosAsc.find((a) => a.idAno === recommendedStartAnoId);
+    if (!origenObj) return 'EGRESADO';
+    const nextActive = activeAnosAsc.find((a) => compareAcademicYears(a, origenObj) > 0);
+    return nextActive ? nextActive.idAno : 'EGRESADO';
   });
   const [seccionDestinoId, setSeccionDestinoId] = useState<number>(0);
 
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
   const [searchTerm, setSearchTerm] = useState<string>('');
+  const [selectionFilter, setSelectionFilter] = useState<SelectionFilterMode>('todos');
   const [confirmOpen, setConfirmOpen] = useState<boolean>(false);
   const [doubleConfirmChecked, setDoubleConfirmChecked] = useState<boolean>(false);
   const [backendWarnings, setBackendWarnings] = useState<string[]>([]);
@@ -78,30 +135,40 @@ export const StudentPromotionManager: React.FC<StudentPromotionManagerProps> = (
 
   const [estadoCiclo, setEstadoCiclo] = useState<EstadoPromocionesCicloResponse | null>(null);
   const [loadingEstado, setLoadingEstado] = useState<boolean>(false);
+  const [estadoError, setEstadoError] = useState<string | null>(null);
   const [reloadingTable, setReloadingTable] = useState<boolean>(false);
   const estadoSeqRef = useRef<number>(0);
   const lastOriginGroupRef = useRef<string>('');
+  const lastDestAutoSyncKeyRef = useRef<string>('');
 
-  const loadEstadoCiclo = useCallback(async (throwOnError = false) => {
-    if (!isAuthorized) return;
-    const seq = ++estadoSeqRef.current;
-    setLoadingEstado(true);
-    try {
-      const data = await fetchEstadoPromocionesCiclo();
-      if (seq !== estadoSeqRef.current) return;
-      setEstadoCiclo(data);
-    } catch (err: any) {
-      if (seq !== estadoSeqRef.current) return;
-      if (throwOnError) {
-        throw err;
+  const loadEstadoCiclo = useCallback(
+    async (throwOnError = false) => {
+      if (!isAuthorized) return;
+      const seq = ++estadoSeqRef.current;
+      setLoadingEstado(true);
+      setEstadoError(null);
+      try {
+        const data = await fetchEstadoPromocionesCiclo();
+        if (seq !== estadoSeqRef.current) return;
+        setEstadoCiclo(data);
+        setEstadoError(null);
+      } catch (err: any) {
+        if (seq !== estadoSeqRef.current) return;
+        const msg =
+          err?.message ||
+          'No se pudo consultar el historial y las validaciones de ciclo desde el servidor.';
+        setEstadoError(msg);
+        if (throwOnError) {
+          throw err;
+        }
+      } finally {
+        if (seq === estadoSeqRef.current) {
+          setLoadingEstado(false);
+        }
       }
-      // Silencioso en carga automática; la validación principal también se ejecuta en servidor
-    } finally {
-      if (seq === estadoSeqRef.current) {
-        setLoadingEstado(false);
-      }
-    }
-  }, [isAuthorized]);
+    },
+    [isAuthorized]
+  );
 
   const handleReload = async () => {
     setReloadingTable(true);
@@ -119,81 +186,118 @@ export const StudentPromotionManager: React.FC<StudentPromotionManagerProps> = (
   };
 
   useEffect(() => {
-    loadEstadoCiclo(false);
+    void loadEstadoCiclo(false);
   }, [loadEstadoCiclo]);
 
   // Sincronizar año origen inicial si cambia catálogo
   useEffect(() => {
-    if (sortedAnosDesc.length > 0 && !sortedAnosDesc.some((a) => a.idAno === anioOrigenId)) {
+    if (originAnosDesc.length > 0 && !originAnosDesc.some((a) => a.idAno === anioOrigenId)) {
       setAnioOrigenId(recommendedStartAnoId);
     }
-  }, [sortedAnosDesc, anioOrigenId, recommendedStartAnoId]);
+  }, [originAnosDesc, anioOrigenId, recommendedStartAnoId]);
 
   const seccionesOrigen = useMemo(
     () => secciones.filter((s) => s.idAno === anioOrigenId),
     [secciones, anioOrigenId]
   );
 
-  // Exigir estrictamente 1 sección válida (nunca 0 / "Todas")
-  useEffect(() => {
-    if (seccionesOrigen.length > 0) {
-      const exists = seccionesOrigen.some((s) => s.idSeccion === seccionOrigenId);
-      if (!exists) {
-        setSeccionOrigenId(seccionesOrigen[0].idSeccion);
-      }
-    } else {
-      setSeccionOrigenId(0);
-    }
-  }, [seccionesOrigen, seccionOrigenId]);
+  const noSectionCountForOrigin = useMemo(
+    () =>
+      estudiantes.filter(
+        (e) =>
+          (e.estadoAcademico ?? 'ACTIVO') === 'ACTIVO' &&
+          e.idAnoActual === anioOrigenId &&
+          (e.idSeccion == null || e.idSeccion <= 0)
+      ).length,
+    [estudiantes, anioOrigenId]
+  );
 
-  // Sugerir automáticamente siguiente año escolar al cambiar origen
+  // Exigir estrictamente 1 sección válida o el grupo explícito 'SIN_SECCION' (nunca 0 / "Todas")
   useEffect(() => {
-    const idx = sortedAnosAsc.findIndex((a) => a.idAno === anioOrigenId);
-    if (idx !== -1 && idx + 1 < sortedAnosAsc.length) {
-      setAnioDestinoId(sortedAnosAsc[idx + 1].idAno);
-    } else if (sortedAnosAsc.length > 0) {
-      setAnioDestinoId('EGRESADO');
+    if (seccionOrigenId === 'SIN_SECCION') {
+      if (noSectionCountForOrigin === 0) {
+        setSeccionOrigenId(seccionesOrigen[0]?.idSeccion || 0);
+      }
+      return;
     }
-  }, [anioOrigenId, sortedAnosAsc]);
+    const exists = seccionesOrigen.some((s) => s.idSeccion === seccionOrigenId);
+    if (!exists) {
+      if (seccionesOrigen.length > 0) {
+        setSeccionOrigenId(seccionesOrigen[0].idSeccion);
+      } else if (noSectionCountForOrigin > 0) {
+        setSeccionOrigenId('SIN_SECCION');
+      } else {
+        setSeccionOrigenId(0);
+      }
+    }
+  }, [seccionesOrigen, seccionOrigenId, noSectionCountForOrigin]);
+
+  // Sugerir automáticamente siguiente año escolar activo al cambiar origen
+  useEffect(() => {
+    const origenObj = sortedAnosAsc.find((a) => a.idAno === anioOrigenId);
+    if (!origenObj) {
+      setAnioDestinoId('EGRESADO');
+      return;
+    }
+    const nextActive = activeAnosAsc.find((a) => compareAcademicYears(a, origenObj) > 0);
+    setAnioDestinoId(nextActive ? nextActive.idAno : 'EGRESADO');
+  }, [anioOrigenId, sortedAnosAsc, activeAnosAsc]);
 
   const seccionesDestino = useMemo(
     () => (anioDestinoId === 'EGRESADO' ? [] : secciones.filter((s) => s.idAno === anioDestinoId)),
     [secciones, anioDestinoId]
   );
 
-  // Seleccionar una única sección destino válida (coincidiendo letra cuando exista)
+  // Sincronizar sección destino solo al cambiar el contexto origen/destino o si la sección elegida dejó de existir,
+  // respetando la selección manual del usuario (ej. 4to "A" -> 5to "B").
   useEffect(() => {
+    const syncContextKey = `${anioOrigenId}-${seccionOrigenId}-${anioDestinoId}`;
     if (anioDestinoId === 'EGRESADO') {
+      lastDestAutoSyncKeyRef.current = syncContextKey;
       setSeccionDestinoId(0);
       return;
     }
-    if (seccionesDestino.length > 0) {
-      const origenSecObj = secciones.find((s) => s.idSeccion === seccionOrigenId);
-      const sameNameSec = origenSecObj
-        ? seccionesDestino.find(
-            (s) => s.nombreSeccion.toLowerCase() === origenSecObj.nombreSeccion.toLowerCase()
-          )
-        : null;
-      const exists = seccionesDestino.some((s) => s.idSeccion === seccionDestinoId);
-      if (!exists) {
-        setSeccionDestinoId(sameNameSec ? sameNameSec.idSeccion : seccionesDestino[0].idSeccion);
-      } else if (sameNameSec && seccionDestinoId !== sameNameSec.idSeccion) {
-        // Mantener sección homóloga al cambiar sección origen
-        setSeccionDestinoId(sameNameSec.idSeccion);
-      }
-    } else {
+    if (seccionesDestino.length === 0) {
+      lastDestAutoSyncKeyRef.current = syncContextKey;
       setSeccionDestinoId(0);
+      return;
     }
-  }, [anioDestinoId, seccionesDestino, seccionDestinoId, seccionOrigenId, secciones]);
 
-  // Alumnos activos estrictamente de esa ÚNICA sección de origen
+    const contextChanged = lastDestAutoSyncKeyRef.current !== syncContextKey;
+    lastDestAutoSyncKeyRef.current = syncContextKey;
+
+    const origenSecObj =
+      typeof seccionOrigenId === 'number'
+        ? secciones.find((s) => s.idSeccion === seccionOrigenId)
+        : null;
+    const sameNameSec = origenSecObj
+      ? seccionesDestino.find(
+          (s) =>
+            s.nombreSeccion.trim().toLowerCase() ===
+            origenSecObj.nombreSeccion.trim().toLowerCase()
+        )
+      : null;
+    const fallbackId = sameNameSec ? sameNameSec.idSeccion : seccionesDestino[0].idSeccion;
+
+    setSeccionDestinoId((prev) => {
+      const prevExists = seccionesDestino.some((s) => s.idSeccion === prev);
+      if (contextChanged || !prevExists) {
+        return fallbackId;
+      }
+      return prev;
+    });
+  }, [anioOrigenId, seccionOrigenId, anioDestinoId, seccionesDestino, secciones]);
+
+  // Alumnos activos estrictamente de esa ÚNICA sección de origen (o del grupo 'SIN_SECCION')
   const originStudents = useMemo(() => {
-    if (!seccionOrigenId) return [];
+    if (seccionOrigenId === 0) return [];
     const filtered = estudiantes.filter((e) => {
       if (e.estadoAcademico === 'EGRESADO' || e.estadoAcademico === 'RETIRADO') return false;
       if (e.idAnoActual !== anioOrigenId) return false;
-      if (e.idSeccion !== seccionOrigenId) return false;
-      return true;
+      if (seccionOrigenId === 'SIN_SECCION') {
+        return e.idSeccion == null || e.idSeccion <= 0;
+      }
+      return e.idSeccion === seccionOrigenId;
     });
     return sortStudentsByCedula(filtered);
   }, [estudiantes, anioOrigenId, seccionOrigenId]);
@@ -220,68 +324,119 @@ export const StudentPromotionManager: React.FC<StudentPromotionManagerProps> = (
     setBackendWarnings([]);
   }, [anioOrigenId, seccionOrigenId, anioDestinoId, seccionDestinoId]);
 
+  const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+  const promotedInCycleSet = useMemo(
+    () => new Set(estadoCiclo?.estudiantesPromovidosCicloIds || []),
+    [estadoCiclo]
+  );
+
   const visibleStudents = useMemo(() => {
     const term = searchTerm.trim().toLowerCase();
-    if (!term) return originStudents;
-    return originStudents.filter(
-      (s) =>
+    return originStudents.filter((s) => {
+      if (selectionFilter === 'seleccionados' && !selectedSet.has(s.idEstudiante)) return false;
+      if (selectionFilter === 'no_seleccionados' && selectedSet.has(s.idEstudiante)) return false;
+      if (!term) return true;
+      return (
         `${s.nombres} ${s.apellidos}`.toLowerCase().includes(term) ||
         `${s.apellidos}, ${s.nombres}`.toLowerCase().includes(term) ||
         s.cedula.toLowerCase().includes(term)
-    );
-  }, [originStudents, searchTerm]);
+      );
+    });
+  }, [originStudents, searchTerm, selectionFilter, selectedSet]);
 
-  const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+  const isListFiltered = searchTerm.trim().length > 0 || selectionFilter !== 'todos';
+
   const egresadosCount = useMemo(
     () => estudiantes.filter((e) => e.estadoAcademico === 'EGRESADO').length,
     [estudiantes]
   );
 
-  // Conteo de activos por año para mostrar progreso descendente
-  const activeCountByYear = useMemo(() => {
-    const map = new Map<number, number>();
-    for (const est of estudiantes) {
-      if (est.estadoAcademico === 'ACTIVO' && est.idAnoActual) {
-        map.set(est.idAnoActual, (map.get(est.idAnoActual) || 0) + 1);
-      }
-    }
-    return map;
-  }, [estudiantes]);
+  const unpromotedStudents = useMemo(
+    () => originStudents.filter((s) => !selectedSet.has(s.idEstudiante)),
+    [originStudents, selectedSet]
+  );
 
-  // Evaluar advertencias de orden inverso y riesgo de cascada en cliente
+  // Evaluar advertencias de lapso activo, orden inverso, doble promoción individual y cascada en cliente
   const clientWarnings = useMemo(() => {
     const list: string[] = [];
     const origenAnoObj = sortedAnosAsc.find((a) => a.idAno === anioOrigenId);
-    const origenSecObj = seccionesOrigen.find((s) => s.idSeccion === seccionOrigenId);
+    const origenSecObj =
+      typeof seccionOrigenId === 'number'
+        ? seccionesOrigen.find((s) => s.idSeccion === seccionOrigenId)
+        : null;
+    const origenSecText =
+      seccionOrigenId === 'SIN_SECCION'
+        ? 'Sin sección asignada'
+        : origenSecObj
+        ? `Sección "${origenSecObj.nombreSeccion}"`
+        : '';
 
-    const higherPending = sortedAnosDesc.filter(
-      (a) => a.idAno > anioOrigenId && (activeCountByYear.get(a.idAno) || 0) > 0
-    );
-    if (higherPending.length > 0) {
+    if (estadoCiclo?.lapsoActivo) {
       list.push(
-        `Orden inverso incumplido: ${higherPending.map((a) => a.nombreNivel).join(', ')} aún tiene(n) estudiantes activos sin promover. Inicie siempre por el último año hacia 1er Año.`
+        `Hay un lapso escolar activo actualmente ("${estadoCiclo.lapsoActivo.nombre}" — ${estadoCiclo.lapsoActivo.anioEscolar}). Se recomienda ejecutar la promoción masiva al finalizar o cerrar el lapso vigente.`
       );
     }
 
-    if (estadoCiclo && origenAnoObj && origenSecObj) {
-      const originKey = `${anioOrigenId}-${seccionOrigenId}`;
+    if (origenAnoObj?.activo === false) {
+      list.push(
+        `El año escolar de origen (${origenAnoObj.nombreNivel}) se encuentra marcado como inactivo.`
+      );
+    }
+
+    const higherPending = origenAnoObj
+      ? activeAnosDesc.filter(
+          (a) =>
+            compareAcademicYears(a, origenAnoObj) > 0 &&
+            (activeCountByYear.get(a.idAno) || 0) > 0
+        )
+      : [];
+    if (higherPending.length > 0) {
+      list.push(
+        `Orden inverso incumplido: ${higherPending
+          .map((a) => a.nombreNivel)
+          .join(', ')} aún tiene(n) estudiantes activos sin promover. Inicie siempre por el último año hacia 1er Año.`
+      );
+    }
+
+    if (estadoCiclo && origenAnoObj && seccionOrigenId !== 0) {
+      const originKey = `${anioOrigenId}-${
+        seccionOrigenId === 'SIN_SECCION' ? 'null' : seccionOrigenId
+      }`;
       if (estadoCiclo.origenesPromovidosKeys.includes(originKey)) {
         list.push(
-          `Esta sección (${origenAnoObj.nombreNivel} — Sección "${origenSecObj.nombreSeccion}") ya registró una promoción en el ciclo ${estadoCiclo.cicloActual}.`
+          `Este grupo (${origenAnoObj.nombreNivel} — ${origenSecText}) ya registró una promoción en el ciclo ${estadoCiclo.cicloActual}.`
         );
       }
-      if (estadoCiclo.destinosConPromocionesKeys.includes(originKey)) {
+      if (
+        typeof seccionOrigenId === 'number' &&
+        estadoCiclo.destinosConPromocionesKeys.includes(originKey)
+      ) {
         list.push(
-          `Riesgo de doble promoción en cascada: ${origenAnoObj.nombreNivel} — Sección "${origenSecObj.nombreSeccion}" ya recibió estudiantes promovidos en el ciclo ${estadoCiclo.cicloActual}.`
+          `Riesgo de doble promoción en cascada: ${origenAnoObj.nombreNivel} — ${origenSecText} ya recibió estudiantes promovidos en el ciclo ${estadoCiclo.cicloActual}.`
         );
       }
+    }
+
+    const selectedAlreadyPromoted = originStudents.filter(
+      (s) => selectedSet.has(s.idEstudiante) && promotedInCycleSet.has(s.idEstudiante)
+    );
+    if (selectedAlreadyPromoted.length > 0 && estadoCiclo) {
+      const previewNames = selectedAlreadyPromoted
+        .slice(0, 3)
+        .map((s) => `${s.apellidos}, ${s.nombres}`)
+        .join('; ');
+      const extra =
+        selectedAlreadyPromoted.length > 3 ? ` y ${selectedAlreadyPromoted.length - 3} más` : '';
+      list.push(
+        `${selectedAlreadyPromoted.length} estudiante(s) seleccionado(s) ya fueron promovidos previamente en el ciclo ${estadoCiclo.cicloActual} (${previewNames}${extra}). Riesgo de doble promoción.`
+      );
     }
 
     if (anioDestinoId !== 'EGRESADO' && seccionDestinoId > 0) {
       const destAnoObj = sortedAnosAsc.find((a) => a.idAno === anioDestinoId);
       const destSecObj = seccionesDestino.find((s) => s.idSeccion === seccionDestinoId);
 
-      if (destAnoObj && origenAnoObj && destAnoObj.idAno < origenAnoObj.idAno) {
+      if (destAnoObj && origenAnoObj && compareAcademicYears(destAnoObj, origenAnoObj) < 0) {
         list.push(
           `El año destino (${destAnoObj.nombreNivel}) es inferior al año origen (${origenAnoObj.nombreNivel}).`
         );
@@ -298,7 +453,7 @@ export const StudentPromotionManager: React.FC<StudentPromotionManagerProps> = (
 
       const destActiveCount = estudiantes.filter(
         (e) =>
-          e.estadoAcademico === 'ACTIVO' &&
+          (e.estadoAcademico ?? 'ACTIVO') === 'ACTIVO' &&
           e.idAnoActual === anioDestinoId &&
           e.idSeccion === seccionDestinoId
       ).length;
@@ -312,7 +467,7 @@ export const StudentPromotionManager: React.FC<StudentPromotionManagerProps> = (
     return list;
   }, [
     sortedAnosAsc,
-    sortedAnosDesc,
+    activeAnosDesc,
     anioOrigenId,
     seccionOrigenId,
     anioDestinoId,
@@ -322,6 +477,9 @@ export const StudentPromotionManager: React.FC<StudentPromotionManagerProps> = (
     activeCountByYear,
     estadoCiclo,
     estudiantes,
+    originStudents,
+    selectedSet,
+    promotedInCycleSet,
   ]);
 
   const activeWarnings = backendWarnings.length > 0 ? backendWarnings : clientWarnings;
@@ -333,19 +491,36 @@ export const StudentPromotionManager: React.FC<StudentPromotionManagerProps> = (
     );
   };
 
-  const selectAllOrigin = () => setSelectedIds(originStudents.map((s) => s.idEstudiante));
-  const deselectAllOrigin = () => setSelectedIds([]);
+  const selectVisibleOrAll = () => {
+    if (isListFiltered) {
+      setSelectedIds((prev) =>
+        Array.from(new Set([...prev, ...visibleStudents.map((s) => s.idEstudiante)]))
+      );
+    } else {
+      setSelectedIds(originStudents.map((s) => s.idEstudiante));
+    }
+  };
+
+  const deselectVisibleOrAll = () => {
+    if (isListFiltered) {
+      const visibleIds = new Set(visibleStudents.map((s) => s.idEstudiante));
+      setSelectedIds((prev) => prev.filter((id) => !visibleIds.has(id)));
+    } else {
+      setSelectedIds([]);
+    }
+  };
 
   const isSameOriginAndDest =
     anioDestinoId !== 'EGRESADO' &&
     anioOrigenId === anioDestinoId &&
+    typeof seccionOrigenId === 'number' &&
     seccionOrigenId > 0 &&
     seccionOrigenId === seccionDestinoId;
 
   const canSubmit =
     isAuthorized &&
     anioOrigenId > 0 &&
-    seccionOrigenId > 0 &&
+    seccionOrigenId !== 0 &&
     selectedIds.length > 0 &&
     !isSameOriginAndDest &&
     (anioDestinoId === 'EGRESADO' || seccionDestinoId > 0);
@@ -353,7 +528,9 @@ export const StudentPromotionManager: React.FC<StudentPromotionManagerProps> = (
   const origenAnoLabel =
     sortedAnosAsc.find((a) => a.idAno === anioOrigenId)?.nombreNivel || 'Año Origen';
   const origenSecLabel =
-    seccionOrigenId > 0
+    seccionOrigenId === 'SIN_SECCION'
+      ? 'Sin sección asignada'
+      : typeof seccionOrigenId === 'number' && seccionOrigenId > 0
       ? `Sección ${seccionesOrigen.find((s) => s.idSeccion === seccionOrigenId)?.nombreSeccion || ''}`
       : 'Sin sección';
 
@@ -364,6 +541,23 @@ export const StudentPromotionManager: React.FC<StudentPromotionManagerProps> = (
           seccionesDestino.find((s) => s.idSeccion === seccionDestinoId)?.nombreSeccion || ''
         }"`;
 
+  const handleSelectOriginYear = (nextAnoId: number) => {
+    setAnioOrigenId(nextAnoId);
+    const nextSecs = secciones.filter((s) => s.idAno === nextAnoId);
+    if (nextSecs[0]) {
+      setSeccionOrigenId(nextSecs[0].idSeccion);
+    } else {
+      const hasNoSec = estudiantes.some(
+        (e) =>
+          (e.estadoAcademico ?? 'ACTIVO') === 'ACTIVO' &&
+          e.idAnoActual === nextAnoId &&
+          (e.idSeccion == null || e.idSeccion <= 0)
+      );
+      setSeccionOrigenId(hasNoSec ? 'SIN_SECCION' : 0);
+    }
+    setFeedback(null);
+  };
+
   const handleExecutePromotion = async () => {
     if (!canSubmit) return;
     if (requiresDoubleConfirm && !doubleConfirmChecked) return;
@@ -373,7 +567,7 @@ export const StudentPromotionManager: React.FC<StudentPromotionManagerProps> = (
     try {
       const res = await promoverEstudiantes({
         anioOrigenId,
-        seccionOrigenId,
+        seccionOrigenId: seccionOrigenId === 'SIN_SECCION' ? null : Number(seccionOrigenId),
         anioDestinoId,
         seccionDestinoId: anioDestinoId === 'EGRESADO' ? null : seccionDestinoId,
         estudiantesIds: selectedIds,
@@ -384,7 +578,7 @@ export const StudentPromotionManager: React.FC<StudentPromotionManagerProps> = (
       setDoubleConfirmChecked(false);
       setBackendWarnings([]);
       await onRefreshData();
-      await loadEstadoCiclo();
+      await loadEstadoCiclo(false);
     } catch (err: any) {
       if (err?.status === 409 && err?.code === 'PROMOTION_DOUBLE_CONFIRM_REQUIRED') {
         setBackendWarnings(
@@ -396,7 +590,7 @@ export const StudentPromotionManager: React.FC<StudentPromotionManagerProps> = (
         setConfirmOpen(true);
         setFeedback({
           type: 'error',
-          text: 'Se detectaron advertencias de orden inverso o ciclo repetido. Revise el detalle y confirme explícitamente para continuar.',
+          text: 'Se detectaron advertencias operativas (lapso activo, orden inverso o ciclo repetido). Revise el detalle y confirme explícitamente para continuar.',
         });
       } else {
         setFeedback({
@@ -413,7 +607,7 @@ export const StudentPromotionManager: React.FC<StudentPromotionManagerProps> = (
   if (!isAuthorized) {
     return (
       <div className="bg-white dark:bg-[#121212] rounded-2xl p-6 border border-rose-200 dark:border-rose-900/60 text-center">
-        <ShieldAlert className="w-8 h-8 text-rose-500 mx-auto mb-2" />
+        <ShieldAlert className="w-8 h-8 text-rose-500 dark:text-rose-400 mx-auto mb-2" />
         <p className="text-sm font-bold text-slate-900 dark:text-[#F4F4F5]">
           Acceso exclusivo para Dirección y Coordinación
         </p>
@@ -439,6 +633,11 @@ export const StudentPromotionManager: React.FC<StudentPromotionManagerProps> = (
                   Ciclo {estadoCiclo.cicloActual}
                 </span>
               )}
+              {estadoCiclo?.lapsoActivo && (
+                <span className="px-2 py-0.5 rounded-md bg-rose-100 dark:bg-rose-950/70 border border-rose-200 dark:border-rose-800 text-[11px] font-semibold text-rose-800 dark:text-rose-200">
+                  Lapso activo: {estadoCiclo.lapsoActivo.nombre}
+                </span>
+              )}
             </div>
             <p className="text-xs text-amber-900/90 dark:text-amber-200/90 leading-relaxed">
               Inicie siempre por el <strong>último año escolar</strong> (ej.{' '}
@@ -452,7 +651,7 @@ export const StudentPromotionManager: React.FC<StudentPromotionManagerProps> = (
 
         {/* Secuencia Descendente Interactiva */}
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2 pt-1">
-          {sortedAnosDesc.map((ano, idx) => {
+          {originAnosDesc.map((ano, idx) => {
             const activeCount = activeCountByYear.get(ano.idAno) || 0;
             const isSelected = ano.idAno === anioOrigenId;
             const isRecommended = ano.idAno === recommendedStartAnoId && activeCount > 0;
@@ -460,30 +659,51 @@ export const StudentPromotionManager: React.FC<StudentPromotionManagerProps> = (
               <button
                 key={ano.idAno}
                 type="button"
-                onClick={() => {
-                  setAnioOrigenId(ano.idAno);
-                  const secs = secciones.filter((s) => s.idAno === ano.idAno);
-                  setSeccionOrigenId(secs[0]?.idSeccion || 0);
-                  setFeedback(null);
-                }}
+                onClick={() => handleSelectOriginYear(ano.idAno)}
                 className={`text-left px-3 py-2 rounded-xl border transition-colors cursor-pointer ${
                   isSelected
-                    ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
-                    : 'bg-white/90 dark:bg-[#121212] text-slate-800 dark:text-zinc-200 border-amber-200/80 dark:border-[#27272A] hover:border-indigo-400'
+                    ? 'bg-indigo-600 text-white border-indigo-600 dark:border-indigo-500 shadow-xs'
+                    : 'bg-white/90 dark:bg-[#121212] text-slate-800 dark:text-zinc-200 border-amber-200/80 dark:border-[#27272A] hover:border-indigo-400 dark:hover:border-indigo-500'
                 }`}
               >
                 <div className="flex items-center justify-between gap-1 text-[10px] font-bold uppercase tracking-wider opacity-85">
                   <span>Paso {idx + 1}</span>
                   <span>
-                    {activeCount === 0 ? 'Vacío' : isRecommended ? 'Sugerido' : `${activeCount} act.`}
+                    {activeCount === 0
+                      ? 'Vacío'
+                      : isRecommended
+                      ? 'Sugerido'
+                      : `${activeCount} act.`}
                   </span>
                 </div>
-                <div className="text-xs font-bold truncate mt-0.5">{ano.nombreNivel}</div>
+                <div className="text-xs font-bold truncate mt-0.5">
+                  {ano.nombreNivel}
+                  {ano.activo === false ? ' (Inactivo)' : ''}
+                </div>
               </button>
             );
           })}
         </div>
       </div>
+
+      {/* Error visible si falla la consulta inicial de estado de ciclo */}
+      {estadoError && (
+        <div className="p-3.5 rounded-xl bg-rose-50 dark:bg-rose-950/35 border border-rose-200 dark:border-rose-800/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5 text-xs text-rose-800 dark:text-rose-200 font-semibold">
+            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+            <span>{estadoError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => void loadEstadoCiclo(false)}
+            disabled={loadingEstado}
+            className="px-3 py-1.5 min-h-[36px] rounded-lg text-xs font-bold bg-white dark:bg-[#181818] text-rose-700 dark:text-rose-300 border border-rose-300 dark:border-rose-800 hover:bg-rose-100/70 dark:hover:bg-rose-950/60 flex items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-50"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loadingEstado ? 'animate-spin' : ''}`} />
+            <span>Reintentar</span>
+          </button>
+        </div>
+      )}
 
       {/* Encabezado y Configuración Origen -> Destino */}
       <div className="bg-white dark:bg-[#121212] p-5 rounded-2xl border border-slate-200 dark:border-[#27272A] shadow-xs space-y-5">
@@ -510,7 +730,7 @@ export const StudentPromotionManager: React.FC<StudentPromotionManagerProps> = (
           </div>
         </div>
 
-        {/* Selectores Origen (estrictamente 1 año y 1 sección) -> Destino */}
+        {/* Selectores Origen (estrictamente 1 año y 1 sección o Sin sección) -> Destino */}
         <div className="grid grid-cols-1 lg:grid-cols-11 gap-4 items-stretch pt-4 border-t border-slate-100 dark:border-[#27272A]">
           {/* Bloque Origen */}
           <div className="lg:col-span-5 p-4 rounded-xl bg-slate-50 dark:bg-[#181818] border border-slate-200 dark:border-[#27272A] space-y-3">
@@ -524,18 +744,13 @@ export const StudentPromotionManager: React.FC<StudentPromotionManagerProps> = (
                 </label>
                 <select
                   value={anioOrigenId}
-                  onChange={(e) => {
-                    const nextAnoId = Number(e.target.value);
-                    setAnioOrigenId(nextAnoId);
-                    const nextSecs = secciones.filter((s) => s.idAno === nextAnoId);
-                    setSeccionOrigenId(nextSecs[0]?.idSeccion || 0);
-                    setFeedback(null);
-                  }}
+                  onChange={(e) => handleSelectOriginYear(Number(e.target.value))}
                   className="w-full min-h-[42px] bg-white dark:bg-[#121212] border border-slate-200 dark:border-[#27272A] rounded-xl px-3 py-2 text-xs font-semibold text-slate-800 dark:text-[#F4F4F5] focus:outline-none focus:ring-2 focus:ring-indigo-500 cursor-pointer"
                 >
-                  {sortedAnosDesc.map((ano, idx) => (
+                  {originAnosDesc.map((ano, idx) => (
                     <option key={ano.idAno} value={ano.idAno}>
                       {idx === 0 ? `${ano.nombreNivel} (Último año)` : ano.nombreNivel}
+                      {ano.activo === false ? ' [Inactivo]' : ''}
                     </option>
                   ))}
                 </select>
@@ -547,31 +762,58 @@ export const StudentPromotionManager: React.FC<StudentPromotionManagerProps> = (
                 <select
                   value={seccionOrigenId}
                   onChange={(e) => {
-                    setSeccionOrigenId(Number(e.target.value));
+                    const raw = e.target.value;
+                    setSeccionOrigenId(raw === 'SIN_SECCION' ? 'SIN_SECCION' : Number(raw));
                     setFeedback(null);
                   }}
                   className="w-full min-h-[42px] bg-white dark:bg-[#121212] border border-slate-200 dark:border-[#27272A] rounded-xl px-3 py-2 text-xs font-semibold text-slate-800 dark:text-[#F4F4F5] focus:outline-none focus:ring-2 focus:ring-indigo-500 cursor-pointer"
                 >
-                  {seccionesOrigen.length === 0 ? (
+                  {seccionesOrigen.length === 0 && noSectionCountForOrigin === 0 ? (
                     <option value={0}>Sin secciones disponibles</option>
                   ) : (
-                    seccionesOrigen.map((sec) => {
-                      const count = estudiantes.filter(
-                        (e) =>
-                          e.estadoAcademico === 'ACTIVO' &&
-                          e.idAnoActual === anioOrigenId &&
-                          e.idSeccion === sec.idSeccion
-                      ).length;
-                      return (
-                        <option key={sec.idSeccion} value={sec.idSeccion}>
-                          Sección {sec.nombreSeccion} ({count} activos)
+                    <>
+                      {seccionesOrigen.map((sec) => {
+                        const count = estudiantes.filter(
+                          (e) =>
+                            (e.estadoAcademico ?? 'ACTIVO') === 'ACTIVO' &&
+                            e.idAnoActual === anioOrigenId &&
+                            e.idSeccion === sec.idSeccion
+                        ).length;
+                        return (
+                          <option key={sec.idSeccion} value={sec.idSeccion}>
+                            Sección {sec.nombreSeccion} ({count} activos)
+                          </option>
+                        );
+                      })}
+                      {noSectionCountForOrigin > 0 && (
+                        <option value="SIN_SECCION">
+                          Sin sección asignada ({noSectionCountForOrigin} activos)
                         </option>
-                      );
-                    })
+                      )}
+                    </>
                   )}
                 </select>
               </div>
             </div>
+
+            {noSectionCountForOrigin > 0 && seccionOrigenId !== 'SIN_SECCION' && (
+              <div className="p-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/80 flex flex-wrap items-center justify-between gap-2 text-[11px] text-amber-900 dark:text-amber-200">
+                <span>
+                  Hay <strong>{noSectionCountForOrigin}</strong> alumno(s) activo(s) en{' '}
+                  <strong>{origenAnoLabel}</strong> sin sección asignada.
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSeccionOrigenId('SIN_SECCION');
+                    setFeedback(null);
+                  }}
+                  className="font-bold underline hover:text-amber-950 dark:hover:text-amber-100 cursor-pointer"
+                >
+                  Ver grupo Sin sección
+                </button>
+              </div>
+            )}
           </div>
 
           {/* Separador Visual */}
@@ -600,7 +842,7 @@ export const StudentPromotionManager: React.FC<StudentPromotionManagerProps> = (
                   }}
                   className="w-full min-h-[42px] bg-white dark:bg-[#121212] border border-slate-200 dark:border-[#27272A] rounded-xl px-3 py-2 text-xs font-semibold text-slate-800 dark:text-[#F4F4F5] focus:outline-none focus:ring-2 focus:ring-indigo-500 cursor-pointer"
                 >
-                  {sortedAnosDesc.map((ano) => (
+                  {activeAnosDesc.map((ano) => (
                     <option key={ano.idAno} value={ano.idAno}>
                       {ano.nombreNivel}
                     </option>
@@ -651,7 +893,7 @@ export const StudentPromotionManager: React.FC<StudentPromotionManagerProps> = (
           </div>
         )}
 
-        {/* Alertas de Orden Inverso / Doble Promoción / Destino Ocupado */}
+        {/* Alertas de Lapso Activo / Orden Inverso / Doble Promoción / Destino Ocupado */}
         {activeWarnings.length > 0 && (
           <div className="p-3.5 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900/70 space-y-1.5">
             <div className="flex items-center gap-2 text-xs font-bold text-rose-800 dark:text-rose-300">
@@ -686,7 +928,7 @@ export const StudentPromotionManager: React.FC<StudentPromotionManagerProps> = (
 
       {/* Checklist de Estudiantes */}
       <div className="bg-white dark:bg-[#121212] rounded-2xl border border-slate-200 dark:border-[#27272A] shadow-xs overflow-hidden">
-        <div className="p-4 border-b border-slate-100 dark:border-[#27272A] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="p-4 border-b border-slate-100 dark:border-[#27272A] flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <div>
             <div className="flex items-center gap-2">
               <Users className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
@@ -702,32 +944,46 @@ export const StudentPromotionManager: React.FC<StudentPromotionManagerProps> = (
 
           <div className="flex flex-wrap items-center gap-2">
             <div className="relative">
-              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5" />
+              <Search className="w-3.5 h-3.5 text-slate-400 dark:text-zinc-500 absolute left-3 top-2.5" />
               <input
                 type="text"
                 placeholder="Filtrar alumno o cédula..."
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
-                className="bg-slate-50 dark:bg-[#181818] border border-slate-200 dark:border-[#27272A] rounded-xl pl-8 pr-3 py-1.5 text-xs text-slate-800 dark:text-[#F4F4F5] focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                className="bg-slate-50 dark:bg-[#181818] border border-slate-200 dark:border-[#27272A] rounded-xl pl-8 pr-3 py-1.5 text-xs text-slate-800 dark:text-[#F4F4F5] placeholder:text-slate-400 dark:placeholder:text-zinc-500 focus:outline-none focus:ring-2 focus:ring-indigo-500"
               />
             </div>
+
+            <select
+              value={selectionFilter}
+              onChange={(e) => setSelectionFilter(e.target.value as SelectionFilterMode)}
+              aria-label="Filtrar por estado de selección"
+              className="min-h-[36px] bg-slate-50 dark:bg-[#181818] border border-slate-200 dark:border-[#27272A] rounded-xl px-2.5 py-1.5 text-xs font-semibold text-slate-700 dark:text-zinc-300 focus:outline-none focus:ring-2 focus:ring-indigo-500 cursor-pointer"
+            >
+              <option value="todos">Todos ({originStudents.length})</option>
+              <option value="seleccionados">A promover ({selectedIds.length})</option>
+              <option value="no_seleccionados">
+                Permanecen ({originStudents.length - selectedIds.length})
+              </option>
+            </select>
+
             <button
               type="button"
-              onClick={selectAllOrigin}
-              disabled={originStudents.length === 0}
+              onClick={selectVisibleOrAll}
+              disabled={visibleStudents.length === 0}
               className="px-3 py-1.5 min-h-[36px] rounded-lg text-xs font-bold bg-slate-100 dark:bg-[#181818] text-slate-700 dark:text-zinc-300 hover:bg-slate-200 dark:hover:bg-[#27272A] flex items-center gap-1 cursor-pointer disabled:opacity-50"
             >
               <CheckSquare className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
-              <span>Marcar todos</span>
+              <span>{isListFiltered ? 'Marcar visibles' : 'Marcar todos'}</span>
             </button>
             <button
               type="button"
-              onClick={deselectAllOrigin}
-              disabled={originStudents.length === 0}
+              onClick={deselectVisibleOrAll}
+              disabled={visibleStudents.length === 0}
               className="px-3 py-1.5 min-h-[36px] rounded-lg text-xs font-bold bg-slate-100 dark:bg-[#181818] text-slate-600 dark:text-zinc-400 hover:bg-slate-200 dark:hover:bg-[#27272A] flex items-center gap-1 cursor-pointer disabled:opacity-50"
             >
               <Square className="w-3.5 h-3.5" />
-              <span>Desmarcar</span>
+              <span>{isListFiltered ? 'Desmarcar visibles' : 'Desmarcar'}</span>
             </button>
             <ReloadTableButton
               onReload={handleReload}
@@ -741,10 +997,25 @@ export const StudentPromotionManager: React.FC<StudentPromotionManagerProps> = (
             No hay estudiantes activos registrados en <strong>{origenAnoLabel}</strong> (
             {origenSecLabel}).
           </div>
+        ) : visibleStudents.length === 0 ? (
+          <div className="p-8 text-center text-xs text-slate-500 dark:text-zinc-400 space-y-2">
+            <p>Ningún estudiante coincide con los filtros actuales.</p>
+            <button
+              type="button"
+              onClick={() => {
+                setSearchTerm('');
+                setSelectionFilter('todos');
+              }}
+              className="px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-[#181818] text-slate-700 dark:text-zinc-300 font-bold hover:bg-slate-200 dark:hover:bg-[#27272A] cursor-pointer"
+            >
+              Limpiar filtros
+            </button>
+          </div>
         ) : (
           <div className="divide-y divide-slate-100 dark:divide-[#27272A] max-h-[420px] overflow-y-auto">
             {visibleStudents.map((st, idx) => {
               const checked = selectedSet.has(st.idEstudiante);
+              const alreadyPromotedInCycle = promotedInCycleSet.has(st.idEstudiante);
               return (
                 <label
                   key={st.idEstudiante}
@@ -761,7 +1032,7 @@ export const StudentPromotionManager: React.FC<StudentPromotionManagerProps> = (
                       onChange={() => toggleStudent(st.idEstudiante)}
                       className="w-4 h-4 rounded text-indigo-600 border-slate-300 dark:border-zinc-600 focus:ring-indigo-500 cursor-pointer shrink-0"
                     />
-                    <span className="font-mono tabular-nums text-xs font-bold text-slate-400 w-7 shrink-0">
+                    <span className="font-mono tabular-nums text-xs font-bold text-slate-400 dark:text-zinc-500 w-7 shrink-0">
                       #{idx + 1}
                     </span>
                     <div className="min-w-0">
@@ -770,20 +1041,27 @@ export const StudentPromotionManager: React.FC<StudentPromotionManagerProps> = (
                       </p>
                       <p className="font-mono text-xs text-slate-500 dark:text-zinc-400">
                         {formatCedula(st.cedula)}
-                        {st.nombreSeccion ? ` · Sección ${st.nombreSeccion}` : ''}
+                        {st.nombreSeccion ? ` · Sección ${st.nombreSeccion}` : ' · Sin sección'}
                       </p>
                     </div>
                   </div>
 
-                  <span
-                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold shrink-0 border ${
-                      checked
-                        ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
-                        : 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800'
-                    }`}
-                  >
-                    {checked ? 'Se promueve' : 'Permanece (Repitiente/Retirado)'}
-                  </span>
+                  <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0">
+                    {alreadyPromotedInCycle && (
+                      <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-rose-100 dark:bg-rose-950/60 text-rose-800 dark:text-rose-300 border border-rose-200 dark:border-rose-800">
+                        Ya promovido en este ciclo
+                      </span>
+                    )}
+                    <span
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border ${
+                        checked
+                          ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                          : 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800'
+                      }`}
+                    >
+                      {checked ? 'Se promueve' : 'Permanece (Repitiente/Retirado)'}
+                    </span>
+                  </div>
                 </label>
               );
             })}
@@ -799,8 +1077,7 @@ export const StudentPromotionManager: React.FC<StudentPromotionManagerProps> = (
                 <strong>Destino:</strong> {destinoLabel}
               </div>
               <div className="font-mono tabular-nums">
-                {selectedIds.length} a promover · {originStudents.length - selectedIds.length} sin
-                cambios
+                {selectedIds.length} a promover · {unpromotedStudents.length} sin cambios
               </div>
             </div>
 
@@ -850,17 +1127,32 @@ export const StudentPromotionManager: React.FC<StudentPromotionManagerProps> = (
                 </span>
               </div>
 
+              {unpromotedStudents.length > 0 && (
+                <div className="p-2.5 rounded-lg bg-amber-50/90 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/80 text-xs text-amber-900 dark:text-amber-200">
+                  <strong>
+                    Permanece(n) en el grado ({unpromotedStudents.length}):
+                  </strong>{' '}
+                  {unpromotedStudents
+                    .slice(0, 5)
+                    .map((s) => `${s.apellidos}, ${s.nombres}`)
+                    .join('; ')}
+                  {unpromotedStudents.length > 5
+                    ? ` y ${unpromotedStudents.length - 5} más.`
+                    : '.'}
+                </div>
+              )}
+
               {requiresDoubleConfirm && (
                 <label className="flex items-start gap-2.5 p-2.5 rounded-lg bg-white/80 dark:bg-[#121212] border border-rose-200 dark:border-rose-900/70 cursor-pointer text-xs text-slate-800 dark:text-zinc-200 font-semibold">
                   <input
                     type="checkbox"
                     checked={doubleConfirmChecked}
                     onChange={(e) => setDoubleConfirmChecked(e.target.checked)}
-                    className="w-4 h-4 mt-0.5 rounded text-rose-600 border-slate-300 focus:ring-rose-500 cursor-pointer shrink-0"
+                    className="w-4 h-4 mt-0.5 rounded text-rose-600 border-slate-300 dark:border-zinc-600 focus:ring-rose-500 cursor-pointer shrink-0"
                   />
                   <span>
-                    Confirmo que verifiqué el orden inverso y las advertencias anteriores, y autorizo
-                    ejecutar esta promoción masiva bajo mi responsabilidad.
+                    Confirmo que verifiqué el lapso vigente, el orden inverso y las advertencias
+                    anteriores, y autorizo ejecutar esta promoción masiva bajo mi responsabilidad.
                   </span>
                 </label>
               )}
@@ -931,9 +1223,13 @@ export const StudentPromotionManager: React.FC<StudentPromotionManagerProps> = (
                 <div className="min-w-0">
                   <span className="font-bold text-slate-900 dark:text-[#F4F4F5]">
                     {item.anioOrigenNombre}
-                    {item.seccionOrigenNombre ? ` (Sección "${item.seccionOrigenNombre}")` : ''}
+                    {item.seccionOrigenId == null
+                      ? ' (Sin sección asignada)'
+                      : item.seccionOrigenNombre
+                      ? ` (Sección "${item.seccionOrigenNombre}")`
+                      : ''}
                   </span>{' '}
-                  <span className="text-slate-400">→</span>{' '}
+                  <span className="text-slate-400 dark:text-zinc-500">→</span>{' '}
                   <span className="font-semibold text-indigo-700 dark:text-indigo-300">
                     {item.destinoLabel}
                   </span>

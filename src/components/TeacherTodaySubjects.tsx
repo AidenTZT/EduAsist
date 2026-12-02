@@ -15,6 +15,7 @@ import type {
   DocenteMateria,
   Estudiante,
   Horario,
+  LapsoEscolar,
   Materia,
   RegistroAsistencia,
   Seccion,
@@ -25,6 +26,7 @@ import type {
 import {
   fetchAsistencia,
   fetchHorarios,
+  fetchLapsoActivo,
   verificarDiaNoLaborable,
 } from '../lib/api.ts';
 import {
@@ -43,6 +45,8 @@ interface TeacherTodaySubjectsProps {
   docenteMaterias: DocenteMateria[];
   suplencias?: SuplenciaDocente[];
   estudiantes: Estudiante[];
+  activeLapso?: LapsoEscolar | null;
+  lapsoLoaded?: boolean;
   onRefreshData?: () => Promise<void> | void;
   onSelectClassForAttendance: (params: {
     materiaId?: number;
@@ -61,6 +65,8 @@ export const TeacherTodaySubjects: React.FC<TeacherTodaySubjectsProps> = ({
   docenteMaterias,
   suplencias = [],
   estudiantes,
+  activeLapso: propActiveLapso,
+  lapsoLoaded: propLapsoLoaded = false,
   onRefreshData,
   onSelectClassForAttendance,
   onViewFullSchedule,
@@ -71,6 +77,8 @@ export const TeacherTodaySubjects: React.FC<TeacherTodaySubjectsProps> = ({
   const [todayBlocks, setTodayBlocks] = useState<Horario[]>([]);
   const [todayAttendance, setTodayAttendance] = useState<RegistroAsistencia[]>([]);
   const [nonWorkingInfo, setNonWorkingInfo] = useState<VerificarDiaNoLaborableResult | null>(null);
+  const [localActiveLapso, setLocalActiveLapso] = useState<LapsoEscolar | null>(null);
+  const [localLapsoLoaded, setLocalLapsoLoaded] = useState<boolean>(false);
   const [loading, setLoading] = useState<boolean>(true);
   const [refreshing, setRefreshing] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
@@ -169,13 +177,14 @@ export const TeacherTodaySubjects: React.FC<TeacherTodaySubjectsProps> = ({
     }
     setError(null);
     try {
-      const [horariosData, dayCheck] = await Promise.all([
+      const [horariosData, dayCheck, lapsoRes] = await Promise.all([
         fetchHorarios(
           isSuplente
             ? { diaSemana: todayDayName }
             : { idDocente: currentUser.id, diaSemana: todayDayName }
         ),
         verificarDiaNoLaborable(todayDate).catch(() => null),
+        fetchLapsoActivo().catch(() => ({ lapsoActivo: null, lapsos: [] })),
       ]);
 
       if (seq !== reqSeqRef.current) return;
@@ -185,6 +194,8 @@ export const TeacherTodaySubjects: React.FC<TeacherTodaySubjectsProps> = ({
       );
       setTodayBlocks(sorted);
       setNonWorkingInfo(dayCheck);
+      setLocalActiveLapso(lapsoRes.lapsoActivo ?? null);
+      setLocalLapsoLoaded(true);
 
       const idMateriasHoy = Array.from(
         new Set([
@@ -292,8 +303,13 @@ export const TeacherTodaySubjects: React.FC<TeacherTodaySubjectsProps> = ({
     return { total, registradas, pendientes };
   }, [enrichedBlocks]);
 
+  const effectiveActiveLapso = propLapsoLoaded ? propActiveLapso ?? null : localActiveLapso;
+  const effectiveLapsoLoaded = Boolean(propLapsoLoaded || localLapsoLoaded);
+  const isVacationNoLapso = effectiveLapsoLoaded && !effectiveActiveLapso;
+
   const isWeekend = todayDayName === 'Sábado' || todayDayName === 'Domingo';
   const isNonWorking = Boolean(nonWorkingInfo?.esNoLaborable) || isWeekend;
+  const isPaused = isNonWorking || isVacationNoLapso;
   const nonWorkingReason =
     nonWorkingInfo?.motivo ||
     (isWeekend ? `Fin de semana (${todayDayName})` : 'Día no laborable en el calendario escolar');
@@ -333,7 +349,7 @@ export const TeacherTodaySubjects: React.FC<TeacherTodaySubjectsProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {!isNonWorking && counts.total > 0 && (
+          {!isPaused && counts.total > 0 && (
             <div className="flex items-center gap-1.5 text-[11px] font-bold">
               <span className="px-2.5 py-1 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 font-mono tabular-nums">
                 {counts.registradas} listas
@@ -351,6 +367,43 @@ export const TeacherTodaySubjects: React.FC<TeacherTodaySubjectsProps> = ({
           />
         </div>
       </div>
+
+      {/* Aviso de Período de Vacaciones / Sin Lapso Activo */}
+      {!loading && isVacationNoLapso && (
+        <div className="p-4 rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/60 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start space-x-3">
+            <CalendarOff className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+            <div>
+              <p className="text-xs font-bold text-amber-900 dark:text-amber-200">
+                Período de vacaciones o receso escolar (sin lapso activo)
+              </p>
+              <p className="text-[11px] text-amber-800/90 dark:text-amber-300/90 mt-0.5">
+                El pase de asistencia y las notificaciones a representantes permanecen pausados hasta que se inicie o active el siguiente lapso o año escolar.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => onSelectClassForAttendance({ fecha: todayDate })}
+              className="px-3.5 py-2 rounded-xl text-xs font-bold bg-amber-600 hover:bg-amber-700 text-white shadow-xs flex items-center gap-1.5 cursor-pointer"
+            >
+              <CalendarCheck className="w-3.5 h-3.5" />
+              <span>Consultar Historial</span>
+            </button>
+            {onViewFullSchedule && (
+              <button
+                type="button"
+                onClick={onViewFullSchedule}
+                className="px-3.5 py-2 rounded-xl text-xs font-bold bg-white dark:bg-[#181818] text-slate-700 dark:text-slate-200 border border-amber-200 dark:border-[#27272A] hover:bg-slate-50 dark:hover:bg-[#202024] cursor-pointer"
+              >
+                Ver Horario Completo
+              </button>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Aviso de Fin de Semana / Día No Laborable */}
       {!loading && isNonWorking && (
@@ -419,7 +472,13 @@ export const TeacherTodaySubjects: React.FC<TeacherTodaySubjectsProps> = ({
               status,
               isNow,
             }) => {
-              const statusBadge = isNonWorking
+              const statusBadge = isVacationNoLapso
+                ? {
+                    label: 'Pausado (Receso)',
+                    cls: 'bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800',
+                    icon: <CalendarOff className="w-3 h-3" />,
+                  }
+                : isNonWorking
                 ? {
                     label: 'No laborable',
                     cls: 'bg-slate-100 dark:bg-[#27272A] text-slate-600 dark:text-slate-300 border-slate-200 dark:border-[#3F3F46]',
@@ -456,7 +515,7 @@ export const TeacherTodaySubjects: React.FC<TeacherTodaySubjectsProps> = ({
                     })
                   }
                   className={`group text-left w-full p-4 rounded-2xl border transition-all cursor-pointer flex flex-col justify-between gap-3 focus:outline-none focus:ring-2 focus:ring-indigo-500 ${
-                    isNow && !isNonWorking
+                    isNow && !isPaused
                       ? 'bg-indigo-50/60 dark:bg-indigo-950/25 border-indigo-400 dark:border-indigo-600 shadow-sm'
                       : 'bg-slate-50/80 dark:bg-[#181818] hover:bg-white dark:hover:bg-[#1E1E22] border-slate-200/90 dark:border-[#27272A] hover:border-indigo-300 dark:hover:border-indigo-700 hover:shadow-sm'
                   }`}
@@ -481,7 +540,7 @@ export const TeacherTodaySubjects: React.FC<TeacherTodaySubjectsProps> = ({
                         <h3 className="font-bold text-sm text-slate-900 dark:text-[#F4F4F5] group-hover:text-indigo-600 dark:group-hover:text-indigo-400 transition-colors leading-snug">
                           {materiaNombre}
                         </h3>
-                        {isNow && !isNonWorking && (
+                        {isNow && !isPaused && (
                           <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-extrabold bg-indigo-600 text-white shrink-0">
                             <Sparkles className="w-2.5 h-2.5" />
                             Ahora
@@ -512,7 +571,7 @@ export const TeacherTodaySubjects: React.FC<TeacherTodaySubjectsProps> = ({
                     </span>
 
                     <span className="inline-flex items-center gap-1 font-bold text-indigo-600 dark:text-indigo-400 group-hover:translate-x-0.5 transition-transform">
-                      <span>Pasar asistencia</span>
+                      <span>{isPaused ? 'Consultar' : 'Pasar asistencia'}</span>
                       <ChevronRight className="w-3.5 h-3.5" />
                     </span>
                   </div>
@@ -521,7 +580,7 @@ export const TeacherTodaySubjects: React.FC<TeacherTodaySubjectsProps> = ({
             }
           )}
         </div>
-      ) : !isNonWorking ? (
+      ) : !isPaused ? (
         <div className="p-6 rounded-2xl bg-slate-50 dark:bg-[#181818] border border-dashed border-slate-200 dark:border-[#27272A] flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="space-y-1">
             <p className="text-sm font-bold text-slate-800 dark:text-[#F4F4F5]">

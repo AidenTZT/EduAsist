@@ -42,6 +42,7 @@ import type {
   Usuario,
   Horario,
   Estudiante,
+  LapsoEscolar,
 } from '../types.ts';
 import {
   createAnoEscolar,
@@ -61,6 +62,7 @@ import {
   fetchMilestonePushStatus,
   triggerMilestonePush,
   fetchHorarios,
+  fetchLapsoActivo,
   type MilestonePushStatusResponse,
 } from '../lib/api.ts';
 
@@ -104,6 +106,9 @@ interface AcademicManagerProps {
   staffUsers: Usuario[];
   estudiantes?: Estudiante[];
   currentUser?: Usuario | null;
+  activeLapso?: LapsoEscolar | null;
+  lapsoLoaded?: boolean;
+  requestedTab?: { tab: 'lapsos'; timestamp: number } | null;
   onRefreshData: () => Promise<void> | void;
 }
 
@@ -116,6 +121,9 @@ export const AcademicManager: React.FC<AcademicManagerProps> = ({
   staffUsers,
   estudiantes = [],
   currentUser,
+  activeLapso: propActiveLapso,
+  lapsoLoaded: propLapsoLoaded = false,
+  requestedTab,
   onRefreshData,
 }) => {
   const isDirector = currentUser?.rol === 'director';
@@ -171,6 +179,8 @@ export const AcademicManager: React.FC<AcademicManagerProps> = ({
     type: 'success' | 'error';
     text: string;
   } | null>(null);
+  const [localActiveLapso, setLocalActiveLapso] = useState<LapsoEscolar | null>(null);
+  const [localLapsoLoaded, setLocalLapsoLoaded] = useState<boolean>(false);
 
   // Strictly filter only users with rol === 'docente' for titular assignments
   // (Docente Suplente never requires assignments in docente_materias; managed in Panel de Suplencias)
@@ -198,6 +208,12 @@ export const AcademicManager: React.FC<AcademicManagerProps> = ({
   const [reloadingTable, setReloadingTable] = useState<boolean>(false);
   const [message, setMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const horariosSeqRef = useRef<number>(0);
+
+  useEffect(() => {
+    if (requestedTab?.tab === 'lapsos' && canManageHorariosConfig) {
+      setActiveTab('lapsos');
+    }
+  }, [requestedTab, canManageHorariosConfig]);
 
   useEffect(() => {
     if (
@@ -321,6 +337,13 @@ export const AcademicManager: React.FC<AcademicManagerProps> = ({
             text: e?.message || 'No se pudo cargar el estado de las notificaciones push.',
           });
         });
+
+      fetchLapsoActivo()
+        .then((lapsoData) => {
+          setLocalActiveLapso(lapsoData.lapsoActivo ?? null);
+          setLocalLapsoLoaded(true);
+        })
+        .catch(() => {});
     }
   };
 
@@ -328,6 +351,12 @@ export const AcademicManager: React.FC<AcademicManagerProps> = ({
   useEffect(() => {
     loadHorariosAndPushStatus();
   }, [canManageHorariosConfig]);
+
+  const effectiveLapsoLoaded = propLapsoLoaded || localLapsoLoaded;
+  const effectiveActiveLapso: LapsoEscolar | null = propLapsoLoaded
+    ? propActiveLapso ?? null
+    : localActiveLapso;
+  const isVacationNoLapso = effectiveLapsoLoaded && !effectiveActiveLapso;
 
   const refreshHorariosCatalog = useCallback(async () => {
     const seq = ++horariosSeqRef.current;
@@ -865,6 +894,13 @@ export const AcademicManager: React.FC<AcademicManagerProps> = ({
 
   const handleTriggerManualMilestone = async (tipo: 'receso' | 'salida') => {
     if (!canManageHorariosConfig) return;
+    if (isVacationNoLapso) {
+      setMilestoneFeedback({
+        type: 'error',
+        text: 'No hay un lapso escolar activo (vacaciones o receso escolar). El envío de notificaciones a representantes está pausado hasta activar el próximo lapso.',
+      });
+      return;
+    }
     setSendingMilestone(tipo);
     setMilestoneFeedback(null);
     try {
@@ -1369,6 +1405,20 @@ export const AcademicManager: React.FC<AcademicManagerProps> = ({
                   </p>
                 </div>
 
+                {isVacationNoLapso && (
+                  <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/80 text-amber-950 dark:text-amber-200 text-xs flex items-start gap-2.5">
+                    <CalendarOff className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                    <div className="space-y-0.5">
+                      <p className="font-extrabold">
+                        Alertas automáticas y manuales en pausa (Sin lapso activo)
+                      </p>
+                      <p className="text-[11px] text-amber-800 dark:text-amber-300/90 leading-relaxed">
+                        Durante vacaciones o receso escolar no se envían notificaciones Push ni a la bandeja interna. Puedes ajustar los horarios y activarlos; los envíos se reanudarán al activar el próximo lapso.
+                      </p>
+                    </div>
+                  </div>
+                )}
+
                 <div>
                   <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
                     Mensaje personalizado (opcional, máx. 240 caracteres):
@@ -1376,7 +1426,7 @@ export const AcademicManager: React.FC<AcademicManagerProps> = ({
                   <input
                     type="text"
                     maxLength={240}
-                    disabled={!canManageHorariosConfig || sendingMilestone !== null}
+                    disabled={!canManageHorariosConfig || sendingMilestone !== null || isVacationNoLapso}
                     value={customPushMsg}
                     onChange={(e) => setCustomPushMsg(e.target.value)}
                     placeholder="Dejar vacío para usar el mensaje institucional estándar..."
@@ -1388,30 +1438,40 @@ export const AcademicManager: React.FC<AcademicManagerProps> = ({
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                     <button
                       type="button"
-                      disabled={sendingMilestone !== null}
+                      disabled={sendingMilestone !== null || isVacationNoLapso}
                       onClick={() => handleTriggerManualMilestone('receso')}
-                      className="px-3.5 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
+                      title={
+                        isVacationNoLapso
+                          ? 'Envío pausado: no hay un lapso escolar activo'
+                          : 'Enviar aviso de receso'
+                      }
+                      className="px-3.5 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                     >
                       {sendingMilestone === 'receso' ? (
                         <Loader2 className="w-3.5 h-3.5 animate-spin" />
                       ) : (
                         <Coffee className="w-3.5 h-3.5" />
                       )}
-                      <span>Enviar Aviso de Receso</span>
+                      <span>{isVacationNoLapso ? 'Receso en pausa' : 'Enviar Aviso de Receso'}</span>
                     </button>
 
                     <button
                       type="button"
-                      disabled={sendingMilestone !== null}
+                      disabled={sendingMilestone !== null || isVacationNoLapso}
                       onClick={() => handleTriggerManualMilestone('salida')}
-                      className="px-3.5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
+                      title={
+                        isVacationNoLapso
+                          ? 'Envío pausado: no hay un lapso escolar activo'
+                          : 'Enviar aviso de salida'
+                      }
+                      className="px-3.5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                     >
                       {sendingMilestone === 'salida' ? (
                         <Loader2 className="w-3.5 h-3.5 animate-spin" />
                       ) : (
                         <LogOut className="w-3.5 h-3.5" />
                       )}
-                      <span>Enviar Aviso de Salida</span>
+                      <span>{isVacationNoLapso ? 'Salida en pausa' : 'Enviar Aviso de Salida'}</span>
                     </button>
                   </div>
                 )}

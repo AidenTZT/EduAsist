@@ -23,6 +23,7 @@ import {
   UserCog,
   LogOut,
   DatabaseBackup,
+  CalendarOff,
 } from 'lucide-react';
 import { Navbar } from './components/Navbar.tsx';
 import { StaffLogin } from './components/StaffLogin.tsx';
@@ -45,6 +46,7 @@ import {
   fetchEstudiantes,
   fetchUsers,
   fetchSuplencias,
+  fetchLapsoActivo,
   fetchAuthMe,
   logoutSession,
 } from './lib/api.ts';
@@ -58,6 +60,7 @@ import type {
   Estudiante,
   Usuario,
   LoginResponse,
+  LapsoEscolar,
 } from './types.ts';
 import { resolveUserCargo } from './lib/utils.ts';
 
@@ -131,6 +134,12 @@ export default function App() {
   const [representantes, setRepresentantes] = useState<Representante[]>([]);
   const [estudiantes, setEstudiantes] = useState<Estudiante[]>([]);
   const [staffUsers, setStaffUsers] = useState<Usuario[]>([]);
+  const [activeLapso, setActiveLapso] = useState<LapsoEscolar | null>(null);
+  const [lapsoLoaded, setLapsoLoaded] = useState<boolean>(false);
+  const [academicRequestedTab, setAcademicRequestedTab] = useState<{
+    tab: 'lapsos';
+    timestamp: number;
+  } | null>(null);
 
   // Authenticated Staff User (Director, Coordinador, or Docente)
   const [activeStaffUser, setActiveStaffUser] = useState<Usuario | null>(null);
@@ -251,6 +260,9 @@ export default function App() {
     setRepresentantes([]);
     setEstudiantes([]);
     setStaffUsers([]);
+    setActiveLapso(null);
+    setLapsoLoaded(false);
+    setAcademicRequestedTab(null);
     setMobileMoreDrawerOpen(false);
   };
 
@@ -313,6 +325,7 @@ export default function App() {
         repsData,
         estsData,
         usersData,
+        lapsoRes,
       ] = await Promise.all([
         fetchAnosEscolares(),
         fetchSecciones(),
@@ -322,6 +335,7 @@ export default function App() {
         fetchRepresentantes(),
         fetchEstudiantes(),
         fetchUsers(),
+        fetchLapsoActivo().catch(() => ({ lapsoActivo: null, lapsos: [] })),
       ]);
 
       if (reqSeq !== loadSeqRef.current) return;
@@ -338,6 +352,8 @@ export default function App() {
       setRepresentantes(repsData);
       setEstudiantes(estsData);
       setStaffUsers(usersData);
+      setActiveLapso(lapsoRes?.lapsoActivo ?? null);
+      setLapsoLoaded(true);
       setError(null);
     } catch (err: any) {
       if (reqSeq !== loadSeqRef.current) return;
@@ -438,6 +454,9 @@ export default function App() {
     setRepresentantes([]);
     setEstudiantes([]);
     setStaffUsers([]);
+    setActiveLapso(null);
+    setLapsoLoaded(false);
+    setAcademicRequestedTab(null);
     setActiveDocenteTab('horarios');
     setMobileMoreDrawerOpen(false);
     setPortalMode('staff');
@@ -478,6 +497,15 @@ export default function App() {
       });
     }
     setActiveDocenteTab('asistencia');
+  };
+
+  const canManageLapsos =
+    activeStaffUser?.rol === 'director' || activeStaffUser?.rol === 'coordinador';
+
+  const handleGoToLapsosConfig = () => {
+    if (!canManageLapsos) return;
+    setAcademicRequestedTab({ tab: 'lapsos', timestamp: Date.now() });
+    setActiveDocenteTab('academico');
   };
 
   return (
@@ -561,6 +589,33 @@ export default function App() {
             ) : (
               /* Authenticated Staff Workspace */
               <div className="transition-all space-y-6">
+                {lapsoLoaded && !activeLapso && activeDocenteTab !== 'academico' && (
+                  <div className="p-4 rounded-2xl bg-amber-50/95 dark:bg-amber-950/35 border border-amber-300 dark:border-amber-800/80 text-amber-950 dark:text-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs">
+                    <div className="flex items-start gap-3">
+                      <div className="p-2 rounded-xl bg-amber-100 dark:bg-amber-900/60 text-amber-700 dark:text-amber-300 shrink-0">
+                        <CalendarOff className="w-5 h-5" />
+                      </div>
+                      <div className="space-y-0.5">
+                        <p className="text-xs sm:text-sm font-extrabold">
+                          Período de vacaciones o receso escolar (sin lapso activo)
+                        </p>
+                        <p className="text-xs text-amber-800/95 dark:text-amber-300/90 leading-relaxed">
+                          No hay un lapso escolar activo en curso. El registro o edición de asistencia y todas las notificaciones (Web Push y bandeja interna) están pausadas hasta activar el siguiente lapso o año escolar.
+                        </p>
+                      </div>
+                    </div>
+                    {canManageLapsos && (
+                      <button
+                        type="button"
+                        onClick={handleGoToLapsosConfig}
+                        className="px-3.5 py-2 min-h-[38px] rounded-xl text-xs font-bold bg-amber-600 hover:bg-amber-700 text-white shadow-xs shrink-0 cursor-pointer transition-colors"
+                      >
+                        Activar Lapso Escolar
+                      </button>
+                    )}
+                  </div>
+                )}
+
                 {/* Sub-Tabs Components */}
                 {activeDocenteTab === 'horarios' && (
                   <div className="space-y-6">
@@ -573,6 +628,8 @@ export default function App() {
                         docenteMaterias={docenteMaterias}
                         suplencias={suplencias}
                         estudiantes={estudiantes}
+                        activeLapso={activeLapso}
+                        lapsoLoaded={lapsoLoaded}
                         onRefreshData={handleRefreshData}
                         onSelectClassForAttendance={({ materiaId, seccionId, anoId, fecha }) =>
                           handleGoToAttendanceFromSchedule(materiaId, seccionId, fecha, anoId)
@@ -592,6 +649,9 @@ export default function App() {
                         suplencias={suplencias}
                         staffUsers={staffUsers}
                         currentUser={activeStaffUser}
+                        activeLapso={activeLapso}
+                        lapsoLoaded={lapsoLoaded}
+                        onOpenLapsosConfig={canManageLapsos ? handleGoToLapsosConfig : undefined}
                         onRefreshData={handleRefreshData}
                         onGoToAttendance={handleGoToAttendanceFromSchedule}
                       />
@@ -608,6 +668,9 @@ export default function App() {
                     suplencias={suplencias}
                     estudiantes={estudiantes}
                     currentUser={activeStaffUser}
+                    activeLapso={activeLapso}
+                    lapsoLoaded={lapsoLoaded}
+                    onOpenLapsosConfig={canManageLapsos ? handleGoToLapsosConfig : undefined}
                     onRefreshData={handleRefreshData}
                     preselectedTarget={attendanceTarget}
                   />
@@ -631,6 +694,9 @@ export default function App() {
                       secciones={secciones}
                       materias={materias}
                       currentUser={activeStaffUser}
+                      activeLapso={activeLapso}
+                      lapsoLoaded={lapsoLoaded}
+                      onOpenLapsosConfig={canManageLapsos ? handleGoToLapsosConfig : undefined}
                       onRefreshData={handleRefreshData}
                     />
                   )}
@@ -660,6 +726,9 @@ export default function App() {
                       staffUsers={staffUsers}
                       estudiantes={estudiantes}
                       currentUser={activeStaffUser}
+                      activeLapso={activeLapso}
+                      lapsoLoaded={lapsoLoaded}
+                      requestedTab={academicRequestedTab}
                       onRefreshData={handleRefreshData}
                     />
                   )}

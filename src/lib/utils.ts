@@ -29,6 +29,32 @@ export function sortStudentsByCedula<T extends { cedula: string }>(students: T[]
   });
 }
 
+export function getAcademicYearRank(nombreNivel: string): number | null {
+  const normalized = String(nombreNivel || '').trim().toLowerCase();
+  if (!normalized) return null;
+  if (/preescolar|maternal|inicial/.test(normalized)) return 0;
+  const numMatch = normalized.match(/\b(\d{1,2})\s*(?:er|do|ro|to|vo|no|mo|°|º)?\b/);
+  if (numMatch) {
+    const num = Number(numMatch[1]);
+    if (Number.isFinite(num) && num >= 0 && num <= 20) {
+      return num;
+    }
+  }
+  return null;
+}
+
+export function compareAcademicYears(
+  a: { idAno: number; nombreNivel: string },
+  b: { idAno: number; nombreNivel: string }
+): number {
+  const rankA = getAcademicYearRank(a.nombreNivel);
+  const rankB = getAcademicYearRank(b.nombreNivel);
+  if (rankA !== null && rankB !== null && rankA !== rankB) {
+    return rankA - rankB;
+  }
+  return a.idAno - b.idAno;
+}
+
 export function formatCedula(cedula: string): string {
   const digits = cedula.replace(/\D/g, '');
   if (!digits) return cedula;

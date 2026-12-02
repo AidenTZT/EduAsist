@@ -62,6 +62,9 @@ interface AttendanceManagerProps {
   suplencias?: SuplenciaDocente[];
   estudiantes: Estudiante[];
   currentUser: Usuario | null;
+  activeLapso?: LapsoEscolar | null;
+  lapsoLoaded?: boolean;
+  onOpenLapsosConfig?: () => void;
   onRefreshData: () => Promise<void> | void;
   preselectedTarget?: {
     idAno?: number;
@@ -80,6 +83,9 @@ export const AttendanceManager: React.FC<AttendanceManagerProps> = ({
   suplencias = [],
   estudiantes,
   currentUser,
+  activeLapso: propActiveLapso,
+  lapsoLoaded: propLapsoLoaded = false,
+  onOpenLapsosConfig,
   onRefreshData,
   preselectedTarget,
 }) => {
@@ -131,7 +137,8 @@ export const AttendanceManager: React.FC<AttendanceManagerProps> = ({
     null
   );
   const [lapsos, setLapsos] = useState<LapsoEscolar[]>([]);
-  const [activeLapso, setActiveLapso] = useState<LapsoEscolar | null>(null);
+  const [localActiveLapso, setLocalActiveLapso] = useState<LapsoEscolar | null>(null);
+  const [localLapsoLoaded, setLocalLapsoLoaded] = useState<boolean>(false);
   const [instConfig, setInstConfig] = useState<InstitutionalConfigSummary | null>(null);
   const [recesos, setRecesos] = useState<RecesoInstitucional[]>([]);
   const [nonWorkingDay, setNonWorkingDay] = useState<VerificarDiaNoLaborableResult | null>(null);
@@ -140,10 +147,13 @@ export const AttendanceManager: React.FC<AttendanceManagerProps> = ({
     if (!currentUser) return;
     fetchLapsoActivo()
       .then((res) => {
-        setActiveLapso(res.lapsoActivo);
+        setLocalActiveLapso(res.lapsoActivo);
         setLapsos(res.lapsos || []);
+        setLocalLapsoLoaded(true);
       })
-      .catch(() => {});
+      .catch(() => {
+        setLocalLapsoLoaded(true);
+      });
     Promise.all([fetchConfiguracion(), fetchRecesos(true)])
       .then(([cfg, rec]) => {
         setInstConfig(cfg);
@@ -151,6 +161,10 @@ export const AttendanceManager: React.FC<AttendanceManagerProps> = ({
       })
       .catch(() => {});
   }, [currentUser?.id]);
+
+  const effectiveActiveLapso = propLapsoLoaded ? propActiveLapso ?? null : localActiveLapso;
+  const effectiveLapsoLoaded = Boolean(propLapsoLoaded || localLapsoLoaded);
+  const isVacationNoLapso = effectiveLapsoLoaded && !effectiveActiveLapso;
 
   useEffect(() => {
     if (!currentUser || !fecha || !/^\d{4}-\d{2}-\d{2}$/.test(fecha)) {
@@ -171,9 +185,10 @@ export const AttendanceManager: React.FC<AttendanceManagerProps> = ({
   }, [fecha, currentUser?.id]);
 
   const isNonWorkingDay = Boolean(nonWorkingDay?.esNoLaborable);
+  const isAttendanceLocked = isNonWorkingDay || isVacationNoLapso;
 
   const detectedFechaLapso =
-    lapsos.find((l) => fecha >= l.fechaInicio && fecha <= l.fechaFin) || activeLapso;
+    lapsos.find((l) => fecha >= l.fechaInicio && fecha <= l.fechaFin) || effectiveActiveLapso;
 
   // RBAC: Acceso permitido a Docente, Docente Suplente, Coordinador Seccional, Coordinador y Director
   const canTakeAttendance =
@@ -496,7 +511,16 @@ export const AttendanceManager: React.FC<AttendanceManagerProps> = ({
     setReloadingTable(true);
     setStatusMessage(null);
     try {
-      const promises: Array<Promise<any>> = [Promise.resolve(onRefreshData())];
+      const promises: Array<Promise<any>> = [
+        Promise.resolve(onRefreshData()),
+        fetchLapsoActivo()
+          .then((res) => {
+            setLocalActiveLapso(res.lapsoActivo);
+            setLapsos(res.lapsos || []);
+            setLocalLapsoLoaded(true);
+          })
+          .catch(() => {}),
+      ];
       if (fecha && /^\d{4}-\d{2}-\d{2}$/.test(fecha)) {
         promises.push(
           verificarDiaNoLaborable(fecha)
@@ -572,7 +596,7 @@ export const AttendanceManager: React.FC<AttendanceManagerProps> = ({
   }, [sortedStudents.length, focusedIndex]);
 
   const handleStatusChange = (idEstudiante: number, estado: EstadoAsistencia) => {
-    if (isNonWorkingDay) return;
+    if (isAttendanceLocked) return;
     if (attendanceMap[idEstudiante]?.lockedByCoordination) {
       return;
     }
@@ -592,7 +616,7 @@ export const AttendanceManager: React.FC<AttendanceManagerProps> = ({
   };
 
   const handleCycleStatus = (idEstudiante: number) => {
-    if (isNonWorkingDay) return;
+    if (isAttendanceLocked) return;
     const current = attendanceMap[idEstudiante];
     if (current?.lockedByCoordination) {
       return;
@@ -605,7 +629,7 @@ export const AttendanceManager: React.FC<AttendanceManagerProps> = ({
   };
 
   const handleMarkAll = (estado: EstadoAsistencia) => {
-    if (isNonWorkingDay) return;
+    if (isAttendanceLocked) return;
     if (isDocente && estado === 'Reposo Médico') {
       return;
     }
@@ -627,6 +651,13 @@ export const AttendanceManager: React.FC<AttendanceManagerProps> = ({
 
   const handleSaveAttendance = async () => {
     if (loading || saving) return;
+    if (isVacationNoLapso) {
+      setStatusMessage({
+        type: 'error',
+        text: 'Período de vacaciones o receso escolar: no hay un lapso escolar activo para registrar asistencia.',
+      });
+      return;
+    }
     if (isNonWorkingDay) {
       setStatusMessage({
         type: 'error',
@@ -750,12 +781,19 @@ export const AttendanceManager: React.FC<AttendanceManagerProps> = ({
                       : 'Coordinación — Acceso Total'}
                   </span>
                 )}
-                {detectedFechaLapso && (
-                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-indigo-50 dark:bg-indigo-950/40 text-indigo-800 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 flex items-center gap-1">
-                    <CalendarRange className="w-3 h-3" />
-                    {detectedFechaLapso.nombre}
-                    {detectedFechaLapso.activo ? ' • Actual' : ''}
+                {isVacationNoLapso ? (
+                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800 flex items-center gap-1">
+                    <CalendarOff className="w-3 h-3" />
+                    Sin lapso activo (Vacaciones / Receso)
                   </span>
+                ) : (
+                  detectedFechaLapso && (
+                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-indigo-50 dark:bg-indigo-950/40 text-indigo-800 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 flex items-center gap-1">
+                      <CalendarRange className="w-3 h-3" />
+                      {detectedFechaLapso.nombre}
+                      {detectedFechaLapso.activo ? ' • Actual' : ''}
+                    </span>
+                  )
                 )}
                 <SchoolScheduleStatusBanner
                   variant="pill"
@@ -780,7 +818,7 @@ export const AttendanceManager: React.FC<AttendanceManagerProps> = ({
             <button
               type="button"
               onClick={() => handleMarkAll('Presente')}
-              disabled={isNonWorkingDay}
+              disabled={isAttendanceLocked}
               className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 border border-emerald-200 dark:border-emerald-800 transition-colors flex items-center space-x-1 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
             >
               <CheckCircle2 className="w-3.5 h-3.5" />
@@ -789,7 +827,7 @@ export const AttendanceManager: React.FC<AttendanceManagerProps> = ({
             <button
               type="button"
               onClick={() => handleMarkAll('Ausente')}
-              disabled={isNonWorkingDay}
+              disabled={isAttendanceLocked}
               className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-900/50 border border-rose-200 dark:border-rose-800 transition-colors flex items-center space-x-1 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
             >
               <XCircle className="w-3.5 h-3.5" />
@@ -971,6 +1009,34 @@ export const AttendanceManager: React.FC<AttendanceManagerProps> = ({
         )
       )}
 
+      {/* Vacation / No Active Lapso Lock Banner */}
+      {isVacationNoLapso && (
+        <div className="p-4 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 text-amber-950 dark:text-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <div className="p-2 rounded-xl bg-amber-100 dark:bg-amber-900/60 text-amber-700 dark:text-amber-300 shrink-0">
+              <CalendarOff className="w-5 h-5" />
+            </div>
+            <div className="space-y-0.5">
+              <p className="text-sm font-bold">
+                Período de vacaciones o receso escolar: sin lapso escolar activo
+              </p>
+              <p className="text-xs text-amber-800/90 dark:text-amber-300/90">
+                No se puede registrar asistencia ni emitir notificaciones a representantes hasta que Dirección o Coordinación inicie o active el próximo lapso o año escolar.
+              </p>
+            </div>
+          </div>
+          {onOpenLapsosConfig && (
+            <button
+              type="button"
+              onClick={onOpenLapsosConfig}
+              className="px-3.5 py-2 rounded-xl text-xs font-bold bg-amber-600 hover:bg-amber-700 text-white shrink-0 cursor-pointer transition-colors"
+            >
+              Configurar Lapsos
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Non-working day / Holiday Lock Banner */}
       {isNonWorkingDay && (
         <div className="p-4 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-200 flex items-start gap-3">
@@ -1101,7 +1167,7 @@ export const AttendanceManager: React.FC<AttendanceManagerProps> = ({
             </div>
           </div>
 
-          <div className={isNonWorkingDay ? 'pointer-events-none opacity-55 select-none space-y-4' : 'space-y-4'}>
+          <div className={isAttendanceLocked ? 'pointer-events-none opacity-55 select-none space-y-4' : 'space-y-4'}>
           {/* 1. VISTA TARJETAS RÁPIDAS (Tap-to-Cycle anti-aglomeración) */}
           {viewMode === 'cards' && (
             <QuickCardsView
@@ -1274,13 +1340,19 @@ export const AttendanceManager: React.FC<AttendanceManagerProps> = ({
         <button
           type="button"
           onClick={handleSaveAttendance}
-          disabled={saving || loading || sortedStudents.length === 0 || isNonWorkingDay}
+          disabled={saving || loading || sortedStudents.length === 0 || isAttendanceLocked}
           className="w-full sm:w-auto min-h-[44px] px-5 py-2.5 rounded-xl font-bold text-xs sm:text-sm bg-indigo-600 hover:bg-indigo-500 active:scale-[0.99] transition-all shadow-md shadow-indigo-900/50 flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer whitespace-nowrap shrink-0"
         >
           {saving ? (
             <>
               <RefreshCw className="w-4 h-4 animate-spin" />
               <span>Guardando registro...</span>
+            </>
+          ) : isVacationNoLapso ? (
+            <>
+              <Lock className="w-4 h-4" />
+              <span className="sm:hidden">Pausado (Sin Lapso Activo)</span>
+              <span className="hidden sm:inline">Pase Pausado (Sin Lapso Activo)</span>
             </>
           ) : (
             <>

@@ -26,6 +26,7 @@ import {
   BellRing,
   Send,
   Loader2,
+  CalendarOff,
 } from 'lucide-react';
 import type {
   AnoEscolar,
@@ -40,6 +41,7 @@ import type {
   AutoResolveResult,
   SlotSuggestion,
   SuplenciaDocente,
+  LapsoEscolar,
 } from '../types.ts';
 import {
   fetchHorarios,
@@ -61,6 +63,7 @@ import {
   validateHorarioConflict,
   autoResolveHorarios,
   fetchSuggestedSlots,
+  fetchLapsoActivo,
 } from '../lib/api.ts';
 import { ReloadTableButton } from './ReloadTableButton.tsx';
 import {
@@ -77,6 +80,9 @@ interface ScheduleManagerProps {
   suplencias?: SuplenciaDocente[];
   staffUsers: Usuario[];
   currentUser: Usuario | null;
+  activeLapso?: LapsoEscolar | null;
+  lapsoLoaded?: boolean;
+  onOpenLapsosConfig?: () => void;
   onRefreshData?: () => Promise<void> | void;
   onGoToAttendance?: (materiaId: number, seccionId: number) => void;
 }
@@ -91,12 +97,17 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
   suplencias = [],
   staffUsers,
   currentUser,
+  activeLapso: propActiveLapso,
+  lapsoLoaded: propLapsoLoaded = false,
+  onOpenLapsosConfig,
   onRefreshData,
   onGoToAttendance,
 }) => {
   const [horariosList, setHorariosList] = useState<Horario[]>([]);
   const [recesosList, setRecesosList] = useState<RecesoInstitucional[]>([]);
   const [salidasList, setSalidasList] = useState<SalidaInstitucional[]>([]);
+  const [localActiveLapso, setLocalActiveLapso] = useState<LapsoEscolar | null>(null);
+  const [localLapsoLoaded, setLocalLapsoLoaded] = useState<boolean>(false);
   const [loading, setLoading] = useState<boolean>(true);
   const [reloading, setReloading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
@@ -241,15 +252,18 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
     }
     setError(null);
     try {
-      const [hData, rData, sData] = await Promise.all([
+      const [hData, rData, sData, lapsoActivoData] = await Promise.all([
         fetchHorarios(),
         fetchRecesos(),
         fetchSalidas(),
+        fetchLapsoActivo().catch(() => null),
       ]);
       if (seq !== scheduleSeqRef.current) return;
       setHorariosList(hData);
       setRecesosList(rData);
       setSalidasList(sData);
+      setLocalActiveLapso(lapsoActivoData?.lapsoActivo ?? null);
+      setLocalLapsoLoaded(true);
     } catch (err: any) {
       if (seq !== scheduleSeqRef.current) return;
       console.error('Error fetching schedules, recesses or departures:', err);
@@ -277,6 +291,12 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
   useEffect(() => {
     loadData(false);
   }, []);
+
+  const effectiveLapsoLoaded = propLapsoLoaded || localLapsoLoaded;
+  const effectiveActiveLapso: LapsoEscolar | null = propLapsoLoaded
+    ? propActiveLapso ?? null
+    : localActiveLapso;
+  const isVacationNoLapso = effectiveLapsoLoaded && !effectiveActiveLapso;
 
   // Filter secciones by selected year
   const availableSecciones = useMemo(() => {
@@ -760,6 +780,13 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
   };
 
   const handleNotifySalida = async (idSalida: number) => {
+    if (isVacationNoLapso) {
+      const msg =
+        'No hay un lapso escolar activo (vacaciones o receso escolar). Las notificaciones de salida están pausadas hasta activar el próximo lapso.';
+      setSalidaPushToast({ type: 'error', message: msg });
+      if (salidaModalOpen) setSalidaMsg({ type: 'error', text: msg });
+      return;
+    }
     setNotifyingSalidaId(idSalida);
     setSalidaPushToast(null);
     setSalidaMsg(null);
@@ -895,6 +922,14 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
     horaBloque?: string;
     lockClassSelection?: boolean;
   }) => {
+    if (isVacationNoLapso) {
+      setHoraLibreToast({
+        type: 'error',
+        message:
+          'No hay un lapso escolar activo (vacaciones o receso escolar). Las notificaciones de hora libre están pausadas hasta iniciar el próximo lapso.',
+      });
+      return;
+    }
     const fallbackAno = preset?.idAno || selectedAnoId || anos[0]?.idAno || 1;
     const secsForAno = secciones.filter((s) => s.idAno === fallbackAno);
     const matsForAno = materias.filter((m) => m.idAno === fallbackAno);
@@ -923,6 +958,13 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
   const handleConfirmHoraLibre = async (e: React.FormEvent) => {
     e.preventDefault();
     if (sendingHoraLibre) return;
+
+    if (isVacationNoLapso) {
+      setHoraLibreModalError(
+        'No hay un lapso escolar activo (vacaciones o receso escolar). Las notificaciones están pausadas hasta activar el próximo lapso.'
+      );
+      return;
+    }
 
     if (!horaLibreForm.idAno || !horaLibreForm.idSeccion || !horaLibreForm.idMateria) {
       setHoraLibreModalError('Seleccione un año escolar, sección y asignatura válidos.');
@@ -1057,6 +1099,33 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
           </div>
         )}
 
+        {isVacationNoLapso && (
+          <div className="mt-4 p-4 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/80 text-amber-950 dark:text-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-start gap-3">
+              <div className="p-2 rounded-xl bg-amber-100 dark:bg-amber-900/60 text-amber-700 dark:text-amber-300 shrink-0">
+                <CalendarOff className="w-5 h-5" />
+              </div>
+              <div className="space-y-0.5 text-xs">
+                <p className="font-extrabold">
+                  Período de Vacaciones o Receso Escolar (Notificaciones Pausadas)
+                </p>
+                <p className="text-amber-800 dark:text-amber-300/90 leading-relaxed">
+                  No hay un lapso escolar activo. Las alertas automáticas y manuales (horas libres, recesos, salidas e hitos) y el pase de asistencia están pausados; puede seguir planificando y editando la malla horaria.
+                </p>
+              </div>
+            </div>
+            {onOpenLapsosConfig && canManageGlobalScheduleTools && (
+              <button
+                type="button"
+                onClick={onOpenLapsosConfig}
+                className="px-3.5 py-2 rounded-xl text-xs font-bold bg-amber-600 hover:bg-amber-700 text-white shrink-0 self-start sm:self-center cursor-pointer transition-colors"
+              >
+                Activar Lapso Escolar
+              </button>
+            )}
+          </div>
+        )}
+
         {/* Live Status Card: Recess OR Active Class OR Free Block */}
         <div className="mt-6">
           {liveClassStatus?.isRecess ? (
@@ -1161,6 +1230,7 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
                     return (
                       <button
                         type="button"
+                        disabled={isVacationNoLapso}
                         onClick={() =>
                           openHoraLibreModal({
                             idAno: block.idAno,
@@ -1172,25 +1242,37 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
                             lockClassSelection: true,
                           })
                         }
-                        className="px-4 py-2.5 rounded-2xl bg-amber-500 hover:bg-amber-600 text-white dark:text-slate-950 text-xs font-extrabold transition-all shadow-sm flex items-center space-x-2 cursor-pointer"
+                        title={
+                          isVacationNoLapso
+                            ? 'Notificaciones pausadas: no hay un lapso escolar activo'
+                            : 'Notificar hora libre a representantes'
+                        }
+                        className="px-4 py-2.5 rounded-2xl bg-amber-500 hover:bg-amber-600 text-white dark:text-slate-950 text-xs font-extrabold transition-all shadow-sm flex items-center space-x-2 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                       >
                         <AlertTriangle className="w-4 h-4 shrink-0" />
-                        <span>Notificar hora libre</span>
+                        <span>{isVacationNoLapso ? 'Alertas en pausa' : 'Notificar hora libre'}</span>
                       </button>
                     );
                   })()}
 
                   {onGoToAttendance && liveClassStatus.block && (
                     <button
+                      type="button"
+                      disabled={isVacationNoLapso}
                       onClick={() =>
                         onGoToAttendance(
                           liveClassStatus.block!.idMateria,
                           liveClassStatus.block!.idSeccion
                         )
                       }
-                      className="px-5 py-2.5 rounded-2xl bg-indigo-600 hover:bg-indigo-700 dark:bg-indigo-600 dark:hover:bg-indigo-500 text-white text-xs font-bold transition-all shadow-md dark:shadow-none flex items-center space-x-2 shrink-0 cursor-pointer"
+                      title={
+                        isVacationNoLapso
+                          ? 'Pase de asistencia pausado: no hay un lapso escolar activo'
+                          : 'Ir al Pase de Asistencia'
+                      }
+                      className="px-5 py-2.5 rounded-2xl bg-indigo-600 hover:bg-indigo-700 dark:bg-indigo-600 dark:hover:bg-indigo-500 text-white text-xs font-bold transition-all shadow-md dark:shadow-none flex items-center space-x-2 shrink-0 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                     >
-                      <span>Ir al Pase de Asistencia</span>
+                      <span>{isVacationNoLapso ? 'Asistencia en pausa' : 'Ir al Pase de Asistencia'}</span>
                       <ArrowRight className="w-4 h-4" />
                     </button>
                   )}
@@ -1243,15 +1325,22 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
                 <button
                   type="button"
                   onClick={() => handleNotifySalida(liveClassStatus.salida!.idSalida)}
-                  disabled={notifyingSalidaId === liveClassStatus.salida.idSalida}
-                  className="px-4 py-2.5 rounded-2xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold transition-all shadow-sm flex items-center space-x-2 shrink-0 cursor-pointer disabled:opacity-50"
+                  disabled={
+                    isVacationNoLapso || notifyingSalidaId === liveClassStatus.salida.idSalida
+                  }
+                  title={
+                    isVacationNoLapso
+                      ? 'Notificaciones pausadas: no hay un lapso escolar activo'
+                      : 'Notificar Salida por Push'
+                  }
+                  className="px-4 py-2.5 rounded-2xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold transition-all shadow-sm flex items-center space-x-2 shrink-0 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   {notifyingSalidaId === liveClassStatus.salida.idSalida ? (
                     <Loader2 className="w-4 h-4 animate-spin" />
                   ) : (
                     <BellRing className="w-4 h-4" />
                   )}
-                  <span>Notificar Salida por Push</span>
+                  <span>{isVacationNoLapso ? 'Salida en pausa' : 'Notificar Salida por Push'}</span>
                 </button>
               )}
             </div>
@@ -1353,12 +1442,17 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
               <>
                 <button
                   type="button"
+                  disabled={isVacationNoLapso}
                   onClick={() => openHoraLibreModal()}
-                  className="px-3.5 py-2 rounded-xl text-xs font-bold text-amber-900 dark:text-amber-200 bg-amber-50 dark:bg-amber-950/50 hover:bg-amber-100 dark:hover:bg-amber-900/60 border border-amber-200 dark:border-amber-800 transition-colors flex items-center space-x-1.5 cursor-pointer shadow-2xs"
-                  title="Notificar hora libre a representantes cuando el docente no está impartiendo su clase y no tiene suplente activo"
+                  className="px-3.5 py-2 rounded-xl text-xs font-bold text-amber-900 dark:text-amber-200 bg-amber-50 dark:bg-amber-950/50 hover:bg-amber-100 dark:hover:bg-amber-900/60 border border-amber-200 dark:border-amber-800 transition-colors flex items-center space-x-1.5 cursor-pointer shadow-2xs disabled:opacity-50 disabled:cursor-not-allowed"
+                  title={
+                    isVacationNoLapso
+                      ? 'Notificaciones pausadas: no hay un lapso escolar activo'
+                      : 'Notificar hora libre a representantes cuando el docente no está impartiendo su clase y no tiene suplente activo'
+                  }
                 >
                   <AlertTriangle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
-                  <span>Notificar Hora Libre</span>
+                  <span>{isVacationNoLapso ? 'Hora Libre (En pausa)' : 'Notificar Hora Libre'}</span>
                 </button>
 
                 <button
@@ -1510,16 +1604,20 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
                     <button
                       type="button"
                       onClick={() => handleNotifySalida(sal.idSalida)}
-                      disabled={notifyingSalidaId === sal.idSalida}
-                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-[10px] font-bold cursor-pointer disabled:opacity-50 transition-colors"
-                      title="Enviar notificación push de hora de salida ahora a los representantes"
+                      disabled={isVacationNoLapso || notifyingSalidaId === sal.idSalida}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-[10px] font-bold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+                      title={
+                        isVacationNoLapso
+                          ? 'Notificaciones pausadas: no hay un lapso escolar activo'
+                          : 'Enviar notificación push de hora de salida ahora a los representantes'
+                      }
                     >
                       {notifyingSalidaId === sal.idSalida ? (
                         <Loader2 className="w-3 h-3 animate-spin" />
                       ) : (
                         <Send className="w-3 h-3" />
                       )}
-                      <span>Notificar Salida</span>
+                      <span>{isVacationNoLapso ? 'En pausa' : 'Notificar Salida'}</span>
                     </button>
                   )}
                 </div>
@@ -1807,6 +1905,7 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
                                             {showHoraLibreBtn && (
                                               <button
                                                 type="button"
+                                                disabled={isVacationNoLapso}
                                                 onClick={() =>
                                                   openHoraLibreModal({
                                                     idAno: block.idAno,
@@ -1818,10 +1917,15 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
                                                     lockClassSelection: true,
                                                   })
                                                 }
-                                                className="px-2.5 py-1.5 rounded-lg text-xs font-bold text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 hover:bg-amber-100 dark:hover:bg-amber-900/50 border border-amber-200 dark:border-amber-800 transition-colors flex items-center gap-1.5 cursor-pointer"
+                                                title={
+                                                  isVacationNoLapso
+                                                    ? 'Notificaciones pausadas: no hay un lapso escolar activo'
+                                                    : 'Notificar hora libre'
+                                                }
+                                                className="px-2.5 py-1.5 rounded-lg text-xs font-bold text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 hover:bg-amber-100 dark:hover:bg-amber-900/50 border border-amber-200 dark:border-amber-800 transition-colors flex items-center gap-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                                               >
                                                 <AlertTriangle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
-                                                <span>Notificar hora libre</span>
+                                                <span>{isVacationNoLapso ? 'En pausa' : 'Notificar hora libre'}</span>
                                               </button>
                                             )}
                                           </div>
@@ -2074,6 +2178,7 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
                                             {showHoraLibreBtn && (
                                               <button
                                                 type="button"
+                                                disabled={isVacationNoLapso}
                                                 onClick={() =>
                                                   openHoraLibreModal({
                                                     idAno: block.idAno,
@@ -2085,11 +2190,15 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
                                                     lockClassSelection: true,
                                                   })
                                                 }
-                                                className="px-1.5 py-0.5 rounded-md text-[10px] font-bold text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 hover:bg-amber-100 dark:hover:bg-amber-900/60 border border-amber-200 dark:border-amber-800 transition-colors flex items-center gap-1 cursor-pointer"
-                                                title="Notificar hora libre (sin suplente activo)"
+                                                className="px-1.5 py-0.5 rounded-md text-[10px] font-bold text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 hover:bg-amber-100 dark:hover:bg-amber-900/60 border border-amber-200 dark:border-amber-800 transition-colors flex items-center gap-1 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                                                title={
+                                                  isVacationNoLapso
+                                                    ? 'Notificaciones pausadas: no hay un lapso escolar activo'
+                                                    : 'Notificar hora libre (sin suplente activo)'
+                                                }
                                               >
                                                 <AlertTriangle className="w-3 h-3 text-amber-600 dark:text-amber-400 shrink-0" />
-                                                <span>Hora libre</span>
+                                                <span>{isVacationNoLapso ? 'Pausado' : 'Hora libre'}</span>
                                               </button>
                                             )}
                                           </div>
@@ -2860,16 +2969,20 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
                       <button
                         type="button"
                         onClick={() => handleNotifySalida(sal.idSalida)}
-                        disabled={notifyingSalidaId === sal.idSalida}
-                        className="px-2.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-[10px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50"
-                        title="Notificar ahora por Web Push a los representantes"
+                        disabled={isVacationNoLapso || notifyingSalidaId === sal.idSalida}
+                        className="px-2.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-[10px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                        title={
+                          isVacationNoLapso
+                            ? 'Notificaciones pausadas: no hay un lapso escolar activo'
+                            : 'Notificar ahora por Web Push a los representantes'
+                        }
                       >
                         {notifyingSalidaId === sal.idSalida ? (
                           <Loader2 className="w-3 h-3 animate-spin" />
                         ) : (
                           <BellRing className="w-3 h-3" />
                         )}
-                        <span>Notificar</span>
+                        <span>{isVacationNoLapso ? 'En pausa' : 'Notificar'}</span>
                       </button>
 
                       <button

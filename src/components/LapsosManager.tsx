@@ -13,6 +13,9 @@ import {
   X,
   RefreshCw,
   Check,
+  Lock,
+  AlertTriangle,
+  Loader2,
 } from 'lucide-react';
 import type { LapsoEscolar, Usuario } from '../types.ts';
 import {
@@ -21,9 +24,10 @@ import {
   createLapso,
   updateLapso,
   activateLapso,
+  closeLapso,
   deleteLapso,
 } from '../lib/api.ts';
-import { formatDateEs, getLocalTodayDateString } from '../lib/utils.ts';
+import { formatDateCaracas, formatDateEs, getLocalTodayDateString } from '../lib/utils.ts';
 import { ReloadTableButton } from './ReloadTableButton.tsx';
 
 interface LapsosManagerProps {
@@ -90,6 +94,8 @@ export const LapsosManager: React.FC<LapsosManagerProps> = ({
   const [refreshing, setRefreshing] = useState<boolean>(false);
   const [saving, setSaving] = useState<boolean>(false);
   const [activatingId, setActivatingId] = useState<number | null>(null);
+  const [closingId, setClosingId] = useState<number | null>(null);
+  const [confirmCloseLapso, setConfirmCloseLapso] = useState<LapsoEscolar | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
   const [deletingId, setDeletingId] = useState<number | null>(null);
   const reqSeqRef = useRef<number>(0);
@@ -308,6 +314,30 @@ export const LapsosManager: React.FC<LapsosManagerProps> = ({
     }
   };
 
+  const handleCloseLapso = async (lapso: LapsoEscolar) => {
+    if (!lapso.activo) return;
+    setClosingId(lapso.id);
+    setFeedback(null);
+    try {
+      const closed = await closeLapso(lapso.id);
+      setConfirmCloseLapso(null);
+      setFeedback({
+        type: 'success',
+        text: `"${closed.nombre}" (${closed.anioEscolar}) cerrado correctamente. No se inició ningún lapso siguiente; podrá activar el próximo lapso manualmente cuando corresponda.`,
+      });
+      await loadData();
+      await onRefreshData?.();
+    } catch (err: any) {
+      setFeedback({
+        type: 'error',
+        text: err?.message || 'No se pudo cerrar el lapso seleccionado.',
+      });
+      setConfirmCloseLapso(null);
+    } finally {
+      setClosingId(null);
+    }
+  };
+
   const handleDelete = async (lapso: LapsoEscolar) => {
     setDeletingId(lapso.id);
     setFeedback(null);
@@ -423,22 +453,52 @@ export const LapsosManager: React.FC<LapsosManagerProps> = ({
                   </p>
                 </div>
 
-                <div className="w-full md:w-56 space-y-1.5">
-                  <div className="flex items-center justify-between text-[11px] font-bold text-slate-700 dark:text-slate-300">
-                    <span>Avance del período</span>
-                    <span>{progress.percent}%</span>
+                <div className="flex flex-col sm:flex-row sm:items-center gap-3 w-full md:w-auto">
+                  <div className="w-full md:w-56 space-y-1.5">
+                    <div className="flex items-center justify-between text-[11px] font-bold text-slate-700 dark:text-slate-300">
+                      <span>Avance del período</span>
+                      <span>{progress.percent}%</span>
+                    </div>
+                    <div className="h-2 w-full rounded-full bg-white/80 dark:bg-[#121212] overflow-hidden border border-emerald-200/70 dark:border-emerald-800/60">
+                      <div
+                        className="h-full bg-emerald-600 dark:bg-emerald-500 rounded-full transition-all duration-300"
+                        style={{ width: `${progress.percent}%` }}
+                      />
+                    </div>
                   </div>
-                  <div className="h-2 w-full rounded-full bg-white/80 dark:bg-[#121212] overflow-hidden border border-emerald-200/70 dark:border-emerald-800/60">
-                    <div
-                      className="h-full bg-emerald-600 dark:bg-emerald-500 rounded-full transition-all duration-300"
-                      style={{ width: `${progress.percent}%` }}
-                    />
-                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setConfirmCloseLapso(activeLapso)}
+                    disabled={closingId === activeLapso.id}
+                    className="px-3.5 py-2 min-h-[38px] rounded-xl text-xs font-bold bg-amber-600 hover:bg-amber-700 text-white shadow-xs flex items-center justify-center gap-1.5 shrink-0 cursor-pointer transition-colors disabled:opacity-50"
+                  >
+                    <Lock className="w-3.5 h-3.5" />
+                    <span>
+                      {closingId === activeLapso.id ? 'Cerrando...' : 'Cerrar Lapso'}
+                    </span>
+                  </button>
                 </div>
               </div>
             </div>
           );
         })()}
+
+        {!loading && !activeLapso && (
+          <div className="mt-5 p-4 rounded-2xl bg-amber-50/90 dark:bg-amber-950/35 border border-amber-200 dark:border-amber-800/80 text-amber-950 dark:text-amber-200 flex items-start gap-3">
+            <div className="p-2 rounded-xl bg-amber-100 dark:bg-amber-900/60 text-amber-700 dark:text-amber-300 shrink-0">
+              <AlertTriangle className="w-5 h-5" />
+            </div>
+            <div className="space-y-1 text-xs">
+              <p className="font-extrabold text-amber-950 dark:text-amber-100">
+                Período de vacaciones o receso escolar (sin lapso activo)
+              </p>
+              <p className="text-amber-800/95 dark:text-amber-300/90 leading-relaxed">
+                Mientras no haya un lapso establecido como <strong>Lapso Actual</strong>, el sistema bloquea el registro o edición de asistencia y pausa todas las notificaciones (Web Push y bandeja interna de representantes) hasta que active un lapso o cree e inicie el siguiente período escolar.
+              </p>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Feedback message */}
@@ -564,6 +624,10 @@ export const LapsosManager: React.FC<LapsosManagerProps> = ({
                           <span className="px-2.5 py-0.5 rounded-full text-[10px] font-extrabold uppercase bg-emerald-100 dark:bg-emerald-950/70 text-emerald-800 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800 shrink-0">
                             Lapso Actual
                           </span>
+                        ) : lapso.cerradoAt ? (
+                          <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800 shrink-0">
+                            Cerrado
+                          </span>
                         ) : (
                           <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase bg-slate-100 dark:bg-[#181818] text-slate-500 dark:text-slate-400 border border-slate-200 dark:border-[#27272A] shrink-0">
                             Inactivo
@@ -594,6 +658,14 @@ export const LapsosManager: React.FC<LapsosManagerProps> = ({
                             {progress.statusLabel}
                           </span>
                         </div>
+                        {!lapso.activo && lapso.cerradoAt && (
+                          <div className="flex items-center justify-between text-[11px]">
+                            <span className="text-slate-500 dark:text-slate-400">Cerrado el:</span>
+                            <span className="font-mono font-semibold text-amber-700 dark:text-amber-300">
+                              {formatDateCaracas(lapso.cerradoAt)}
+                            </span>
+                          </div>
+                        )}
                       </div>
                     </div>
 
@@ -611,10 +683,21 @@ export const LapsosManager: React.FC<LapsosManagerProps> = ({
                           </span>
                         </button>
                       ) : (
-                        <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700 dark:text-emerald-400">
-                          <CheckCircle2 className="w-3.5 h-3.5" />
-                          <span>En curso actualmente</span>
-                        </span>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700 dark:text-emerald-400">
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            <span>En curso</span>
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmCloseLapso(lapso)}
+                            disabled={closingId === lapso.id}
+                            className="px-2.5 py-1.5 rounded-xl text-[11px] font-bold bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 hover:bg-amber-600 hover:text-white dark:hover:bg-amber-600 dark:hover:text-white border border-amber-200 dark:border-amber-800 transition-colors flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                          >
+                            <Lock className="w-3 h-3" />
+                            <span>{closingId === lapso.id ? 'Cerrando...' : 'Cerrar Lapso'}</span>
+                          </button>
+                        </div>
                       )}
 
                       <div className="flex items-center gap-1.5 ml-auto">
@@ -835,6 +918,81 @@ export const LapsosManager: React.FC<LapsosManagerProps> = ({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+      {/* Modal Confirmar Cierre de Lapso (sin iniciar el siguiente) */}
+      {confirmCloseLapso && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs"
+          onClick={() => !closingId && setConfirmCloseLapso(null)}
+        >
+          <div
+            className="bg-white dark:bg-[#121212] rounded-3xl max-w-md w-full border border-slate-200 dark:border-[#27272A] p-6 shadow-2xl space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/50 text-amber-600 dark:text-amber-400 border border-amber-200 dark:border-amber-800 shrink-0">
+                  <AlertTriangle className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="font-bold text-base text-slate-900 dark:text-[#F4F4F5]">
+                    Confirmar Cierre de Lapso
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    {confirmCloseLapso.nombre} · Ciclo {confirmCloseLapso.anioEscolar}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => !closingId && setConfirmCloseLapso(null)}
+                className="p-1 rounded-lg text-slate-400 dark:text-zinc-500 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-3.5 rounded-2xl bg-amber-50/90 dark:bg-amber-950/35 border border-amber-200 dark:border-amber-800/80 text-xs text-amber-950 dark:text-amber-200 space-y-2 leading-relaxed">
+              <p>
+                Al confirmar, <strong>{confirmCloseLapso.nombre}</strong> pasará a estado{' '}
+                <strong>Cerrado</strong> y dejará de ser el lapso en curso.
+              </p>
+              <p>
+                <strong>No se iniciará ni activará automáticamente el siguiente lapso escolar.</strong>{' '}
+                El sistema permanecerá sin lapso activo hasta que Dirección o Coordinación active
+                manualmente el próximo período.
+              </p>
+            </div>
+
+            <div className="flex flex-wrap justify-end gap-2 pt-2 border-t border-slate-100 dark:border-[#27272A]">
+              <button
+                type="button"
+                onClick={() => setConfirmCloseLapso(null)}
+                disabled={Boolean(closingId)}
+                className="px-4 py-2 min-h-[40px] rounded-xl text-xs font-bold text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-[#181818] hover:bg-slate-200 dark:hover:bg-[#27272A] cursor-pointer disabled:opacity-50"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleCloseLapso(confirmCloseLapso)}
+                disabled={Boolean(closingId)}
+                className="px-4 py-2 min-h-[40px] rounded-xl text-xs font-bold bg-amber-600 hover:bg-amber-700 text-white shadow-sm flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                {closingId === confirmCloseLapso.id ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Lock className="w-3.5 h-3.5" />
+                )}
+                <span>
+                  {closingId === confirmCloseLapso.id
+                    ? 'Cerrando Lapso...'
+                    : 'Confirmar Cierre de Lapso'}
+                </span>
+              </button>
+            </div>
           </div>
         </div>
       )}

@@ -418,6 +418,12 @@ export async function activateLapso(id: number, activo: boolean = true): Promise
   });
 }
 
+export async function closeLapso(id: number): Promise<LapsoEscolar> {
+  return apiFetch(`/lapsos/${id}/cerrar`, {
+    method: 'POST',
+  });
+}
+
 export async function deleteLapso(id: number): Promise<void> {
   await apiFetch(`/lapsos/${id}`, { method: 'DELETE' });
 }

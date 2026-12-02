@@ -4,6 +4,7 @@ import crypto from 'crypto';
 import bcrypt from 'bcryptjs';
 import { assertNoNumbersInName } from '../lib/validation.ts';
 import {
+  compareAcademicYears,
   getDefaultCargoForRol,
   getLocalNowTimeHHMM,
   getLocalNowTimeHHMMSS,
@@ -1629,9 +1630,28 @@ export async function getLapsoById(id: number): Promise<LapsoEscolar | null> {
   return db.lapsosEscolares.find((l) => l.id === Number(id)) || null;
 }
 
+export const NO_ACTIVE_LAPSO_ERROR_CODE = 'NO_ACTIVE_LAPSO_VACATION';
+export const NO_ACTIVE_LAPSO_ATTENDANCE_ERROR =
+  'Período de vacaciones o receso escolar: no hay un lapso escolar activo para registrar o modificar asistencia.';
+export const NO_ACTIVE_LAPSO_NOTIFICATION_ERROR =
+  'Período de vacaciones o receso escolar: las notificaciones Web Push y de bandeja interna permanecen pausadas hasta iniciar o activar el siguiente lapso o año escolar.';
+
+export class NoActiveLapsoError extends Error {
+  status = 409;
+  code = NO_ACTIVE_LAPSO_ERROR_CODE;
+  constructor(message = NO_ACTIVE_LAPSO_ATTENDANCE_ERROR) {
+    super(message);
+    this.name = 'NoActiveLapsoError';
+  }
+}
+
+export function getActiveLapsoInMemory(db: DatabaseState): LapsoEscolar | null {
+  return db.lapsosEscolares.find((l) => l.activo) || null;
+}
+
 export async function getActiveLapso(): Promise<LapsoEscolar | null> {
   const db = await readDb();
-  return db.lapsosEscolares.find((l) => l.activo) || null;
+  return getActiveLapsoInMemory(db);
 }
 
 export async function createLapso(data: {
@@ -1667,6 +1687,7 @@ export async function createLapso(data: {
       id: nextNumericId(db.lapsosEscolares, (l) => l.id),
       ...cleanData,
       activo: shouldActivate,
+      cerradoAt: null,
       createdAt: nowIso,
       updatedAt: nowIso,
     };
@@ -1713,10 +1734,17 @@ export async function updateLapso(
       );
     }
 
+    const nextCerradoAt = nextActivo
+      ? null
+      : current.activo && !nextActivo
+      ? nowIso
+      : current.cerradoAt ?? null;
+
     const updated: LapsoEscolar = {
       ...current,
       ...nextCandidate,
       activo: nextActivo,
+      cerradoAt: nextCerradoAt,
       updatedAt: nowIso,
     };
 
@@ -1728,6 +1756,55 @@ export async function updateLapso(
 
 export async function activateLapso(id: number, activo: boolean = true): Promise<LapsoEscolar> {
   return updateLapso(id, { activo });
+}
+
+export async function closeLapso(
+  id: number,
+  authorInfo?: Partial<AuditLogInput>
+): Promise<LapsoEscolar> {
+  return withWriteLock((db) => {
+    const idx = db.lapsosEscolares.findIndex((l) => l.id === Number(id));
+    if (idx === -1) throw new Error('Lapso escolar no encontrado.');
+
+    const current = db.lapsosEscolares[idx];
+    if (!current.activo) {
+      throw new Error(`El lapso "${current.nombre}" ya se encuentra cerrado o inactivo.`);
+    }
+
+    const nowIso = new Date().toISOString();
+    const closed: LapsoEscolar = {
+      ...current,
+      activo: false,
+      cerradoAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    // Solo cierra el lapso indicado; no activa ni inicia automáticamente ningún otro lapso.
+    db.lapsosEscolares[idx] = closed;
+    syncAsistenciaLapsoIds(db);
+
+    appendAuditLogInMemory(db, {
+      idUsuario: authorInfo?.idUsuario ?? null,
+      emailOCedula: authorInfo?.emailOCedula ?? null,
+      rol: authorInfo?.rol ?? null,
+      ipOrigen: authorInfo?.ipOrigen ?? null,
+      userAgent: authorInfo?.userAgent ?? null,
+      accion: 'LAPSO_ESCOLAR_CERRADO',
+      entidad: 'lapsos_escolares',
+      idEntidad: closed.id,
+      detalles: {
+        id: closed.id,
+        nombre: closed.nombre,
+        numeroLapso: closed.numeroLapso,
+        anioEscolar: closed.anioEscolar,
+        activo: false,
+        cerradoAt: nowIso,
+        siguienteLapsoIniciado: false,
+      },
+    });
+
+    return closed;
+  });
 }
 
 export async function deleteLapso(id: number): Promise<void> {
@@ -3403,10 +3480,28 @@ function extractCyclePromotions(db: DatabaseState, cicloActual: string): Promoci
 
     const anioOrigenId = Number(d.anioOrigenId || 0);
     if (!anioOrigenId) continue;
-    const seccionOrigenId = d.seccionOrigenId != null ? Number(d.seccionOrigenId) : null;
+    const parsedSecOrigen = d.seccionOrigenId != null ? Number(d.seccionOrigenId) : null;
+    const seccionOrigenId =
+      parsedSecOrigen != null && Number.isSafeInteger(parsedSecOrigen) && parsedSecOrigen > 0
+        ? parsedSecOrigen
+        : null;
     const anioDestinoId: number | 'EGRESADO' =
       d.anioDestinoId === 'EGRESADO' ? 'EGRESADO' : Number(d.anioDestinoId || 0);
-    const seccionDestinoId = d.seccionDestinoId != null ? Number(d.seccionDestinoId) : null;
+    const parsedSecDest = d.seccionDestinoId != null ? Number(d.seccionDestinoId) : null;
+    const seccionDestinoId =
+      parsedSecDest != null && Number.isSafeInteger(parsedSecDest) && parsedSecDest > 0
+        ? parsedSecDest
+        : null;
+
+    const estudiantesIds = Array.isArray(d.estudiantesIds)
+      ? Array.from(
+          new Set(
+            d.estudiantesIds
+              .map((id: unknown) => Number(id))
+              .filter((id: number) => Number.isSafeInteger(id) && id > 0)
+          )
+        )
+      : undefined;
 
     items.push({
       idLog: log.idLog,
@@ -3419,12 +3514,16 @@ function extractCyclePromotions(db: DatabaseState, cicloActual: string): Promoci
         `Año #${anioOrigenId}`,
       seccionOrigenId,
       seccionOrigenNombre:
-        (typeof d.seccionOrigenNombre === 'string' && d.seccionOrigenNombre) ||
-        (seccionOrigenId ? secMap.get(seccionOrigenId) || `Sección #${seccionOrigenId}` : null),
+        seccionOrigenId == null
+          ? null
+          : (typeof d.seccionOrigenNombre === 'string' && d.seccionOrigenNombre) ||
+            secMap.get(seccionOrigenId) ||
+            `Sección #${seccionOrigenId}`,
       anioDestinoId,
       seccionDestinoId,
       destinoLabel: String(d.destinoLabel || ''),
       promovidosCount: Number(d.promovidosCount || 0),
+      estudiantesIds,
       usuario: log.emailOCedula || 'Sistema',
       confirmarDoble: Boolean(d.confirmarDoble),
     });
@@ -3441,10 +3540,11 @@ export async function getEstadoPromocionesCiclo(): Promise<EstadoPromocionesCicl
   const origenesSet = new Set<string>();
   const destinosAnosSet = new Set<number>();
   const destinosKeysSet = new Set<string>();
+  const estudiantesPromovidosSet = new Set<number>();
 
   for (const p of promociones) {
-    if (p.anioOrigenId && p.seccionOrigenId) {
-      origenesSet.add(`${p.anioOrigenId}-${p.seccionOrigenId}`);
+    if (p.anioOrigenId) {
+      origenesSet.add(`${p.anioOrigenId}-${p.seccionOrigenId ?? 'null'}`);
     }
     if (p.anioDestinoId !== 'EGRESADO') {
       destinosAnosSet.add(p.anioDestinoId);
@@ -3452,7 +3552,14 @@ export async function getEstadoPromocionesCiclo(): Promise<EstadoPromocionesCicl
         destinosKeysSet.add(`${p.anioDestinoId}-${p.seccionDestinoId}`);
       }
     }
+    if (Array.isArray(p.estudiantesIds)) {
+      for (const id of p.estudiantesIds) {
+        estudiantesPromovidosSet.add(id);
+      }
+    }
   }
+
+  const activeLapso = db.lapsosEscolares.find((l) => l.activo) || null;
 
   return {
     cicloActual,
@@ -3460,11 +3567,20 @@ export async function getEstadoPromocionesCiclo(): Promise<EstadoPromocionesCicl
     origenesPromovidosKeys: Array.from(origenesSet),
     destinosConPromocionesAnos: Array.from(destinosAnosSet),
     destinosConPromocionesKeys: Array.from(destinosKeysSet),
+    estudiantesPromovidosCicloIds: Array.from(estudiantesPromovidosSet),
+    lapsoActivo: activeLapso
+      ? {
+          id: activeLapso.id,
+          nombre: activeLapso.nombre,
+          anioEscolar: activeLapso.anioEscolar,
+        }
+      : null,
   };
 }
 
 export async function promoverEstudiantesMasivo(
-  payload: PromocionMasivaPayload
+  payload: PromocionMasivaPayload,
+  authorInfo?: Partial<AuditLogInput>
 ): Promise<PromocionMasivaResult> {
   return withWriteLock((db) => {
     const origenAno = db.anosEscolares.find((a) => a.idAno === Number(payload.anioOrigenId));
@@ -3472,17 +3588,21 @@ export async function promoverEstudiantesMasivo(
       throw new Error('El año escolar de origen especificado no existe.');
     }
 
-    if (!payload.seccionOrigenId || Number(payload.seccionOrigenId) <= 0) {
-      throw new Error(
-        'Debe seleccionar estrictamente 1 año y 1 sección de origen. No está permitido promover múltiples secciones a la vez.'
-      );
-    }
-
-    const origenSeccion = db.secciones.find(
-      (s) => s.idSeccion === Number(payload.seccionOrigenId) && s.idAno === origenAno.idAno
-    );
-    if (!origenSeccion) {
-      throw new Error('La sección de origen no pertenece al año escolar seleccionado.');
+    let origenSeccion: Seccion | null = null;
+    if (payload.seccionOrigenId !== null) {
+      const secId = Number(payload.seccionOrigenId);
+      if (!Number.isSafeInteger(secId) || secId <= 0) {
+        throw new Error(
+          'Debe seleccionar estrictamente 1 año y 1 sección de origen (o Sin sección asignada). No está permitido promover múltiples secciones a la vez.'
+        );
+      }
+      origenSeccion =
+        db.secciones.find(
+          (s) => s.idSeccion === secId && s.idAno === origenAno.idAno
+        ) || null;
+      if (!origenSeccion) {
+        throw new Error('La sección de origen no pertenece al año escolar seleccionado.');
+      }
     }
 
     const isEgreso = payload.anioDestinoId === 'EGRESADO';
@@ -3494,6 +3614,11 @@ export async function promoverEstudiantesMasivo(
       if (!destinoAno) {
         throw new Error('El año escolar de destino especificado no existe.');
       }
+      if (destinoAno.activo === false) {
+        throw new Error(
+          `No se pueden promover estudiantes hacia un año escolar inactivo (${destinoAno.nombreNivel}).`
+        );
+      }
       destinoSeccion = payload.seccionDestinoId
         ? db.secciones.find(
             (s) => s.idSeccion === Number(payload.seccionDestinoId) && s.idAno === destinoAno!.idAno
@@ -3504,20 +3629,86 @@ export async function promoverEstudiantesMasivo(
       }
       if (
         origenAno.idAno === destinoAno.idAno &&
-        origenSeccion.idSeccion === destinoSeccion.idSeccion
+        (origenSeccion?.idSeccion ?? null) === destinoSeccion.idSeccion
       ) {
         throw new Error('El año y sección de destino deben ser diferentes al origen.');
       }
     }
 
-    // Verificación de Orden Inverso Obligatorio y Prevención de Cascada en el mismo ciclo
+    const uniqueIds = Array.from(
+      new Set(
+        (Array.isArray(payload.estudiantesIds) ? payload.estudiantesIds : [])
+          .map((id) => Number(id))
+          .filter((id) => Number.isSafeInteger(id) && id > 0)
+      )
+    );
+    if (uniqueIds.length === 0) {
+      throw new Error('Debe seleccionar al menos un estudiante válido para promover.');
+    }
+    if (uniqueIds.length > 500) {
+      throw new Error('No se pueden promover más de 500 estudiantes en un solo lote.');
+    }
+    const idSet = new Set(uniqueIds);
+
+    // Validación atómica previa de pertenencia y estado antes de emitir advertencias de confirmación
+    const indicesToUpdate: number[] = [];
+    const selectedStudents: Estudiante[] = [];
+    for (let i = 0; i < db.estudiantes.length; i++) {
+      const est = db.estudiantes[i];
+      if (!idSet.has(est.idEstudiante)) continue;
+      if (
+        est.estadoAcademico === 'EGRESADO' ||
+        est.estadoAcademico === 'RETIRADO' ||
+        est.idAnoActual !== origenAno.idAno
+      ) {
+        throw new Error(
+          `El estudiante ${est.apellidos}, ${est.nombres} no pertenece al año escolar de origen seleccionado o no está activo.`
+        );
+      }
+      if (origenSeccion) {
+        if (est.idSeccion !== origenSeccion.idSeccion) {
+          throw new Error(
+            `El estudiante ${est.apellidos}, ${est.nombres} no pertenece a la sección de origen "${origenSeccion.nombreSeccion}".`
+          );
+        }
+      } else if (est.idSeccion != null && est.idSeccion > 0) {
+        throw new Error(
+          `El estudiante ${est.apellidos}, ${est.nombres} ya tiene una sección asignada y no corresponde al grupo "Sin sección".`
+        );
+      }
+      indicesToUpdate.push(i);
+      selectedStudents.push(est);
+    }
+
+    if (indicesToUpdate.length !== uniqueIds.length) {
+      throw new Error('Uno o más estudiantes seleccionados no existen en el sistema.');
+    }
+
+    // Verificación de Lapso Activo, Orden Inverso Obligatorio y Prevención de Cascada en el mismo ciclo
     const cicloActual = getCicloLectivoActual(db);
     const cyclePromotions = extractCyclePromotions(db, cicloActual);
     const warnings: string[] = [];
 
+    const activeLapso = db.lapsosEscolares.find((l) => l.activo);
+    if (activeLapso) {
+      warnings.push(
+        `Hay un lapso escolar activo actualmente ("${activeLapso.nombre}" — ${activeLapso.anioEscolar}). Se recomienda ejecutar la promoción masiva al finalizar o cerrar el lapso vigente.`
+      );
+    }
+
+    if (origenAno.activo === false) {
+      warnings.push(
+        `El año escolar de origen (${origenAno.nombreNivel}) se encuentra marcado como inactivo.`
+      );
+    }
+
+    const origenSecDesc = origenSeccion
+      ? `Sección "${origenSeccion.nombreSeccion}"`
+      : 'Sin sección asignada';
+
     const higherPendingYears = [...db.anosEscolares]
-      .filter((a) => a.idAno > origenAno.idAno)
-      .sort((a, b) => b.idAno - a.idAno)
+      .filter((a) => a.activo !== false && compareAcademicYears(a, origenAno) > 0)
+      .sort((a, b) => compareAcademicYears(b, a))
       .filter((a) =>
         db.estudiantes.some(
           (e) => e.estadoAcademico === 'ACTIVO' && e.idAnoActual === a.idAno
@@ -3533,27 +3724,56 @@ export async function promoverEstudiantesMasivo(
 
     const origenAlreadyPromoted = cyclePromotions.some(
       (p) =>
-        p.anioOrigenId === origenAno.idAno && p.seccionOrigenId === origenSeccion.idSeccion
+        p.anioOrigenId === origenAno.idAno &&
+        (p.seccionOrigenId ?? null) === (origenSeccion?.idSeccion ?? null)
     );
     if (origenAlreadyPromoted) {
       warnings.push(
-        `La sección de origen (${origenAno.nombreNivel} — Sección "${origenSeccion.nombreSeccion}") ya ejecutó una promoción durante el ciclo ${cicloActual}.`
+        `El grupo de origen (${origenAno.nombreNivel} — ${origenSecDesc}) ya ejecutó una promoción durante el ciclo ${cicloActual}.`
       );
     }
 
-    const origenAlreadyReceived = cyclePromotions.some(
-      (p) =>
-        p.anioDestinoId === origenAno.idAno &&
-        (p.seccionDestinoId === origenSeccion.idSeccion || p.seccionDestinoId == null)
+    if (origenSeccion) {
+      const origenAlreadyReceived = cyclePromotions.some(
+        (p) =>
+          p.anioDestinoId === origenAno.idAno &&
+          (p.seccionDestinoId === origenSeccion!.idSeccion || p.seccionDestinoId == null)
+      );
+      if (origenAlreadyReceived) {
+        warnings.push(
+          `Riesgo de doble promoción en cascada: ${origenAno.nombreNivel} — ${origenSecDesc} ya recibió alumnos promovidos en este mismo ciclo (${cicloActual}).`
+        );
+      }
+    }
+
+    // Validación por estudiante individual: evitar doble promoción del mismo alumno en el ciclo actual
+    const promotedStudentIdsInCycle = new Set<number>();
+    for (const p of cyclePromotions) {
+      if (Array.isArray(p.estudiantesIds)) {
+        for (const id of p.estudiantesIds) {
+          promotedStudentIdsInCycle.add(id);
+        }
+      }
+    }
+    const alreadyPromotedStudents = selectedStudents.filter((s) =>
+      promotedStudentIdsInCycle.has(s.idEstudiante)
     );
-    if (origenAlreadyReceived) {
+    if (alreadyPromotedStudents.length > 0) {
+      const previewNames = alreadyPromotedStudents
+        .slice(0, 3)
+        .map((s) => `${s.apellidos}, ${s.nombres}`)
+        .join('; ');
+      const extra =
+        alreadyPromotedStudents.length > 3
+          ? ` y ${alreadyPromotedStudents.length - 3} más`
+          : '';
       warnings.push(
-        `Riesgo de doble promoción en cascada: ${origenAno.nombreNivel} — Sección "${origenSeccion.nombreSeccion}" ya recibió alumnos promovidos en este mismo ciclo (${cicloActual}).`
+        `${alreadyPromotedStudents.length} estudiante(s) seleccionado(s) ya fueron promovidos previamente en el ciclo ${cicloActual} (${previewNames}${extra}). Riesgo de doble promoción.`
       );
     }
 
     if (!isEgreso && destinoAno && destinoSeccion) {
-      if (destinoAno.idAno < origenAno.idAno) {
+      if (compareAcademicYears(destinoAno, origenAno) < 0) {
         warnings.push(
           `El año de destino (${destinoAno.nombreNivel}) es inferior al año de origen (${origenAno.nombreNivel}).`
         );
@@ -3587,38 +3807,6 @@ export async function promoverEstudiantesMasivo(
       throw new PromotionConfirmationError(warnings);
     }
 
-    const uniqueIds = Array.from(new Set(payload.estudiantesIds.map((id) => Number(id))));
-    const idSet = new Set(uniqueIds);
-
-    // Validación atómica previa: todos los estudiantes seleccionados deben pertenecer estrictamente a la sección de origen y estar activos
-    const indicesToUpdate: number[] = [];
-    for (let i = 0; i < db.estudiantes.length; i++) {
-      const est = db.estudiantes[i];
-      if (!idSet.has(est.idEstudiante)) continue;
-      if (
-        est.estadoAcademico === 'EGRESADO' ||
-        est.estadoAcademico === 'RETIRADO' ||
-        est.idAnoActual !== origenAno.idAno
-      ) {
-        throw new Error(
-          `El estudiante ${est.apellidos}, ${est.nombres} no pertenece al año escolar de origen seleccionado.`
-        );
-      }
-      if (est.idSeccion !== origenSeccion.idSeccion) {
-        throw new Error(
-          `El estudiante ${est.apellidos}, ${est.nombres} no pertenece a la sección de origen "${origenSeccion.nombreSeccion}".`
-        );
-      }
-      indicesToUpdate.push(i);
-    }
-
-    if (indicesToUpdate.length !== uniqueIds.length) {
-      throw new Error('Uno o más estudiantes seleccionados no existen en el sistema.');
-    }
-    if (indicesToUpdate.length === 0) {
-      throw new Error('No hay estudiantes válidos para promover.');
-    }
-
     const promotedIds: number[] = [];
     for (const idx of indicesToUpdate) {
       const current = db.estudiantes[idx];
@@ -3644,6 +3832,35 @@ export async function promoverEstudiantesMasivo(
       ? 'EGRESADO (Culminación de Estudios)'
       : `${destinoAno!.nombreNivel} — Sección "${destinoSeccion!.nombreSeccion}"`;
 
+    const seccionOrigenNombre = origenSeccion
+      ? origenSeccion.nombreSeccion
+      : 'Sin sección asignada';
+
+    appendAuditLogInMemory(db, {
+      idUsuario: authorInfo?.idUsuario ?? null,
+      emailOCedula: authorInfo?.emailOCedula ?? null,
+      rol: authorInfo?.rol ?? null,
+      ipOrigen: authorInfo?.ipOrigen ?? null,
+      userAgent: authorInfo?.userAgent ?? null,
+      accion: 'PROMOCION_MASIVA_ESTUDIANTES',
+      entidad: 'estudiantes',
+      idEntidad: String(payload.anioDestinoId),
+      detalles: {
+        cicloLectivo: cicloActual,
+        anioOrigenId: origenAno.idAno,
+        anioOrigenNombre: origenAno.nombreNivel,
+        seccionOrigenId: origenSeccion ? origenSeccion.idSeccion : null,
+        seccionOrigenNombre: origenSeccion ? origenSeccion.nombreSeccion : null,
+        anioDestinoId: payload.anioDestinoId,
+        seccionDestinoId: destinoSeccion ? destinoSeccion.idSeccion : null,
+        destinoLabel,
+        promovidosCount: promotedIds.length,
+        estudiantesIds: promotedIds,
+        confirmarDoble: Boolean(payload.confirmarDoble),
+        advertenciasAplicadas: warnings,
+      },
+    });
+
     return {
       success: true,
       promovidosCount: promotedIds.length,
@@ -3652,11 +3869,11 @@ export async function promoverEstudiantesMasivo(
       estudiantesPromovidos: promotedIds,
       cicloLectivo: cicloActual,
       anioOrigenNombre: origenAno.nombreNivel,
-      seccionOrigenNombre: origenSeccion.nombreSeccion,
+      seccionOrigenNombre,
       advertenciasAplicadas: warnings,
       message: isEgreso
-        ? `${promotedIds.length} estudiante(s) de ${origenAno.nombreNivel} Sección "${origenSeccion.nombreSeccion}" promovido(s) a estado EGRESADO preservando su historial académico.`
-        : `${promotedIds.length} estudiante(s) de ${origenAno.nombreNivel} Sección "${origenSeccion.nombreSeccion}" promovido(s) exitosamente a ${destinoLabel}.`,
+        ? `${promotedIds.length} estudiante(s) de ${origenAno.nombreNivel} (${origenSecDesc}) promovido(s) a estado EGRESADO preservando su historial académico.`
+        : `${promotedIds.length} estudiante(s) de ${origenAno.nombreNivel} (${origenSecDesc}) promovido(s) exitosamente a ${destinoLabel}.`,
     };
   });
 }
@@ -4112,6 +4329,10 @@ export async function registrarAsistenciaBatch(
   }
 ): Promise<RegistrarAsistenciaBatchResult> {
   return withWriteLock((db) => {
+    if (!getActiveLapsoInMemory(db)) {
+      throw new NoActiveLapsoError(NO_ACTIVE_LAPSO_ATTENDANCE_ERROR);
+    }
+
     const holidayCheck = evaluateDiaNoLaborable(db.diasNoLaborables, fecha);
     if (holidayCheck.esNoLaborable) {
       throw new Error(`Sin actividades escolares: ${holidayCheck.motivo}`);
@@ -4372,6 +4593,10 @@ export async function updateAsistenciaJustificacion(
   }
 ): Promise<{ registro: RegistroAsistencia; previousEstado: EstadoAsistencia } | null> {
   return withWriteLock((db) => {
+    if (!getActiveLapsoInMemory(db)) {
+      throw new NoActiveLapsoError(NO_ACTIVE_LAPSO_ATTENDANCE_ERROR);
+    }
+
     const idx = db.asistencia.findIndex((a) => a.idAsistencia === Number(idAsistencia));
     if (idx === -1) return null;
 
@@ -6716,6 +6941,10 @@ export async function notificarHoraLibreInDb(params: {
   actorNombre: string;
 }) {
   return withWriteLock((db) => {
+    if (!getActiveLapsoInMemory(db)) {
+      throw new NoActiveLapsoError(NO_ACTIVE_LAPSO_NOTIFICATION_ERROR);
+    }
+
     const idAno = Number(params.idAno);
     const idSeccion = Number(params.idSeccion);
     const idMateria = Number(params.idMateria);

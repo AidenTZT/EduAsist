@@ -937,23 +937,48 @@ export const auditLogsQuerySchema = z
 
 export const promoverEstudiantesSchema = z
   .object({
-    anioOrigenId: z.coerce.number().int().positive('Debe seleccionar el año escolar de origen.'),
-    seccionOrigenId: z.coerce
+    anioOrigenId: z.coerce
       .number()
-      .int()
-      .positive('Debe seleccionar estrictamente una única sección de origen (no se permite promover múltiples secciones a la vez).'),
+      .int('ID de año escolar de origen inválido.')
+      .refine(Number.isSafeInteger, 'ID de año escolar de origen fuera de rango.')
+      .positive('Debe seleccionar el año escolar de origen.'),
+    seccionOrigenId: z.union([
+      z.null(),
+      z.coerce
+        .number()
+        .int('ID de sección de origen inválido.')
+        .refine(Number.isSafeInteger, 'ID de sección de origen fuera de rango.')
+        .positive('Debe seleccionar estrictamente una única sección de origen (no se permite promover múltiples secciones a la vez).'),
+    ]),
     anioDestinoId: z.union([
       z.literal('EGRESADO'),
-      z.coerce.number().int().positive('Debe seleccionar un año destino válido o EGRESADO.'),
+      z.coerce
+        .number()
+        .int('ID de año destino inválido.')
+        .refine(Number.isSafeInteger, 'ID de año destino fuera de rango.')
+        .positive('Debe seleccionar un año destino válido o EGRESADO.'),
     ]),
     seccionDestinoId: z.preprocess(
       (v) => (v === '' || v === null || v === undefined || Number(v) === 0 ? null : Number(v)),
-      z.number().int().positive().nullable().optional()
+      z
+        .number()
+        .int('ID de sección destino inválido.')
+        .refine(Number.isSafeInteger, 'ID de sección destino fuera de rango.')
+        .positive()
+        .nullable()
+        .optional()
     ),
     estudiantesIds: z
-      .array(z.coerce.number().int().positive('ID de estudiante inválido.'))
-      .min(1, 'Debe seleccionar al menos un estudiante para ejecutar la promoción.'),
-    confirmarDoble: z.boolean().optional(),
+      .array(
+        z.coerce
+          .number()
+          .int('ID de estudiante inválido.')
+          .refine(Number.isSafeInteger, 'ID de estudiante fuera de rango.')
+          .positive('ID de estudiante inválido.')
+      )
+      .min(1, 'Debe seleccionar al menos un estudiante para ejecutar la promoción.')
+      .max(500, 'No se pueden promover más de 500 estudiantes en un solo lote.'),
+    confirmarDoble: z.boolean().optional().default(false),
   })
   .refine(
     (data) => {

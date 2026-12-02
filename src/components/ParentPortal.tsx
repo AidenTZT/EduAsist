@@ -39,6 +39,7 @@ import {
   CheckCheck,
   AlertTriangle,
   Archive,
+  Info,
 } from 'lucide-react';
 import type {
   Representante,
@@ -1459,22 +1460,32 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
   return (
     <div className="space-y-6">
       {/* Institutional Academic Year & Attendance Banner */}
-      <div className="bg-linear-to-r from-emerald-600 via-teal-600 to-indigo-700 text-white p-4 sm:p-5 rounded-3xl shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      <div
+        className={`text-white p-4 sm:p-5 rounded-3xl shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+          activeLapso
+            ? 'bg-linear-to-r from-emerald-600 via-teal-600 to-indigo-700'
+            : 'bg-linear-to-r from-amber-600 via-amber-700 to-slate-800'
+        }`}
+      >
         <div className="flex items-center space-x-3">
           <div className="w-10 h-10 rounded-2xl bg-white/20 backdrop-blur-md flex items-center justify-center shrink-0">
-            <CalendarCheck className="w-5 h-5 text-amber-300" />
+            <CalendarCheck className="w-5 h-5 text-amber-200" />
           </div>
           <div>
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-[11px] font-bold uppercase tracking-wider bg-white/20 px-2 py-0.5 rounded-full">
-                Período Académico Vigente
+                {activeLapso ? 'Período Académico Vigente' : 'Período de Vacaciones / Receso Escolar'}
               </span>
-              <span className="text-xs font-semibold text-emerald-100">
+              <span className="text-xs font-semibold text-white/90">
                 Año Lectivo {portalData?.configuracion.anoLectivo || '2025 - 2026'}
               </span>
-              {activeLapso && (
+              {activeLapso ? (
                 <span className="text-[11px] font-bold bg-amber-400/25 text-amber-100 px-2 py-0.5 rounded-full border border-amber-200/30">
                   {activeLapso.nombre}
+                </span>
+              ) : (
+                <span className="text-[11px] font-bold bg-black/25 text-amber-100 px-2 py-0.5 rounded-full border border-white/25">
+                  Sin lapso activo
                 </span>
               )}
             </div>
@@ -1485,12 +1496,28 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
         </div>
 
         <div className="text-left sm:text-right">
-          <p className="text-[11px] text-emerald-100 font-medium">Plantel Oficial</p>
+          <p className="text-[11px] text-white/80 font-medium">Plantel Oficial</p>
           <p className="text-xs font-bold truncate max-w-xs sm:max-w-md">
             {portalData?.configuracion.nombreInstitucion || 'Liceo Nacional Bolivariano'}
           </p>
         </div>
       </div>
+
+      {portalData && !activeLapso && (
+        <div className="p-4 rounded-2xl bg-amber-50/90 dark:bg-amber-950/35 border border-amber-200 dark:border-amber-800/80 text-amber-950 dark:text-amber-200 flex items-start gap-3">
+          <div className="p-2 rounded-xl bg-amber-100 dark:bg-amber-900/60 text-amber-700 dark:text-amber-300 shrink-0">
+            <Info className="w-5 h-5" />
+          </div>
+          <div className="space-y-0.5 text-xs">
+            <p className="font-extrabold">
+              Actividades académicas en pausa (Vacaciones o Receso Escolar)
+            </p>
+            <p className="text-amber-800/95 dark:text-amber-300/90 leading-relaxed">
+              No hay un lapso escolar activo actualmente. El registro de asistencia y el envío de notificaciones (clases, horas libres, recesos y salidas) permanecen pausados hasta el inicio del próximo lapso o año escolar. Puede seguir consultando su historial y reportes PDF anteriores.
+            </p>
+          </div>
+        </div>
+      )}
 
       {/* Representative Profile Header */}
       <div className="bg-white dark:bg-[#121212] p-5 sm:p-6 rounded-3xl border border-slate-200 dark:border-[#27272A] shadow-xs">

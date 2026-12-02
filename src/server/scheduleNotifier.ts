@@ -116,6 +116,11 @@ export async function triggerMilestonePush(
   duracionMs: number;
   message: string;
 }> {
+  const activeLapso = await db.getActiveLapso();
+  if (!activeLapso) {
+    throw new db.NoActiveLapsoError(db.NO_ACTIVE_LAPSO_NOTIFICATION_ERROR);
+  }
+
   const clock = getSchoolClockInTimezone();
   const [config, targets] = await Promise.all([
     db.getConfiguracion(),
@@ -264,6 +269,11 @@ export async function enqueueManualMilestonePush(
   expiredRemoved: number;
   message: string;
 }> {
+  const activeLapso = await db.getActiveLapso();
+  if (!activeLapso) {
+    throw new db.NoActiveLapsoError(db.NO_ACTIVE_LAPSO_NOTIFICATION_ERROR);
+  }
+
   const clock = getSchoolClockInTimezone();
   const targets = await db.getMilestonePushTargets();
 
@@ -322,6 +332,8 @@ export async function recordSalidaInboxNotifications(
   clock: { dateYmd: string; timeHHMM: string }
 ): Promise<void> {
   if (!payload.targets.length) return;
+  const activeLapso = await db.getActiveLapso();
+  if (!activeLapso) return;
   try {
     await db.createNotificacionesRepresentanteBatch(
       payload.targets.map((target) => {
@@ -360,6 +372,11 @@ export async function executeSalidaPushNotification(
   preloadedPayload?: Awaited<ReturnType<typeof db.getSalidasPushDispatchPayload>>,
   skipInboxPersist: boolean = false
 ) {
+  const activeLapso = await db.getActiveLapso();
+  if (!activeLapso) {
+    throw new db.NoActiveLapsoError(db.NO_ACTIVE_LAPSO_NOTIFICATION_ERROR);
+  }
+
   const clock = clockOverride || getSchoolClockInTimezone();
   const payload = preloadedPayload || (await db.getSalidasPushDispatchPayload(idSalida));
 
@@ -422,6 +439,7 @@ export async function executeSalidaPushNotification(
 
 let isCheckingMilestones = false;
 let schedulerStarted = false;
+let lastVacationSkipLogDate: string | null = null;
 
 export async function checkAndDispatchDailyMilestones(): Promise<void> {
   if (isCheckingMilestones) return;
@@ -430,6 +448,17 @@ export async function checkAndDispatchDailyMilestones(): Promise<void> {
   try {
     const clock = getSchoolClockInTimezone();
     if (clock.isWeekend) return;
+
+    const activeLapso = await db.getActiveLapso();
+    if (!activeLapso) {
+      if (lastVacationSkipLogDate !== clock.dateYmd) {
+        lastVacationSkipLogDate = clock.dateYmd;
+        console.log(
+          `[ScheduleNotifier] Período de vacaciones o receso escolar (${clock.dateYmd}): sin lapso activo. Notificaciones automáticas pausadas.`
+        );
+      }
+      return;
+    }
 
     const nonWorkingCheck = await db.verificarDiaNoLaborable(clock.dateYmd);
     if (nonWorkingCheck.esNoLaborable) return;
