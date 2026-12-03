@@ -15,6 +15,7 @@ import {
   ChevronLeft,
   ChevronRight,
   X,
+  FileDown,
 } from 'lucide-react';
 import type {
   Usuario,
@@ -24,9 +25,12 @@ import type {
 } from '../types.ts';
 import {
   fetchResumenesAsistencia,
+  fetchConfiguracion,
   ejecutarCierreAnioEscolar,
   limpiarDatosAntiguos,
 } from '../lib/api.ts';
+import { generateConsolidatedSummariesPDF } from '../lib/pdfGenerator.ts';
+import { resolveUserCargo } from '../lib/utils.ts';
 import { ReloadTableButton } from './ReloadTableButton.tsx';
 
 interface DataLifecycleManagerProps {
@@ -173,6 +177,7 @@ export const DataLifecycleManager: React.FC<DataLifecycleManagerProps> = ({
   // =========================================================================
   const [resumenes, setResumenes] = useState<ResumenAsistenciaConsolidado[]>([]);
   const [loadingResumenes, setLoadingResumenes] = useState<boolean>(false);
+  const [exportingResumenesPDF, setExportingResumenesPDF] = useState<boolean>(false);
   const [resumenSearch, setResumenSearch] = useState<string>('');
   const [resumenAnioFilter, setResumenAnioFilter] = useState<string>('');
   const [resumenPage, setResumenPage] = useState<number>(1);
@@ -467,6 +472,39 @@ export const DataLifecycleManager: React.FC<DataLifecycleManagerProps> = ({
   useEffect(() => {
     setResumenPage(1);
   }, [resumenSearch, resumenAnioFilter]);
+
+  const handleExportResumenesPDF = async () => {
+    if (filteredResumenes.length === 0) return;
+    setExportingResumenesPDF(true);
+    try {
+      const cfg = await fetchConfiguracion().catch(() => ({
+        nombreInstitucion: undefined,
+        anoLectivo: undefined,
+      }));
+      generateConsolidatedSummariesPDF({
+        resumenes: filteredResumenes,
+        anioFiltroLabel: resumenAnioFilter || 'Todos los Años',
+        busquedaFiltro: resumenSearch.trim() || undefined,
+        generadoPor: {
+          nombre: currentUser ? `${currentUser.nombre} ${currentUser.apellidos}` : 'Dirección General',
+          rol: currentUser
+            ? resolveUserCargo(currentUser.cargo, currentUser.rol)
+            : 'Director',
+        },
+        config: {
+          nombrePlantel: cfg.nombreInstitucion,
+          anoLectivo: cfg.anoLectivo,
+        },
+      });
+    } catch (err: any) {
+      setFeedback({
+        type: 'error',
+        text: err?.message || 'No se pudo generar el PDF de Resúmenes Consolidados Históricos.',
+      });
+    } finally {
+      setExportingResumenesPDF(false);
+    }
+  };
 
   if (!isDirector) {
     return (
@@ -1115,6 +1153,17 @@ export const DataLifecycleManager: React.FC<DataLifecycleManagerProps> = ({
                 </option>
               ))}
             </select>
+
+            <button
+              type="button"
+              onClick={handleExportResumenesPDF}
+              disabled={exportingResumenesPDF || filteredResumenes.length === 0}
+              className="px-3.5 py-1.5 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap"
+              title="Exportar los resúmenes consolidados filtrados en formato PDF"
+            >
+              <FileDown className="w-3.5 h-3.5 shrink-0" />
+              <span>{exportingResumenesPDF ? 'Generando PDF...' : 'Exportar PDF'}</span>
+            </button>
 
             <ReloadTableButton
               onReload={async () => {

@@ -57,7 +57,10 @@ import {
   getLocalTodayDateString,
   resolveUserCargo,
 } from '../lib/utils.ts';
-import { generateGeneralAttendancePDF } from '../lib/pdfGenerator.ts';
+import {
+  generateGeneralAttendancePDF,
+  generateConsolidatedSummariesPDF,
+} from '../lib/pdfGenerator.ts';
 import { ReloadTableButton } from './ReloadTableButton.tsx';
 
 interface AttendanceAuditProps {
@@ -356,6 +359,7 @@ export const AttendanceAudit: React.FC<AttendanceAuditProps> = ({
   const [reloadingData, setReloadingData] = useState<boolean>(false);
   const [resumenesHistoricos, setResumenesHistoricos] = useState<ResumenAsistenciaConsolidado[]>([]);
   const [loadingResumenes, setLoadingResumenes] = useState<boolean>(false);
+  const [exportingResumenesPDF, setExportingResumenesPDF] = useState<boolean>(false);
   const attendanceSeqRef = useRef<number>(0);
   const logsSeqRef = useRef<number>(0);
   const resumenesSeqRef = useRef<number>(0);
@@ -775,6 +779,37 @@ export const AttendanceAudit: React.FC<AttendanceAuditProps> = ({
       });
     } finally {
       setExportingPDF(false);
+    }
+  };
+
+  const handleExportResumenesPDF = (filteredList: ResumenAsistenciaConsolidado[]) => {
+    if (filteredList.length === 0) return;
+    setExportingResumenesPDF(true);
+    try {
+      const anoObj = anos.find((a) => a.idAno === selectedAnoId);
+      generateConsolidatedSummariesPDF({
+        resumenes: filteredList,
+        anioFiltroLabel: anoObj ? anoObj.nombreNivel : 'Todos los Años Escolares',
+        busquedaFiltro: debouncedSearch.trim() || undefined,
+        generadoPor: {
+          nombre: currentUser ? `${currentUser.nombre} ${currentUser.apellidos}` : 'Dirección General',
+          rol: currentUser
+            ? resolveUserCargo(currentUser.cargo, currentUser.rol)
+            : 'Director General',
+        },
+        config: {
+          nombrePlantel: instConfig.nombrePlantel,
+          anoLectivo: instConfig.anoLectivo,
+        },
+      });
+    } catch (err: any) {
+      console.error('Error al generar PDF de Resúmenes Históricos:', err);
+      setActionFeedback({
+        type: 'error',
+        text: err?.message || 'No se pudo generar el reporte PDF de resúmenes históricos.',
+      });
+    } finally {
+      setExportingResumenesPDF(false);
     }
   };
 
@@ -1605,11 +1640,25 @@ export const AttendanceAudit: React.FC<AttendanceAuditProps> = ({
                       </p>
                     </div>
                   </div>
-                  {loadingResumenes && (
-                    <span className="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400">
-                      Actualizando resúmenes...
-                    </span>
-                  )}
+                  <div className="flex items-center gap-2">
+                    {loadingResumenes && (
+                      <span className="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400">
+                        Actualizando resúmenes...
+                      </span>
+                    )}
+                    {filteredResumenes.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => handleExportResumenesPDF(filteredResumenes)}
+                        disabled={exportingResumenesPDF}
+                        className="px-3 py-1.5 rounded-xl text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white shadow-xs flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                        title="Exportar resúmenes históricos compactados a PDF"
+                      >
+                        <FileDown className="w-3.5 h-3.5 shrink-0" />
+                        <span>{exportingResumenesPDF ? 'Generando PDF...' : 'Exportar PDF'}</span>
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 {filteredResumenes.length > 0 && (

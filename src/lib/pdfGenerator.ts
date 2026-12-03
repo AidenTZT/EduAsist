@@ -5,8 +5,9 @@ import type {
   Estudiante,
   Representante,
   LapsoBreakdownStats,
+  ResumenAsistenciaConsolidado,
 } from '../types.ts';
-import { formatCedula, formatDateEs, formatTime } from './utils.ts';
+import { formatCedula, formatDateEs, formatTime, getLocalTodayDateString } from './utils.ts';
 
 interface InstitutionHeaderConfig {
   nombrePlantel?: string;
@@ -646,6 +647,282 @@ export function generateStudentAttendancePDF(params: StudentAttendanceReportPara
   doc.text('Notificación Recibida', line2X + lineWidth / 2, finalY + 7.5, { align: 'center' });
 
   const safeFilename = `Asistencia_${params.estudiante.cedula}_${params.estudiante.apellidos}.pdf`
+    .replace(/\s+/g, '_')
+    .replace(/[^a-zA-Z0-9_\-\.]/g, '');
+  doc.save(safeFilename);
+}
+
+/**
+ * 3. REPORTE DE RESÚMENES CONSOLIDADOS HISTÓRICOS (CIERRE DE AÑO / AUDITORÍA)
+ */
+export interface ConsolidatedSummariesReportParams {
+  resumenes: ResumenAsistenciaConsolidado[];
+  anioFiltroLabel?: string;
+  busquedaFiltro?: string;
+  generadoPor: {
+    nombre: string;
+    rol: string;
+  };
+  config?: InstitutionHeaderConfig;
+}
+
+export function generateConsolidatedSummariesPDF(
+  params: ConsolidatedSummariesReportParams
+): void {
+  const doc = new jsPDF({
+    orientation: 'landscape',
+    unit: 'mm',
+    format: 'letter',
+  });
+
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const pageHeight = doc.internal.pageSize.getHeight();
+
+  const anioSubtitle = params.anioFiltroLabel || 'Todos los Años Lectivos';
+  const startY = drawInstitutionalLetterhead(
+    doc,
+    'Resúmenes Consolidados Históricos de Asistencia',
+    `Archivo Histórico Compactado • ${anioSubtitle}`,
+    params.config
+  );
+
+  // Bloque de Metadatos y Filtros Aplicados
+  doc.setFillColor(248, 250, 252);
+  doc.setDrawColor(226, 232, 240);
+  doc.roundedRect(14, startY + 2, pageWidth - 28, 20, 2, 2, 'FD');
+
+  doc.setFontSize(8);
+  doc.setFont('helvetica', 'bold');
+  doc.setTextColor(30, 41, 59);
+
+  doc.text('AÑO LECTIVO FILTRADO:', 18, startY + 8);
+  doc.setFont('helvetica', 'normal');
+  doc.text(anioSubtitle, 58, startY + 8);
+
+  doc.setFont('helvetica', 'bold');
+  doc.text('FILTRO DE BÚSQUEDA:', 18, startY + 13.5);
+  doc.setFont('helvetica', 'normal');
+  doc.text(params.busquedaFiltro?.trim() || 'Sin filtro de texto (todos los estudiantes)', 58, startY + 13.5);
+
+  doc.setFont('helvetica', 'bold');
+  doc.text('RESÚMENES INCLUIDOS:', 18, startY + 19);
+  doc.setFont('helvetica', 'normal');
+  doc.text(`${params.resumenes.length} registros consolidados`, 58, startY + 19);
+
+  const rightColX = pageWidth / 2 + 12;
+  doc.setFont('helvetica', 'bold');
+  doc.text('EMITIDO POR:', rightColX, startY + 8);
+  doc.setFont('helvetica', 'normal');
+  doc.text(
+    `${params.generadoPor.nombre} (${params.generadoPor.rol.toUpperCase()})`,
+    rightColX + 27,
+    startY + 8
+  );
+
+  doc.setFont('helvetica', 'bold');
+  doc.text('FECHA DE EMISIÓN:', rightColX, startY + 13.5);
+  doc.setFont('helvetica', 'normal');
+  doc.text(
+    new Date().toLocaleDateString('es-VE', { timeZone: 'America/Caracas' }) +
+      ' ' +
+      new Date().toLocaleTimeString('es-VE', { timeZone: 'America/Caracas' }),
+    rightColX + 33,
+    startY + 13.5
+  );
+
+  // KPIs Globales de los Resúmenes Filtrados
+  const totalResumenes = params.resumenes.length;
+  const totalRegistros = params.resumenes.reduce((acc, r) => acc + (r.totalRegistros || 0), 0);
+  const totalPresentes = params.resumenes.reduce((acc, r) => acc + (r.presentes || 0), 0);
+  const totalTardes = params.resumenes.reduce((acc, r) => acc + (r.tardes || 0), 0);
+  const totalAusentes = params.resumenes.reduce((acc, r) => acc + (r.ausentes || 0), 0);
+  const totalJustifYRep = params.resumenes.reduce(
+    (acc, r) => acc + (r.justificados || 0) + (r.reposoMedico || 0),
+    0
+  );
+  const promedioAsistencia =
+    totalRegistros > 0
+      ? (((totalPresentes + totalTardes + totalJustifYRep) / totalRegistros) * 100).toFixed(1)
+      : '0.0';
+
+  const kpiY = startY + 25;
+  const boxWidth = (pageWidth - 28 - 12) / 5;
+  const kpis = [
+    { label: 'TOTAL RESÚMENES', val: String(totalResumenes), color: [71, 85, 105] },
+    { label: 'ASISTENCIAS COMPACTADAS', val: String(totalRegistros), color: [15, 23, 42] },
+    { label: 'PRESENTES', val: String(totalPresentes), color: [16, 185, 129] },
+    { label: 'INASISTENCIAS', val: String(totalAusentes), color: [239, 68, 68] },
+    { label: '% ASIST. GLOBAL', val: `${promedioAsistencia}%`, color: [99, 102, 241] },
+  ];
+
+  kpis.forEach((kpi, idx) => {
+    const x = 14 + idx * (boxWidth + 3);
+    doc.setFillColor(255, 255, 255);
+    doc.setDrawColor(226, 232, 240);
+    doc.roundedRect(x, kpiY, boxWidth, 13, 1.5, 1.5, 'FD');
+
+    doc.setFontSize(6.5);
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(kpi.color[0], kpi.color[1], kpi.color[2]);
+    doc.text(kpi.label, x + boxWidth / 2, kpiY + 4.5, { align: 'center' });
+
+    doc.setFontSize(10);
+    doc.text(kpi.val, x + boxWidth / 2, kpiY + 10.5, { align: 'center' });
+  });
+
+  // Tabla Consolidada
+  const tableRows = params.resumenes.map((r, idx) => {
+    const anioNivel = r.nombreNivel ? `${r.anioLectivo} • ${r.nombreNivel}` : r.anioLectivo;
+    const justifRep = (r.justificados || 0) + (r.reposoMedico || 0);
+    const fechaComp = r.fechaCompactacion
+      ? formatDateEs(r.fechaCompactacion.slice(0, 10))
+      : '--';
+
+    return [
+      String(idx + 1),
+      r.estudianteCedula ? formatCedula(r.estudianteCedula) : `ID ${r.estudianteId}`,
+      r.estudianteNombre || `Estudiante #${r.estudianteId}`,
+      r.estadoAcademico || 'ACTIVO',
+      anioNivel,
+      r.lapsoNombre || 'Consolidado anual',
+      String(r.presentes ?? 0),
+      String(r.tardes ?? 0),
+      String(r.ausentes ?? 0),
+      String(justifRep),
+      String(r.totalRegistros ?? 0),
+      `${Number(r.porcentajeAsistencia ?? 0).toFixed(1)}%`,
+      fechaComp,
+    ];
+  });
+
+  autoTable(doc, {
+    startY: kpiY + 16,
+    head: [
+      [
+        'N°',
+        'CÉDULA',
+        'ESTUDIANTE',
+        'ESTADO',
+        'AÑO LECTIVO / NIVEL',
+        'LAPSO',
+        'PRES.',
+        'TARD.',
+        'AUS.',
+        'JUST./REP.',
+        'TOTAL',
+        '% ASIST.',
+        'COMPACTADO',
+      ],
+    ],
+    body: tableRows,
+    theme: 'grid',
+    headStyles: {
+      fillColor: [5, 150, 105],
+      textColor: [255, 255, 255],
+      fontSize: 7,
+      fontStyle: 'bold',
+      halign: 'center',
+    },
+    styles: {
+      fontSize: 7,
+      cellPadding: 1.8,
+      textColor: [30, 41, 59],
+      valign: 'middle',
+    },
+    alternateRowStyles: {
+      fillColor: [248, 250, 252],
+    },
+    columnStyles: {
+      0: { halign: 'center', cellWidth: 9 },
+      1: { halign: 'center', cellWidth: 23, font: 'courier' },
+      2: { halign: 'left', cellWidth: 45, fontStyle: 'bold' },
+      3: { halign: 'center', cellWidth: 18, fontStyle: 'bold' },
+      4: { halign: 'left', cellWidth: 28 },
+      5: { halign: 'left', cellWidth: 27 },
+      6: { halign: 'center', cellWidth: 12, textColor: [16, 185, 129], fontStyle: 'bold' },
+      7: { halign: 'center', cellWidth: 12, textColor: [217, 119, 6], fontStyle: 'bold' },
+      8: { halign: 'center', cellWidth: 12, textColor: [239, 68, 68], fontStyle: 'bold' },
+      9: { halign: 'center', cellWidth: 16, textColor: [79, 70, 229], fontStyle: 'bold' },
+      10: { halign: 'center', cellWidth: 12, fontStyle: 'bold' },
+      11: { halign: 'center', cellWidth: 15, fontStyle: 'bold' },
+      12: { halign: 'center', cellWidth: 22, font: 'courier' },
+    },
+    didParseCell: (data) => {
+      if (data.section === 'body' && data.column.index === 3) {
+        const val = String(data.cell.raw).toUpperCase();
+        if (val === 'EGRESADO') {
+          data.cell.styles.textColor = [5, 150, 105];
+        } else if (val === 'RETIRADO') {
+          data.cell.styles.textColor = [217, 119, 6];
+        } else {
+          data.cell.styles.textColor = [71, 85, 105];
+        }
+      }
+      if (data.section === 'body' && data.column.index === 11) {
+        const pct = parseFloat(String(data.cell.raw).replace('%', ''));
+        if (Number.isFinite(pct)) {
+          if (pct >= 85) {
+            data.cell.styles.textColor = [16, 185, 129];
+          } else if (pct >= 70) {
+            data.cell.styles.textColor = [217, 119, 6];
+          } else {
+            data.cell.styles.textColor = [239, 68, 68];
+          }
+        }
+      }
+    },
+    margin: { left: 14, right: 14, bottom: 32 },
+  });
+
+  // Firmas Institucionales al final del reporte
+  const lastAutoY = (doc as any).lastAutoTable?.finalY ?? 100;
+  let finalY: number;
+  if (lastAutoY > pageHeight - 36) {
+    doc.addPage();
+    finalY = 30;
+  } else {
+    finalY = Math.max(lastAutoY + 14, pageHeight - 28);
+  }
+
+  doc.setDrawColor(148, 163, 184);
+  doc.setLineWidth(0.5);
+
+  const line1X = 32;
+  const lineWidth = 68;
+  doc.line(line1X, finalY, line1X + lineWidth, finalY);
+  doc.setFontSize(7.5);
+  doc.setFont('helvetica', 'bold');
+  doc.setTextColor(30, 41, 59);
+  doc.text('DIRECCIÓN GENERAL DEL PLANTEL', line1X + lineWidth / 2, finalY + 4, { align: 'center' });
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(6.5);
+  doc.setTextColor(100, 116, 139);
+  doc.text('Firma y Sello Oficial', line1X + lineWidth / 2, finalY + 7.5, { align: 'center' });
+
+  const line2X = pageWidth - 32 - lineWidth;
+  doc.line(line2X, finalY, line2X + lineWidth, finalY);
+  doc.setFontSize(7.5);
+  doc.setFont('helvetica', 'bold');
+  doc.setTextColor(30, 41, 59);
+  doc.text('COORDINACIÓN CONTROL DE ESTUDIOS', line2X + lineWidth / 2, finalY + 4, { align: 'center' });
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(6.5);
+  doc.setTextColor(100, 116, 139);
+  doc.text('Validación de Archivo Histórico', line2X + lineWidth / 2, finalY + 7.5, { align: 'center' });
+
+  // Numeración de páginas
+  const totalPages = doc.getNumberOfPages();
+  for (let i = 1; i <= totalPages; i++) {
+    doc.setPage(i);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7);
+    doc.setTextColor(100, 116, 139);
+    doc.text(`Página ${i} de ${totalPages}`, pageWidth - 14, pageHeight - 8, { align: 'right' });
+  }
+
+  const today = getLocalTodayDateString();
+  const safeAnio = (params.anioFiltroLabel || 'Todos').replace(/\s+/g, '_');
+  const safeFilename = `Resumenes_Consolidados_Historicos_${safeAnio}_${today}.pdf`
     .replace(/\s+/g, '_')
     .replace(/[^a-zA-Z0-9_\-\.]/g, '');
   doc.save(safeFilename);
