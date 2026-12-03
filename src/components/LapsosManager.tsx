@@ -176,6 +176,21 @@ export const LapsosManager: React.FC<LapsosManagerProps> = ({
     loadData(false);
   }, [canManage]);
 
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (modalOpen && !saving) {
+        setModalOpen(false);
+      } else if (confirmCloseLapso && !closingId) {
+        setConfirmCloseLapso(null);
+      }
+    };
+    if (modalOpen || confirmCloseLapso) {
+      document.addEventListener('keydown', onKeyDown);
+      return () => document.removeEventListener('keydown', onKeyDown);
+    }
+  }, [modalOpen, saving, confirmCloseLapso, closingId]);
+
   const activeLapso = useMemo(
     () => lapsos.find((l) => l.activo) || null,
     [lapsos]
@@ -704,7 +719,8 @@ export const LapsosManager: React.FC<LapsosManagerProps> = ({
                         <button
                           type="button"
                           onClick={() => openEditModal(lapso)}
-                          className="p-1.5 rounded-lg text-slate-500 dark:text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/50 transition-colors cursor-pointer"
+                          aria-label={`Editar ${lapso.nombre}`}
+                          className="p-2 rounded-lg text-slate-500 dark:text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/50 transition-colors cursor-pointer"
                           title="Editar fechas o nombre del lapso"
                         >
                           <Edit2 className="w-4 h-4" />
@@ -732,7 +748,8 @@ export const LapsosManager: React.FC<LapsosManagerProps> = ({
                           <button
                             type="button"
                             onClick={() => setConfirmDeleteId(lapso.id)}
-                            className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/50 transition-colors cursor-pointer"
+                            aria-label={`Eliminar ${lapso.nombre}`}
+                            className="p-2 rounded-lg text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/50 transition-colors cursor-pointer"
                             title="Eliminar lapso"
                           >
                             <Trash2 className="w-4 h-4" />
@@ -752,10 +769,13 @@ export const LapsosManager: React.FC<LapsosManagerProps> = ({
       {modalOpen && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="lapso-modal-title"
           onClick={() => !saving && setModalOpen(false)}
         >
           <div
-            className="bg-white dark:bg-[#121212] rounded-3xl max-w-lg w-full border border-slate-200 dark:border-[#27272A] p-6 shadow-2xl space-y-5"
+            className="bg-white dark:bg-[#121212] rounded-3xl max-w-lg w-full max-h-[90vh] overflow-y-auto border border-slate-200 dark:border-[#27272A] p-6 shadow-2xl space-y-5"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-[#27272A]">
@@ -764,7 +784,7 @@ export const LapsosManager: React.FC<LapsosManagerProps> = ({
                   <CalendarRange className="w-5 h-5" />
                 </div>
                 <div>
-                  <h3 className="font-bold text-base text-slate-900 dark:text-[#F4F4F5]">
+                  <h3 id="lapso-modal-title" className="font-bold text-base text-slate-900 dark:text-[#F4F4F5]">
                     {editingLapso ? `Editar ${editingLapso.nombre}` : 'Nuevo Lapso Escolar'}
                   </h3>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
@@ -775,7 +795,8 @@ export const LapsosManager: React.FC<LapsosManagerProps> = ({
               <button
                 type="button"
                 onClick={() => !saving && setModalOpen(false)}
-                className="p-1 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
+                aria-label="Cerrar modal"
+                className="p-2 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#181818] cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -925,10 +946,13 @@ export const LapsosManager: React.FC<LapsosManagerProps> = ({
       {confirmCloseLapso && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="lapso-close-modal-title"
           onClick={() => !closingId && setConfirmCloseLapso(null)}
         >
           <div
-            className="bg-white dark:bg-[#121212] rounded-3xl max-w-md w-full border border-slate-200 dark:border-[#27272A] p-6 shadow-2xl space-y-4"
+            className="bg-white dark:bg-[#121212] rounded-3xl max-w-md w-full max-h-[90vh] overflow-y-auto border border-slate-200 dark:border-[#27272A] p-6 shadow-2xl space-y-4"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-start justify-between gap-3">
@@ -937,7 +961,7 @@ export const LapsosManager: React.FC<LapsosManagerProps> = ({
                   <AlertTriangle className="w-5 h-5" />
                 </div>
                 <div>
-                  <h3 className="font-bold text-base text-slate-900 dark:text-[#F4F4F5]">
+                  <h3 id="lapso-close-modal-title" className="font-bold text-base text-slate-900 dark:text-[#F4F4F5]">
                     Confirmar Cierre de Lapso
                   </h3>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
@@ -948,7 +972,8 @@ export const LapsosManager: React.FC<LapsosManagerProps> = ({
               <button
                 type="button"
                 onClick={() => !closingId && setConfirmCloseLapso(null)}
-                className="p-1 rounded-lg text-slate-400 dark:text-zinc-500 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
+                aria-label="Cerrar modal"
+                className="p-2 rounded-lg text-slate-400 dark:text-zinc-500 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#181818] cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>

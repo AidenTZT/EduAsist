@@ -154,6 +154,15 @@ export const Navbar: React.FC<NavbarProps> = ({
     return () => clearInterval(interval);
   }, []);
 
+  useEffect(() => {
+    if (!mobileMenuOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMobileMenuOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [mobileMenuOpen]);
+
   const getRoleBadge = (rol: RolUsuario) => {
     switch (rol) {
       case 'director':
@@ -205,14 +214,17 @@ export const Navbar: React.FC<NavbarProps> = ({
           <div className="flex items-center space-x-2 sm:space-x-3 min-w-0">
             {/* Mobile menu trigger */}
             <button
+              type="button"
               onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
-              className="md:hidden p-1.5 sm:p-2 rounded-xl text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-[#181818] focus:outline-none transition-colors shrink-0"
+              className="md:hidden p-2 min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-[#181818] focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 transition-colors shrink-0 cursor-pointer"
               aria-label="Menú principal"
+              aria-expanded={mobileMenuOpen}
             >
               {mobileMenuOpen ? <X className="w-5 h-5 sm:w-6 sm:h-6" /> : <Menu className="w-5 h-5 sm:w-6 sm:h-6" />}
             </button>
 
             <button
+              type="button"
               onClick={() => {
                 // If staff is authenticated, clicking logo goes to default Horarios
                 if (activeUser) {
@@ -232,17 +244,11 @@ export const Navbar: React.FC<NavbarProps> = ({
               </div>
 
               <div className="min-w-0">
-                <div className="flex items-center space-x-1.5 sm:space-x-2">
-                  <span className="font-extrabold text-sm sm:text-lg tracking-tight text-slate-900 dark:text-[#F4F4F5] truncate">
-                    EduAsist <span className="hidden sm:inline text-indigo-600 dark:text-indigo-400 font-black">Escolar</span>
-                  </span>
-                  <span className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800">
-                    <Database className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
-                    Base de Datos
-                  </span>
-                </div>
+                <span className="block font-extrabold text-sm sm:text-lg tracking-tight text-slate-900 dark:text-[#F4F4F5] truncate">
+                  EduAsist <span className="hidden sm:inline text-indigo-600 dark:text-indigo-400 font-black">Escolar</span>
+                </span>
                 <p className="hidden sm:block text-[11px] text-slate-500 dark:text-slate-400 font-medium">
-                  Control de Asistencia & RBAC Multi-Rol
+                  Control de Asistencia Escolar
                 </p>
               </div>
             </button>
@@ -301,7 +307,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                           {activeUserCargo}
                         </span>
                         <span
-                          className={`inline-block px-1.5 py-0.2 rounded text-[9px] font-bold uppercase border ${
+                          className={`inline-block px-1.5 py-0.5 rounded text-[9px] font-bold uppercase border ${
                             currentRoleInfo?.bg
                           }`}
                           title={`Rol del sistema: ${currentRoleInfo?.label}`}
@@ -311,7 +317,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                       </>
                     ) : (
                       <span
-                        className={`inline-block px-1.5 py-0.2 rounded text-[10px] font-bold uppercase border ${
+                        className={`inline-block px-1.5 py-0.5 rounded text-[10px] font-bold uppercase border ${
                           currentRoleInfo?.bg
                         }`}
                         title={`Rol del sistema: ${currentRoleInfo?.label}`}
@@ -502,7 +508,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                       }`}
                     >
                       <Building className="w-4 h-4 text-purple-600 dark:text-purple-400 shrink-0" />
-                      <span>Niveles, Secciones, Materias & Suplencias</span>
+                      <span>Gestión Académica y Calendario</span>
                     </button>
                   )}
 
@@ -565,7 +571,7 @@ export const Navbar: React.FC<NavbarProps> = ({
 
       {/* Mobile Drawer / Collapsible Menu */}
       {mobileMenuOpen && (
-        <div className="md:hidden border-t border-slate-200 dark:border-[#27272A] bg-white dark:bg-[#121212] px-4 pt-3 pb-6 space-y-4 shadow-xl animate-in slide-in-from-top duration-200">
+        <div className="md:hidden border-t border-slate-200 dark:border-[#27272A] bg-white dark:bg-[#121212] px-4 pt-3 pb-6 space-y-4 shadow-xl max-h-[80vh] overflow-y-auto animate-in slide-in-from-top duration-200">
           {/* Portal Switcher in Mobile Drawer (ONLY VISIBLE IN LOGIN SCENARIO - DISAPPEARS COMPLETELY ONCE ANY USER IS AUTHENTICATED) */}
           {!isAnyUserAuthenticated && (
             <div className="flex bg-slate-100 dark:bg-[#181818] p-1 rounded-xl border border-slate-200/60 dark:border-[#27272A]">
@@ -613,7 +619,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                     {activeUserCargo}
                   </p>
                   <span
-                    className={`inline-block mt-0.5 px-1.5 py-0.2 rounded text-[9px] font-bold uppercase border ${
+                    className={`inline-block mt-0.5 px-1.5 py-0.5 rounded text-[9px] font-bold uppercase border ${
                       currentRoleInfo?.bg
                     }`}
                   >
@@ -726,7 +732,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                     }`}
                   >
                     <Building className="w-4 h-4 text-purple-600 dark:text-purple-400" />
-                    <span>Niveles, Secciones, Materias & Suplencias</span>
+                    <span>Gestión Académica y Calendario</span>
                   </button>
                 </>
               )}

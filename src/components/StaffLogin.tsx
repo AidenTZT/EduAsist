@@ -84,7 +84,7 @@ export const StaffLogin: React.FC<StaffLoginProps> = ({
             Acceso Personal Docente &amp; Directivo
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-            Ingrese con su usuario o correo institucional y contraseña registrados en la base de datos
+            Ingrese con su usuario o correo institucional y contraseña registrados en el plantel
           </p>
         </div>
 
@@ -220,12 +220,12 @@ export const StaffLogin: React.FC<StaffLoginProps> = ({
 
           <InstallPWAButton accent="indigo" />
 
-          <div className="flex items-center justify-between text-[11px] text-slate-400 dark:text-slate-500 pt-1">
+          <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400 pt-1">
             <span className="flex items-center gap-1">
               <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-              Autenticación Local Bcrypt + JWT
+              Acceso institucional seguro
             </span>
-            <span>Control RBAC Activo</span>
+            <span>Sesión protegida</span>
           </div>
         </div>
       </div>

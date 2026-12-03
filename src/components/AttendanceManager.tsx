@@ -102,7 +102,7 @@ export const AttendanceManager: React.FC<AttendanceManagerProps> = ({
     () => preselectedTarget?.fecha || getLocalTodayDateString()
   );
 
-  // Modo de vista persistente en localStorage (Tabla predeterminada)
+  // Modo de vista persistente en localStorage (Tarjetas en móvil por defecto, Tabla en escritorio)
   const [viewMode, setViewMode] = useState<AttendanceViewMode>(() => {
     try {
       if (typeof window !== 'undefined' && window.localStorage) {
@@ -110,6 +110,9 @@ export const AttendanceManager: React.FC<AttendanceManagerProps> = ({
         if (saved === 'table' || saved === 'cards' || saved === 'focused') {
           return saved;
         }
+      }
+      if (typeof window !== 'undefined' && window.innerWidth < 768) {
+        return 'cards';
       }
     } catch {
       // Ignorar en entornos con almacenamiento restringido
@@ -921,7 +924,7 @@ export const AttendanceManager: React.FC<AttendanceManagerProps> = ({
       {/* Summary KPI Badges */}
       <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
         <div className="bg-white dark:bg-[#121212] p-3 rounded-xl border border-slate-200 dark:border-[#27272A]">
-          <p className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider">Estudiantes</p>
+          <p className="text-[10px] font-semibold text-slate-500 dark:text-zinc-400 uppercase tracking-wider">Estudiantes</p>
           <p className="text-xl font-extrabold text-slate-800 dark:text-[#F4F4F5] mt-0.5">{counts.total}</p>
         </div>
         <div className="bg-emerald-50/70 dark:bg-emerald-950/30 p-3 rounded-xl border border-emerald-200/80 dark:border-emerald-800/60">
@@ -1009,8 +1012,8 @@ export const AttendanceManager: React.FC<AttendanceManagerProps> = ({
         )
       )}
 
-      {/* Vacation / No Active Lapso Lock Banner */}
-      {isVacationNoLapso && (
+      {/* Consolidated Vacation / Non-working day Lock Banner */}
+      {(isVacationNoLapso || isNonWorkingDay) && (
         <div className="p-4 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 text-amber-950 dark:text-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-start gap-3">
             <div className="p-2 rounded-xl bg-amber-100 dark:bg-amber-900/60 text-amber-700 dark:text-amber-300 shrink-0">
@@ -1018,39 +1021,31 @@ export const AttendanceManager: React.FC<AttendanceManagerProps> = ({
             </div>
             <div className="space-y-0.5">
               <p className="text-sm font-bold">
-                Período de vacaciones o receso escolar: sin lapso escolar activo
+                {isVacationNoLapso
+                  ? 'Período de vacaciones o receso escolar: sin lapso escolar activo'
+                  : `Sin actividades escolares: ${nonWorkingDay?.motivo || 'Día no laborable'}`}
               </p>
               <p className="text-xs text-amber-800/90 dark:text-amber-300/90">
-                No se puede registrar asistencia ni emitir notificaciones a representantes hasta que Dirección o Coordinación inicie o active el próximo lapso o año escolar.
+                {isVacationNoLapso ? (
+                  <>
+                    No se puede registrar asistencia ni emitir notificaciones a representantes hasta activar el próximo lapso o año escolar.
+                    {isNonWorkingDay ? ` Además, la fecha (${fecha}) figura como: ${nonWorkingDay?.motivo || 'Día no laborable'}.` : ''}
+                  </>
+                ) : (
+                  `El pase de asistencia y las alertas automáticas permanecen deshabilitados para la fecha seleccionada (${fecha}). Seleccione un día hábil para registrar asistencia.`
+                )}
               </p>
             </div>
           </div>
-          {onOpenLapsosConfig && (
+          {isVacationNoLapso && onOpenLapsosConfig && (
             <button
               type="button"
               onClick={onOpenLapsosConfig}
-              className="px-3.5 py-2 rounded-xl text-xs font-bold bg-amber-600 hover:bg-amber-700 text-white shrink-0 cursor-pointer transition-colors"
+              className="px-3.5 py-2 rounded-xl text-xs font-bold bg-amber-600 hover:bg-amber-700 text-white shrink-0 self-start sm:self-center cursor-pointer transition-colors"
             >
               Configurar Lapsos
             </button>
           )}
-        </div>
-      )}
-
-      {/* Non-working day / Holiday Lock Banner */}
-      {isNonWorkingDay && (
-        <div className="p-4 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-200 flex items-start gap-3">
-          <div className="p-2 rounded-xl bg-amber-100 dark:bg-amber-900/60 text-amber-700 dark:text-amber-300 shrink-0">
-            <CalendarOff className="w-5 h-5" />
-          </div>
-          <div className="space-y-0.5">
-            <p className="text-sm font-bold">
-              Sin actividades escolares: {nonWorkingDay?.motivo || 'Día no laborable'}
-            </p>
-            <p className="text-xs text-amber-800/90 dark:text-amber-300/90">
-              El pase de asistencia y las alertas automáticas permanecen deshabilitados para la fecha seleccionada ({fecha}). Seleccione un día hábil para registrar asistencia.
-            </p>
-          </div>
         </div>
       )}
 
@@ -1215,7 +1210,7 @@ export const AttendanceManager: React.FC<AttendanceManagerProps> = ({
 
                       return (
                         <tr key={`desktop-row-${student.idEstudiante}`} className="hover:bg-slate-50/70 dark:hover:bg-[#181818]/70 transition-colors">
-                          <td className="py-3 px-4 text-center font-mono text-xs text-slate-400 font-bold">
+                          <td className="py-3 px-4 text-center font-mono text-xs text-slate-500 dark:text-zinc-400 font-bold">
                             {index + 1}
                           </td>
                           <td className="sticky left-0 z-10 bg-white dark:bg-[#121212] py-3 px-4 min-w-[200px] border-r border-slate-100 dark:border-[#27272A] shadow-[4px_0_6px_-2px_rgba(0,0,0,0.06)] dark:shadow-[4px_0_6px_-2px_rgba(0,0,0,0.5)]">
@@ -1309,7 +1304,7 @@ export const AttendanceManager: React.FC<AttendanceManagerProps> = ({
       )}
 
       {/* Barra Fija Inferior (Sticky Bottom) con resumen en tiempo real y botón Guardar Asistencia */}
-      <div className="sticky bottom-2 sm:bottom-4 z-30 bg-slate-900/95 dark:bg-[#0A0A0A]/95 backdrop-blur-md text-white px-3.5 py-3 sm:p-4 rounded-2xl shadow-xl flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5 sm:gap-3 border border-slate-800 dark:border-[#27272A]">
+      <div className="sticky bottom-[72px] md:bottom-4 z-20 bg-slate-900/95 dark:bg-[#0A0A0A]/95 backdrop-blur-md text-white px-3.5 py-3 sm:p-4 rounded-2xl shadow-xl flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5 sm:gap-3 border border-slate-800 dark:border-[#27272A]">
         {/* Resumen de conteo en tiempo real (compacto en móvil, completo en escritorio) */}
         <div className="flex items-center justify-between sm:justify-start gap-3 text-xs">
           <div className="flex items-center gap-3 font-mono tabular-nums font-bold">

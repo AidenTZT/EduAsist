@@ -9,6 +9,7 @@ import {
   ShieldAlert,
   Loader2,
   BellOff,
+  X,
 } from 'lucide-react';
 import type { DiaNoLaborable, LapsoEscolar, Usuario } from '../types.ts';
 import {
@@ -305,18 +306,28 @@ export const NonWorkingDaysManager: React.FC<NonWorkingDaysManagerProps> = ({
 
       {feedback && (
         <div
-          className={`p-3.5 rounded-xl text-xs font-semibold flex items-center gap-2.5 border ${
+          className={`p-3.5 rounded-xl text-xs font-semibold flex items-center justify-between gap-2.5 border ${
             feedback.type === 'success'
               ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300'
               : 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-900 text-rose-800 dark:text-rose-300'
           }`}
         >
-          {feedback.type === 'success' ? (
-            <CheckCircle2 className="w-4 h-4 shrink-0" />
-          ) : (
-            <AlertCircle className="w-4 h-4 shrink-0" />
-          )}
-          <span>{feedback.text}</span>
+          <div className="flex items-center gap-2.5 min-w-0">
+            {feedback.type === 'success' ? (
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+            ) : (
+              <AlertCircle className="w-4 h-4 shrink-0" />
+            )}
+            <span>{feedback.text}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setFeedback(null)}
+            aria-label="Cerrar aviso"
+            className="p-1 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 shrink-0 cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
         </div>
       )}
 
@@ -342,7 +353,7 @@ export const NonWorkingDaysManager: React.FC<NonWorkingDaysManagerProps> = ({
             <p className="text-xs font-semibold text-slate-600 dark:text-zinc-300">
               No hay feriados ni suspensiones registradas aún.
             </p>
-            <p className="text-[11px] text-slate-400 dark:text-zinc-500">
+            <p className="text-[11px] text-slate-500 dark:text-zinc-400">
               Registre feriados nacionales, vacaciones o jornadas docentes en el formulario superior.
             </p>
           </div>

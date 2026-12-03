@@ -216,6 +216,18 @@ export const AcademicManager: React.FC<AcademicManagerProps> = ({
   }, [requestedTab, canManageHorariosConfig]);
 
   useEffect(() => {
+    if (!modalType) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setModalType(null);
+        setModalError(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [modalType]);
+
+  useEffect(() => {
     if (
       isCoordinadorSeccional &&
       (activeTab === 'lapsos' ||
@@ -796,7 +808,7 @@ export const AcademicManager: React.FC<AcademicManagerProps> = ({
     const targetDocente = staffUsers.find((u) => u.id === selectedDocenteId);
     if (!targetDocente || targetDocente.rol !== 'docente') {
       setModalError(
-        'Violación de regla RBAC: Solo se pueden asignar materias a usuarios con rol docente.'
+        'Solo se pueden asignar materias a usuarios con rol docente.'
       );
       return;
     }
@@ -978,15 +990,6 @@ export const AcademicManager: React.FC<AcademicManagerProps> = ({
               >
                 <Plus className="w-3.5 h-3.5" />
                 <span>Nueva Materia</span>
-              </button>
-            )}
-            {activeTab === 'asignaciones' && canManageAcademicCore && (
-              <button
-                onClick={() => openCreateModal('asignacion')}
-                className="px-3.5 py-2 rounded-xl text-xs font-bold bg-purple-600 text-white hover:bg-purple-700 flex items-center space-x-1.5 shadow-sm shadow-purple-100 cursor-pointer"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>Asignar Docente</span>
               </button>
             )}
           </div>
@@ -1596,7 +1599,65 @@ export const AcademicManager: React.FC<AcademicManagerProps> = ({
             />
           </div>
 
-          <div className="overflow-x-auto">
+          {/* Mobile Card View */}
+          <div className="md:hidden divide-y divide-slate-100 dark:divide-[#27272A]">
+            {secciones.map((sec) => {
+              const isConfirming = confirmDeleteSeccionId === sec.idSeccion;
+              const isDeleting = deletingEntityKey === `seccion-${sec.idSeccion}`;
+              return (
+                <div key={`sec-card-${sec.idSeccion}`} className="p-4 flex items-center justify-between gap-3">
+                  <div className="min-w-0 space-y-1">
+                    <p className="font-bold text-sm text-slate-900 dark:text-[#F4F4F5] truncate">
+                      {sec.nombreNivel}
+                    </p>
+                    <span className="inline-block px-2.5 py-0.5 rounded-lg text-xs font-black bg-purple-100 dark:bg-purple-950/60 text-purple-800 dark:text-purple-300 border border-purple-200/70 dark:border-purple-800/50">
+                      Sección {sec.nombreSeccion}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      onClick={() => openEditModal('seccion', sec)}
+                      className="p-2 text-slate-500 dark:text-zinc-300 hover:text-indigo-600 bg-slate-100 dark:bg-[#181818] rounded-xl cursor-pointer"
+                      aria-label={`Editar sección ${sec.nombreSeccion}`}
+                    >
+                      <Edit2 className="w-4 h-4" />
+                    </button>
+                    {isConfirming ? (
+                      <div className="inline-flex items-center gap-1">
+                        <button
+                          type="button"
+                          disabled={isDeleting}
+                          onClick={() => handleDeleteSeccion(sec.idSeccion)}
+                          className="px-2.5 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                        >
+                          {isDeleting ? '...' : 'Borrar'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteSeccionId(null)}
+                          className="p-2 text-slate-500 bg-slate-100 dark:bg-[#181818] rounded-xl cursor-pointer"
+                          aria-label="Cancelar"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        onClick={() => setConfirmDeleteSeccionId(sec.idSeccion)}
+                        className="p-2 text-slate-500 dark:text-zinc-300 hover:text-rose-600 bg-slate-100 dark:bg-[#181818] rounded-xl cursor-pointer"
+                        aria-label={`Eliminar sección ${sec.nombreSeccion}`}
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          {/* Desktop Table View */}
+          <div className="hidden md:block overflow-x-auto">
             <table className="w-full text-left border-collapse text-sm">
               <thead>
                 <tr className="border-b border-slate-200 dark:border-[#27272A] text-[11px] font-bold text-slate-500 dark:text-zinc-400 uppercase tracking-wider bg-slate-50/50 dark:bg-[#0A0A0A]">
@@ -1621,8 +1682,9 @@ export const AcademicManager: React.FC<AcademicManagerProps> = ({
                         <div className="flex items-center justify-end space-x-2">
                           <button
                             onClick={() => openEditModal('seccion', sec)}
-                            className="p-1.5 text-slate-400 dark:text-zinc-400 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 rounded-lg transition-colors cursor-pointer"
+                            className="p-2 text-slate-400 dark:text-zinc-400 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 rounded-lg transition-colors cursor-pointer"
                             title="Editar Sección"
+                            aria-label={`Editar sección ${sec.nombreSeccion}`}
                           >
                             <Edit2 className="w-4 h-4" />
                           </button>
@@ -1639,8 +1701,9 @@ export const AcademicManager: React.FC<AcademicManagerProps> = ({
                               <button
                                 type="button"
                                 onClick={() => setConfirmDeleteSeccionId(null)}
-                                className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-zinc-200 cursor-pointer"
+                                className="p-1.5 text-slate-400 hover:text-slate-700 dark:hover:text-zinc-200 cursor-pointer"
                                 title="Cancelar"
+                                aria-label="Cancelar"
                               >
                                 <X className="w-3.5 h-3.5" />
                               </button>
@@ -1648,8 +1711,9 @@ export const AcademicManager: React.FC<AcademicManagerProps> = ({
                           ) : (
                             <button
                               onClick={() => setConfirmDeleteSeccionId(sec.idSeccion)}
-                              className="p-1.5 text-slate-400 dark:text-zinc-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-lg transition-colors cursor-pointer"
+                              className="p-2 text-slate-400 dark:text-zinc-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-lg transition-colors cursor-pointer"
                               title="Eliminar Sección"
+                              aria-label={`Eliminar sección ${sec.nombreSeccion}`}
                             >
                               <Trash2 className="w-4 h-4" />
                             </button>
@@ -1683,7 +1747,84 @@ export const AcademicManager: React.FC<AcademicManagerProps> = ({
             />
           </div>
 
-          <div className="overflow-x-auto">
+          {/* Mobile Card View */}
+          <div className="md:hidden divide-y divide-slate-100 dark:divide-[#27272A]">
+            {materias.map((mat) => {
+              const assignments = docenteMaterias.filter((dm) => dm.idMateria === mat.idMateria);
+              const isConfirming = confirmDeleteMateriaId === mat.idMateria;
+              const isDeleting = deletingEntityKey === `materia-${mat.idMateria}`;
+              return (
+                <div key={`mat-card-${mat.idMateria}`} className="p-4 space-y-2.5">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="font-bold text-sm text-slate-900 dark:text-[#F4F4F5]">
+                        {mat.nombreMateria}
+                      </p>
+                      <p className="text-xs text-slate-500 dark:text-zinc-400 font-semibold mt-0.5">
+                        {mat.nombreNivel}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        onClick={() => openEditModal('materia', mat)}
+                        className="p-2 text-slate-500 dark:text-zinc-300 hover:text-indigo-600 bg-slate-100 dark:bg-[#181818] rounded-xl cursor-pointer"
+                        aria-label={`Editar materia ${mat.nombreMateria}`}
+                      >
+                        <Edit2 className="w-4 h-4" />
+                      </button>
+                      {isConfirming ? (
+                        <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            disabled={isDeleting}
+                            onClick={() => handleDeleteMateria(mat.idMateria)}
+                            className="px-2.5 py-1.5 rounded-xl bg-rose-600 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                          >
+                            {isDeleting ? '...' : 'Borrar'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteMateriaId(null)}
+                            className="p-2 text-slate-500 bg-slate-100 dark:bg-[#181818] rounded-xl cursor-pointer"
+                            aria-label="Cancelar"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          onClick={() => setConfirmDeleteMateriaId(mat.idMateria)}
+                          className="p-2 text-slate-500 dark:text-zinc-300 hover:text-rose-600 bg-slate-100 dark:bg-[#181818] rounded-xl cursor-pointer"
+                          aria-label={`Eliminar materia ${mat.nombreMateria}`}
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <div className="text-xs">
+                    {assignments.length > 0 ? (
+                      <div className="flex flex-wrap gap-1.5">
+                        {assignments.map((assignment) => (
+                          <span
+                            key={assignment.idAsignacion}
+                            className="font-semibold text-emerald-800 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/50 px-2.5 py-0.5 rounded-full border border-emerald-200 dark:border-emerald-800/60"
+                          >
+                            {assignment.usuarioNombre} {assignment.usuarioApellidos}
+                          </span>
+                        ))}
+                      </div>
+                    ) : (
+                      <span className="text-slate-500 dark:text-zinc-400 italic">Sin docente asignado</span>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          {/* Desktop Table View */}
+          <div className="hidden md:block overflow-x-auto">
             <table className="w-full text-left border-collapse text-sm">
               <thead>
                 <tr className="border-b border-slate-200 dark:border-[#27272A] text-[11px] font-bold text-slate-500 dark:text-zinc-400 uppercase tracking-wider bg-slate-50/50 dark:bg-[#0A0A0A]">
@@ -1722,8 +1863,9 @@ export const AcademicManager: React.FC<AcademicManagerProps> = ({
                         <div className="flex items-center justify-end space-x-2">
                           <button
                             onClick={() => openEditModal('materia', mat)}
-                            className="p-1.5 text-slate-400 dark:text-zinc-400 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 rounded-lg transition-colors cursor-pointer"
+                            className="p-2 text-slate-400 dark:text-zinc-400 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 rounded-lg transition-colors cursor-pointer"
                             title="Editar Materia"
+                            aria-label={`Editar materia ${mat.nombreMateria}`}
                           >
                             <Edit2 className="w-4 h-4" />
                           </button>
@@ -1740,8 +1882,9 @@ export const AcademicManager: React.FC<AcademicManagerProps> = ({
                               <button
                                 type="button"
                                 onClick={() => setConfirmDeleteMateriaId(null)}
-                                className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-zinc-200 cursor-pointer"
+                                className="p-1.5 text-slate-400 hover:text-slate-700 dark:hover:text-zinc-200 cursor-pointer"
                                 title="Cancelar"
+                                aria-label="Cancelar"
                               >
                                 <X className="w-3.5 h-3.5" />
                               </button>
@@ -1749,8 +1892,9 @@ export const AcademicManager: React.FC<AcademicManagerProps> = ({
                           ) : (
                             <button
                               onClick={() => setConfirmDeleteMateriaId(mat.idMateria)}
-                              className="p-1.5 text-slate-400 dark:text-zinc-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-lg transition-colors cursor-pointer"
+                              className="p-2 text-slate-400 dark:text-zinc-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-lg transition-colors cursor-pointer"
                               title="Eliminar Materia"
+                              aria-label={`Eliminar materia ${mat.nombreMateria}`}
                             >
                               <Trash2 className="w-4 h-4" />
                             </button>
@@ -2292,7 +2436,74 @@ export const AcademicManager: React.FC<AcademicManagerProps> = ({
             />
           </div>
 
-          <div className="overflow-x-auto">
+          {/* Mobile Card View */}
+          <div className="md:hidden divide-y divide-slate-100 dark:divide-[#27272A]">
+            {anos.map((ano) => {
+              const isConfirming = confirmDeleteAnoId === ano.idAno;
+              const isDeleting = deletingEntityKey === `ano-${ano.idAno}`;
+              return (
+                <div key={`ano-card-${ano.idAno}`} className="p-4 flex items-center justify-between gap-3">
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="font-mono text-[11px] text-slate-500 dark:text-zinc-400">#{ano.idAno}</span>
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                          ano.activo
+                            ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/60'
+                            : 'bg-slate-100 dark:bg-[#181818] text-slate-500 dark:text-zinc-400'
+                        }`}
+                      >
+                        {ano.activo ? 'Activo' : 'Inactivo'}
+                      </span>
+                    </div>
+                    <p className="font-bold text-sm text-slate-900 dark:text-[#F4F4F5]">{ano.nombreNivel}</p>
+                  </div>
+                  {canManageHorariosConfig && (
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        onClick={() => openEditModal('ano', ano)}
+                        className="p-2 text-slate-500 dark:text-zinc-300 hover:text-indigo-600 bg-slate-100 dark:bg-[#181818] rounded-xl cursor-pointer"
+                        aria-label={`Editar ${ano.nombreNivel}`}
+                      >
+                        <Edit2 className="w-4 h-4" />
+                      </button>
+                      {isConfirming ? (
+                        <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            disabled={isDeleting}
+                            onClick={() => handleDeleteAno(ano.idAno)}
+                            className="px-2.5 py-1.5 rounded-xl bg-rose-600 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                          >
+                            {isDeleting ? '...' : 'Borrar'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteAnoId(null)}
+                            className="p-2 text-slate-500 bg-slate-100 dark:bg-[#181818] rounded-xl cursor-pointer"
+                            aria-label="Cancelar"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          onClick={() => setConfirmDeleteAnoId(ano.idAno)}
+                          className="p-2 text-slate-500 dark:text-zinc-300 hover:text-rose-600 bg-slate-100 dark:bg-[#181818] rounded-xl cursor-pointer"
+                          aria-label={`Eliminar ${ano.nombreNivel}`}
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+
+          {/* Desktop Table View */}
+          <div className="hidden md:block overflow-x-auto">
             <table className="w-full text-left border-collapse text-sm">
               <thead>
                 <tr className="border-b border-slate-200 dark:border-[#27272A] text-[11px] font-bold text-slate-500 dark:text-zinc-400 uppercase tracking-wider bg-slate-50/50 dark:bg-[#0A0A0A]">
@@ -2326,8 +2537,9 @@ export const AcademicManager: React.FC<AcademicManagerProps> = ({
                           <div className="flex items-center justify-end space-x-2">
                             <button
                               onClick={() => openEditModal('ano', ano)}
-                              className="p-1.5 text-slate-400 dark:text-zinc-400 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 rounded-lg transition-colors cursor-pointer"
+                              className="p-2 text-slate-400 dark:text-zinc-400 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 rounded-lg transition-colors cursor-pointer"
                               title="Editar Año"
+                              aria-label={`Editar ${ano.nombreNivel}`}
                             >
                               <Edit2 className="w-4 h-4" />
                             </button>
@@ -2344,8 +2556,9 @@ export const AcademicManager: React.FC<AcademicManagerProps> = ({
                                 <button
                                   type="button"
                                   onClick={() => setConfirmDeleteAnoId(null)}
-                                  className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-zinc-200 cursor-pointer"
+                                  className="p-1.5 text-slate-400 hover:text-slate-700 dark:hover:text-zinc-200 cursor-pointer"
                                   title="Cancelar"
+                                  aria-label="Cancelar"
                                 >
                                   <X className="w-3.5 h-3.5" />
                                 </button>
@@ -2353,8 +2566,9 @@ export const AcademicManager: React.FC<AcademicManagerProps> = ({
                             ) : (
                               <button
                                 onClick={() => setConfirmDeleteAnoId(ano.idAno)}
-                                className="p-1.5 text-slate-400 dark:text-zinc-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-lg transition-colors cursor-pointer"
+                                className="p-2 text-slate-400 dark:text-zinc-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-lg transition-colors cursor-pointer"
                                 title="Eliminar Año (en cascada)"
+                                aria-label={`Eliminar ${ano.nombreNivel}`}
                               >
                                 <Trash2 className="w-4 h-4" />
                               </button>
@@ -2373,11 +2587,35 @@ export const AcademicManager: React.FC<AcademicManagerProps> = ({
 
       {/* Modals for Create/Edit */}
       {modalType === 'ano' && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
-          <div className="bg-white dark:bg-[#121212] rounded-2xl max-w-md w-full border border-slate-200 dark:border-[#27272A] p-6 shadow-xl">
-            <h3 className="font-bold text-base text-slate-900 dark:text-[#F4F4F5] mb-4">
-              {editItem ? 'Editar Año Escolar' : 'Crear Año Escolar'}
-            </h3>
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="academic-ano-modal-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) {
+              setModalType(null);
+              setModalError(null);
+            }
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4"
+        >
+          <div className="bg-white dark:bg-[#121212] rounded-2xl max-w-md w-full max-h-[90vh] overflow-y-auto border border-slate-200 dark:border-[#27272A] p-6 shadow-xl">
+            <div className="flex items-center justify-between gap-2 mb-4">
+              <h3 id="academic-ano-modal-title" className="font-bold text-base text-slate-900 dark:text-[#F4F4F5]">
+                {editItem ? 'Editar Año Escolar' : 'Crear Año Escolar'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => {
+                  setModalType(null);
+                  setModalError(null);
+                }}
+                className="p-1.5 text-slate-400 hover:text-slate-600 dark:hover:text-zinc-200 rounded-lg cursor-pointer"
+                aria-label="Cerrar modal"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
             {modalError && (
               <div className="mb-4 p-3 rounded-xl text-xs font-semibold flex items-center space-x-2 bg-rose-50 dark:bg-rose-950/40 text-rose-800 dark:text-rose-200 border border-rose-200 dark:border-rose-800/70">
                 <AlertCircle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
@@ -2421,11 +2659,35 @@ export const AcademicManager: React.FC<AcademicManagerProps> = ({
       )}
 
       {modalType === 'seccion' && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
-          <div className="bg-white dark:bg-[#121212] rounded-2xl max-w-md w-full border border-slate-200 dark:border-[#27272A] p-6 shadow-xl">
-            <h3 className="font-bold text-base text-slate-900 dark:text-[#F4F4F5] mb-4">
-              {editItem ? 'Editar Sección' : 'Crear Sección'}
-            </h3>
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="academic-seccion-modal-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) {
+              setModalType(null);
+              setModalError(null);
+            }
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4"
+        >
+          <div className="bg-white dark:bg-[#121212] rounded-2xl max-w-md w-full max-h-[90vh] overflow-y-auto border border-slate-200 dark:border-[#27272A] p-6 shadow-xl">
+            <div className="flex items-center justify-between gap-2 mb-4">
+              <h3 id="academic-seccion-modal-title" className="font-bold text-base text-slate-900 dark:text-[#F4F4F5]">
+                {editItem ? 'Editar Sección' : 'Crear Sección'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => {
+                  setModalType(null);
+                  setModalError(null);
+                }}
+                className="p-1.5 text-slate-400 hover:text-slate-600 dark:hover:text-zinc-200 rounded-lg cursor-pointer"
+                aria-label="Cerrar modal"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
             {modalError && (
               <div className="mb-4 p-3 rounded-xl text-xs font-semibold flex items-center space-x-2 bg-rose-50 dark:bg-rose-950/40 text-rose-800 dark:text-rose-200 border border-rose-200 dark:border-rose-800/70">
                 <AlertCircle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
@@ -2483,11 +2745,35 @@ export const AcademicManager: React.FC<AcademicManagerProps> = ({
       )}
 
       {modalType === 'materia' && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
-          <div className="bg-white dark:bg-[#121212] rounded-2xl max-w-md w-full border border-slate-200 dark:border-[#27272A] p-6 shadow-xl">
-            <h3 className="font-bold text-base text-slate-900 dark:text-[#F4F4F5] mb-4">
-              {editItem ? 'Editar Materia' : 'Crear Materia'}
-            </h3>
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="academic-materia-modal-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) {
+              setModalType(null);
+              setModalError(null);
+            }
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4"
+        >
+          <div className="bg-white dark:bg-[#121212] rounded-2xl max-w-md w-full max-h-[90vh] overflow-y-auto border border-slate-200 dark:border-[#27272A] p-6 shadow-xl">
+            <div className="flex items-center justify-between gap-2 mb-4">
+              <h3 id="academic-materia-modal-title" className="font-bold text-base text-slate-900 dark:text-[#F4F4F5]">
+                {editItem ? 'Editar Materia' : 'Crear Materia'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => {
+                  setModalType(null);
+                  setModalError(null);
+                }}
+                className="p-1.5 text-slate-400 hover:text-slate-600 dark:hover:text-zinc-200 rounded-lg cursor-pointer"
+                aria-label="Cerrar modal"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
             {modalError && (
               <div className="mb-4 p-3 rounded-xl text-xs font-semibold flex items-center space-x-2 bg-rose-50 dark:bg-rose-950/40 text-rose-800 dark:text-rose-200 border border-rose-200 dark:border-rose-800/70">
                 <AlertCircle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
@@ -2546,15 +2832,26 @@ export const AcademicManager: React.FC<AcademicManagerProps> = ({
 
       {/* Multiple Subject Assignment Modal */}
       {modalType === 'asignacion' && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-xs p-4">
-          <div className="bg-white dark:bg-[#0A0A0A] rounded-3xl max-w-xl w-full border border-slate-200 dark:border-[#27272A] p-6 shadow-2xl animate-in fade-in zoom-in-95 duration-150">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="academic-asignacion-modal-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) {
+              setModalType(null);
+              setModalError(null);
+            }
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-xs p-4"
+        >
+          <div className="bg-white dark:bg-[#0A0A0A] rounded-3xl max-w-xl w-full max-h-[90vh] overflow-y-auto border border-slate-200 dark:border-[#27272A] p-6 shadow-2xl animate-in fade-in zoom-in-95 duration-150">
             <div className="flex items-center justify-between pb-4 border-b border-slate-100 dark:border-[#27272A] mb-4">
               <div className="flex items-center space-x-2.5">
                 <div className="p-2 bg-purple-50 dark:bg-purple-950/60 text-purple-700 dark:text-purple-300 rounded-xl border border-purple-200/70 dark:border-purple-800/50">
                   <UserCheck className="w-5 h-5" />
                 </div>
                 <div>
-                  <h3 className="font-bold text-base text-slate-900 dark:text-[#F4F4F5]">
+                  <h3 id="academic-asignacion-modal-title" className="font-bold text-base text-slate-900 dark:text-[#F4F4F5]">
                     Gestión de Materias por Docente
                   </h3>
                   <p className="text-xs text-slate-500 dark:text-zinc-400">
@@ -2568,7 +2865,8 @@ export const AcademicManager: React.FC<AcademicManagerProps> = ({
                   setModalType(null);
                   setModalError(null);
                 }}
-                className="text-slate-400 hover:text-slate-600 dark:hover:text-zinc-200 p-1 cursor-pointer"
+                className="text-slate-400 hover:text-slate-600 dark:hover:text-zinc-200 p-2 cursor-pointer rounded-xl"
+                aria-label="Cerrar modal"
               >
                 <X className="w-5 h-5" />
               </button>

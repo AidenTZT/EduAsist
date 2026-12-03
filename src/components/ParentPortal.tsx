@@ -67,7 +67,13 @@ import {
   markNotificacionLeida,
   markTodasNotificacionesLeidas,
 } from '../lib/api.ts';
-import { formatCedula, formatDateEs, formatTime, getLocalNowTimeHHMMSS } from '../lib/utils.ts';
+import {
+  formatCedula,
+  formatDateEs,
+  formatTime,
+  getLocalNowTimeHHMMSS,
+  getLocalTodayDayName,
+} from '../lib/utils.ts';
 import {
   MAX_PHONE_DIGITS,
   extractPhoneDigits,
@@ -287,6 +293,11 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
   // Sub-tabs: 'asistencias' | 'horario' & Lapso filter
   const [activeTab, setActiveTab] = useState<'asistencias' | 'horario'>('asistencias');
   const [selectedLapsoId, setSelectedLapsoId] = useState<number>(0);
+  const todayDayName = useMemo(() => getLocalTodayDayName(), []);
+  const [selectedScheduleDay, setSelectedScheduleDay] = useState<string>(() => {
+    const today = getLocalTodayDayName();
+    return DIAS_SEMANA.includes(today) ? today : 'Lunes';
+  });
 
   // Edit Profile Modal
   const [profileModalOpen, setProfileModalOpen] = useState<boolean>(false);
@@ -367,6 +378,18 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
       return () => mq.removeEventListener('change', updateMode);
     }
   }, []);
+
+  useEffect(() => {
+    if (!profileModalOpen && !inboxOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (inboxOpen) setInboxOpen(false);
+        else if (profileModalOpen && !savingProfile) setProfileModalOpen(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [profileModalOpen, inboxOpen, savingProfile]);
 
   useEffect(() => {
     setPushFeedback(null);
@@ -1554,14 +1577,14 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 self-start md:self-auto">
+          <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 w-full md:w-auto self-start md:self-auto">
             {(pushSupported || (isIOS && !isStandalone)) && (
               <>
                 <button
                   type="button"
                   onClick={handleTogglePushNotifications}
                   disabled={pushLoading || pushStatusState === 'checking'}
-                  className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-colors flex items-center space-x-1.5 cursor-pointer shadow-2xs border disabled:opacity-50 ${
+                  className={`min-h-[38px] px-3 py-2 rounded-xl text-xs font-bold transition-colors flex items-center justify-center space-x-1.5 cursor-pointer shadow-2xs border disabled:opacity-50 ${
                     pushSubscribed
                       ? 'text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/50 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 border-emerald-200 dark:border-emerald-800'
                       : pushStatusState === 'checking'
@@ -1583,19 +1606,19 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
                   }
                 >
                   {!pushSupported && isIOS && !isStandalone ? (
-                    <Smartphone className="w-3.5 h-3.5" />
+                    <Smartphone className="w-3.5 h-3.5 shrink-0" />
                   ) : pushLoading || pushStatusState === 'checking' ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
                   ) : pushStatusState === 'error' ? (
-                    <RefreshCw className="w-3.5 h-3.5" />
+                    <RefreshCw className="w-3.5 h-3.5 shrink-0" />
                   ) : pushSubscribed ? (
-                    <BellRing className="w-3.5 h-3.5" />
+                    <BellRing className="w-3.5 h-3.5 shrink-0" />
                   ) : (
-                    <Bell className="w-3.5 h-3.5" />
+                    <Bell className="w-3.5 h-3.5 shrink-0" />
                   )}
-                  <span>
+                  <span className="truncate">
                     {!pushSupported && isIOS && !isStandalone
-                      ? 'Activar Alertas en iOS'
+                      ? 'Alertas en iOS'
                       : pushLoading
                       ? 'Configurando...'
                       : pushStatusState === 'checking'
@@ -1603,8 +1626,8 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
                       : pushStatusState === 'error'
                       ? 'Reintentar Alertas'
                       : pushSubscribed
-                      ? 'Alertas Push Activas'
-                      : 'Activar Alertas Push'}
+                      ? 'Alertas Activas'
+                      : 'Activar Alertas'}
                   </span>
                 </button>
 
@@ -1613,13 +1636,13 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
                     type="button"
                     onClick={handleTestPushNotification}
                     disabled={pushTesting}
-                    className="px-3 py-2 rounded-xl text-xs font-bold text-teal-700 dark:text-teal-300 bg-teal-50 dark:bg-teal-950/40 hover:bg-teal-100 dark:hover:bg-teal-900/60 border border-teal-200 dark:border-teal-800 transition-colors flex items-center space-x-1.5 cursor-pointer shadow-2xs disabled:opacity-50"
+                    className="min-h-[38px] px-3 py-2 rounded-xl text-xs font-bold text-teal-700 dark:text-teal-300 bg-teal-50 dark:bg-teal-950/40 hover:bg-teal-100 dark:hover:bg-teal-900/60 border border-teal-200 dark:border-teal-800 transition-colors flex items-center justify-center space-x-1.5 cursor-pointer shadow-2xs disabled:opacity-50"
                     title="Enviar una notificación de prueba a este dispositivo"
                   >
                     {pushTesting ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
                     ) : (
-                      <BellRing className="w-3.5 h-3.5" />
+                      <BellRing className="w-3.5 h-3.5 shrink-0" />
                     )}
                     <span>{pushTesting ? 'Enviando...' : 'Probar Alerta'}</span>
                   </button>
@@ -1630,7 +1653,7 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
             <button
               type="button"
               onClick={() => setInboxOpen(true)}
-              className={`relative px-3.5 py-2 rounded-xl text-xs font-bold transition-colors flex items-center space-x-1.5 cursor-pointer shadow-2xs border ${
+              className={`min-h-[38px] relative px-3.5 py-2 rounded-xl text-xs font-bold transition-colors flex items-center justify-center space-x-1.5 cursor-pointer shadow-2xs border ${
                 unreadNotificationsCount > 0
                   ? 'text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/50 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 border-indigo-200 dark:border-indigo-800'
                   : 'text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-[#181818] hover:bg-slate-200 dark:hover:bg-[#27272A] border-slate-200 dark:border-[#27272A]'
@@ -1638,10 +1661,10 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
               title="Abrir bandeja de notificaciones y alertas recibidas"
               aria-label="Abrir bandeja de notificaciones"
             >
-              <Inbox className="w-3.5 h-3.5" />
+              <Inbox className="w-3.5 h-3.5 shrink-0" />
               <span>Bandeja</span>
               {unreadNotificationsCount > 0 && (
-                <span className="ml-0.5 px-1.5 py-0.2 rounded-full text-[10px] font-black bg-rose-600 text-white leading-tight">
+                <span className="ml-0.5 px-1.5 py-0.5 rounded-full text-[10px] font-black bg-rose-600 text-white leading-none tabular-nums">
                   {unreadNotificationsCount > 99 ? '99+' : unreadNotificationsCount}
                 </span>
               )}
@@ -1651,7 +1674,7 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
               type="button"
               onClick={handleRefreshPortal}
               disabled={loadingPortal}
-              className="px-3.5 py-2 rounded-xl text-xs font-bold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-[#181818] hover:bg-slate-200 dark:hover:bg-[#27272A] border border-slate-200 dark:border-[#27272A] transition-colors flex items-center space-x-1.5 cursor-pointer shadow-2xs disabled:opacity-60"
+              className="min-h-[38px] px-3.5 py-2 rounded-xl text-xs font-bold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-[#181818] hover:bg-slate-200 dark:hover:bg-[#27272A] border border-slate-200 dark:border-[#27272A] transition-colors flex items-center justify-center space-x-1.5 cursor-pointer shadow-2xs disabled:opacity-60"
               title={
                 lastRefreshedAt
                   ? `Refrescar datos del portal (Última actualización: ${lastRefreshedAt})`
@@ -1659,24 +1682,26 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
               }
               aria-label="Refrescar datos del portal de representantes"
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${loadingPortal ? 'animate-spin text-emerald-600 dark:text-emerald-400' : ''}`} />
+              <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${loadingPortal ? 'animate-spin text-emerald-600 dark:text-emerald-400' : ''}`} />
               <span>{loadingPortal ? 'Actualizando...' : 'Refrescar'}</span>
             </button>
 
             <button
+              type="button"
               onClick={openProfileModal}
-              className="px-3.5 py-2 rounded-xl text-xs font-bold text-indigo-700 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-950/50 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 border border-indigo-200 dark:border-indigo-800 transition-colors flex items-center space-x-1.5 cursor-pointer shadow-2xs"
+              className="min-h-[38px] px-3.5 py-2 rounded-xl text-xs font-bold text-indigo-700 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-950/50 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 border border-indigo-200 dark:border-indigo-800 transition-colors flex items-center justify-center space-x-1.5 cursor-pointer shadow-2xs"
               title="Actualizar teléfono de contacto"
             >
-              <Edit2 className="w-3.5 h-3.5" />
-              <span>Editar Mis Datos</span>
+              <Edit2 className="w-3.5 h-3.5 shrink-0" />
+              <span>Editar Datos</span>
             </button>
 
             <button
+              type="button"
               onClick={handleLocalLogout}
-              className="px-3.5 py-2 rounded-xl text-xs font-bold text-rose-700 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-100 dark:hover:bg-rose-900/60 border border-rose-200 dark:border-rose-900 transition-colors flex items-center space-x-1.5 cursor-pointer shadow-2xs"
+              className="min-h-[38px] px-3.5 py-2 rounded-xl text-xs font-bold text-rose-700 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-100 dark:hover:bg-rose-900/60 border border-rose-200 dark:border-rose-900 transition-colors flex items-center justify-center space-x-1.5 cursor-pointer shadow-2xs"
             >
-              <LogOut className="w-3.5 h-3.5" />
+              <LogOut className="w-3.5 h-3.5 shrink-0" />
               <span>Cerrar Sesión</span>
             </button>
           </div>
@@ -1874,43 +1899,34 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
       {currentStudent ? (
         <div className="space-y-6">
           {/* Sub Navigation: Asistencias | Horario de Clases */}
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-white dark:bg-[#121212] p-2 rounded-2xl border border-slate-200 dark:border-[#27272A] shadow-2xs">
-            <div className="flex flex-wrap gap-1">
+          <div className="flex items-center justify-between gap-2 bg-white dark:bg-[#121212] p-2 rounded-2xl border border-slate-200 dark:border-[#27272A] shadow-2xs">
+            <div className="grid grid-cols-2 sm:inline-flex gap-1 w-full sm:w-auto">
               <button
+                type="button"
                 onClick={() => setActiveTab('asistencias')}
-                className={`flex items-center space-x-2 px-3.5 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                className={`flex items-center justify-center space-x-2 px-3.5 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
                   activeTab === 'asistencias'
                     ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 shadow-2xs'
                     : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-[#F4F4F5] hover:bg-slate-100 dark:hover:bg-[#181818]'
                 }`}
               >
-                <CalendarCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-                <span>Asistencias & Hora Exacta</span>
+                <CalendarCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                <span>Asistencias &amp; Hora</span>
               </button>
 
               <button
+                type="button"
                 onClick={() => setActiveTab('horario')}
-                className={`flex items-center space-x-2 px-3.5 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                className={`flex items-center justify-center space-x-2 px-3.5 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
                   activeTab === 'horario'
                     ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 shadow-2xs'
                     : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-[#F4F4F5] hover:bg-slate-100 dark:hover:bg-[#181818]'
                 }`}
               >
-                <Clock className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-                <span>Horario Escolar Semanal</span>
+                <Clock className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                <span>Horario Semanal</span>
               </button>
             </div>
-
-            <button
-              type="button"
-              onClick={handleExportAttendancePDF}
-              disabled={!currentStudent}
-              className="w-full sm:w-auto flex items-center justify-center space-x-1.5 text-xs font-bold text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/60 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 border border-indigo-200 dark:border-indigo-800 px-3.5 py-2 rounded-xl transition-all cursor-pointer shadow-2xs disabled:opacity-50 shrink-0 whitespace-nowrap"
-              title="Descargar Reporte Oficial de Asistencias en PDF"
-            >
-              <FileDown className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
-              <span>Descargar Asistencias (PDF)</span>
-            </button>
           </div>
 
           {/* Quick Metrics for Active Child */}
@@ -2223,36 +2239,36 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
                           </span>
                         </div>
 
-                        <div className="grid grid-cols-5 gap-1.5 text-center text-[11px]">
+                        <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5 text-center text-[11px]">
                           <div className="bg-white dark:bg-[#121212] rounded-xl py-1.5 px-1 border border-slate-200/70 dark:border-[#27272A]">
-                            <div className="font-black text-slate-800 dark:text-[#F4F4F5]">
+                            <div className="font-black text-slate-800 dark:text-[#F4F4F5] tabular-nums">
                               {resumen.totalRegistros}
                             </div>
-                            <div className="text-[10px] text-slate-400">Total</div>
+                            <div className="text-[10px] text-slate-500 dark:text-zinc-400">Total</div>
                           </div>
                           <div className="bg-white dark:bg-[#121212] rounded-xl py-1.5 px-1 border border-slate-200/70 dark:border-[#27272A]">
-                            <div className="font-black text-emerald-600 dark:text-emerald-400">
+                            <div className="font-black text-emerald-600 dark:text-emerald-400 tabular-nums">
                               {resumen.presentes}
                             </div>
-                            <div className="text-[10px] text-slate-400">Pres.</div>
+                            <div className="text-[10px] text-slate-500 dark:text-zinc-400">Pres.</div>
                           </div>
                           <div className="bg-white dark:bg-[#121212] rounded-xl py-1.5 px-1 border border-slate-200/70 dark:border-[#27272A]">
-                            <div className="font-black text-amber-600 dark:text-amber-400">
+                            <div className="font-black text-amber-600 dark:text-amber-400 tabular-nums">
                               {resumen.tardes}
                             </div>
-                            <div className="text-[10px] text-slate-400">Tarde</div>
+                            <div className="text-[10px] text-slate-500 dark:text-zinc-400">Tarde</div>
                           </div>
                           <div className="bg-white dark:bg-[#121212] rounded-xl py-1.5 px-1 border border-slate-200/70 dark:border-[#27272A]">
-                            <div className="font-black text-rose-600 dark:text-rose-400">
+                            <div className="font-black text-rose-600 dark:text-rose-400 tabular-nums">
                               {resumen.ausentes}
                             </div>
-                            <div className="text-[10px] text-slate-400">Aus.</div>
+                            <div className="text-[10px] text-slate-500 dark:text-zinc-400">Aus.</div>
                           </div>
-                          <div className="bg-white dark:bg-[#121212] rounded-xl py-1.5 px-1 border border-slate-200/70 dark:border-[#27272A]">
-                            <div className="font-black text-violet-600 dark:text-violet-400">
+                          <div className="col-span-2 sm:col-span-1 bg-white dark:bg-[#121212] rounded-xl py-1.5 px-1 border border-slate-200/70 dark:border-[#27272A]">
+                            <div className="font-black text-violet-600 dark:text-violet-400 tabular-nums">
                               {justifTotal}
                             </div>
-                            <div className="text-[10px] text-slate-400">Justif.</div>
+                            <div className="text-[10px] text-slate-500 dark:text-zinc-400">Justif.</div>
                           </div>
                         </div>
 
@@ -2331,8 +2347,142 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
                 </div>
               ) : (
                 <div className="p-4">
-                  {/* Grid of days Lunes a Viernes */}
-                  <div className="grid grid-cols-1 md:grid-cols-5 gap-3">
+                  {/* Mobile Day Tabs (< md) to avoid 5-day vertical wall */}
+                  <div className="md:hidden space-y-3">
+                    <div className="flex items-center gap-1.5 p-1 bg-slate-100 dark:bg-[#181818] rounded-2xl border border-slate-200 dark:border-[#27272A] overflow-x-auto scrollbar-none">
+                      {DIAS_SEMANA.map((dia) => {
+                        const isSelected = selectedScheduleDay === dia;
+                        const isToday = dia === todayDayName;
+                        const dayCount = studentHorarios.filter((h) => h.diaSemana === dia).length;
+                        return (
+                          <button
+                            key={`mob-tab-${dia}`}
+                            type="button"
+                            onClick={() => setSelectedScheduleDay(dia)}
+                            className={`flex-1 min-w-[68px] py-2 px-2 rounded-xl text-xs font-bold transition-all text-center flex flex-col items-center justify-center gap-0.5 cursor-pointer ${
+                              isSelected
+                                ? 'bg-white dark:bg-[#27272A] text-emerald-700 dark:text-emerald-300 shadow-xs border border-slate-200/80 dark:border-[#3F3F46]'
+                                : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200'
+                            }`}
+                          >
+                            <div className="flex items-center gap-1">
+                              <span>{dia.slice(0, 3)}</span>
+                              {isToday && (
+                                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" title="Hoy" />
+                              )}
+                            </div>
+                            <span className="text-[10px] opacity-75 font-normal tabular-nums">
+                              {dayCount} {dayCount === 1 ? 'clase' : 'clases'}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {(() => {
+                      const dia = selectedScheduleDay;
+                      const dayClasses = studentHorarios
+                        .filter((h) => h.diaSemana === dia)
+                        .sort((a, b) => a.horaInicio.localeCompare(b.horaInicio));
+                      const activeRecesos = recesos
+                        .filter((r) => r.activo !== false)
+                        .sort((a, b) => a.horaInicio.localeCompare(b.horaInicio));
+                      const isToday = dia === todayDayName;
+
+                      return (
+                        <div className="bg-slate-50/70 dark:bg-[#181818] rounded-2xl border border-slate-200 dark:border-[#27272A] overflow-hidden flex flex-col">
+                          <div className="bg-slate-200/80 dark:bg-[#202024] px-3 py-2 flex items-center justify-between border-b border-slate-200 dark:border-[#27272A]">
+                            <span className="font-extrabold text-xs uppercase tracking-wider text-slate-800 dark:text-[#F4F4F5]">
+                              {dia}
+                            </span>
+                            {isToday && (
+                              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-600 text-white">
+                                Hoy
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="p-2.5 space-y-2">
+                            {dayClasses.length === 0 ? (
+                              <p className="text-xs text-slate-500 dark:text-zinc-400 text-center py-6">
+                                Sin clases programadas para este día
+                              </p>
+                            ) : (
+                              dayClasses.map((clase, idx) => {
+                                const nextClass = dayClasses[idx + 1];
+                                const cEnd = clase.horaFin.slice(0, 5);
+                                const nextStart = nextClass ? nextClass.horaInicio.slice(0, 5) : null;
+
+                                const recesosAfter = activeRecesos.filter((r) => {
+                                  const rStart = r.horaInicio.slice(0, 5);
+                                  const rEnd = r.horaFin.slice(0, 5);
+                                  return cEnd <= rStart && (!nextStart || nextStart >= rEnd);
+                                });
+
+                                return (
+                                  <React.Fragment key={`mob-parent-clase-${clase.idHorario}`}>
+                                    <div className="bg-white dark:bg-[#121212] p-3 rounded-xl border border-slate-200 dark:border-[#27272A] shadow-2xs">
+                                      <div className="flex items-center justify-between text-[11px] font-mono font-bold text-indigo-700 dark:text-indigo-400 mb-1">
+                                        <span className="flex items-center gap-1">
+                                          <Clock className="w-3.5 h-3.5 text-indigo-500 dark:text-indigo-400" />
+                                          {clase.horaInicio.slice(0, 5)} - {clase.horaFin.slice(0, 5)}
+                                        </span>
+                                      </div>
+                                      <p className="font-bold text-xs text-slate-900 dark:text-[#F4F4F5] leading-tight">
+                                        {clase.nombreMateria}
+                                      </p>
+                                      {clase.nombreDocente && (
+                                        <p className="text-[11px] text-slate-500 dark:text-zinc-400 mt-1 flex items-center gap-1">
+                                          <User className="w-3 h-3 text-slate-400 shrink-0" />
+                                          <span className="truncate">{clase.nombreDocente}</span>
+                                        </p>
+                                      )}
+                                    </div>
+
+                                    {recesosAfter.map((rec) => (
+                                      <div
+                                        key={`mob-rec-${clase.idHorario}-${rec.idReceso}`}
+                                        className="py-2 px-3 rounded-xl bg-amber-50 dark:bg-amber-950/35 text-amber-900 dark:text-amber-200 border border-dashed border-amber-300 dark:border-amber-800/70 text-[11px] font-bold flex items-center justify-between gap-2"
+                                        title={rec.descripcion || rec.nombre}
+                                      >
+                                        <div className="flex items-center gap-1.5">
+                                          <Coffee className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+                                          <span>{rec.nombre}</span>
+                                        </div>
+                                        <span className="font-mono text-amber-700 dark:text-amber-400">
+                                          {rec.horaInicio.slice(0, 5)} - {rec.horaFin.slice(0, 5)}
+                                        </span>
+                                      </div>
+                                    ))}
+                                  </React.Fragment>
+                                );
+                              })
+                            )}
+
+                            {dayClasses.length > 0 &&
+                              studentSalidas.map((sal) => (
+                                <div
+                                  key={`mob-parent-sal-${dia}-${sal.idSalida}`}
+                                  className="py-2 px-3 rounded-xl bg-sky-50 dark:bg-sky-950/35 text-sky-900 dark:text-sky-200 border border-dashed border-sky-300 dark:border-sky-800/70 text-[11px] font-bold flex items-center justify-between gap-2"
+                                  title={sal.descripcion || sal.nombre}
+                                >
+                                  <div className="flex items-center gap-1.5">
+                                    <DoorOpen className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
+                                    <span>{sal.nombre}</span>
+                                  </div>
+                                  <span className="font-mono text-sky-700 dark:text-sky-400">
+                                    {sal.horaSalida.slice(0, 5)}
+                                  </span>
+                                </div>
+                              ))}
+                          </div>
+                        </div>
+                      );
+                    })()}
+                  </div>
+
+                  {/* Desktop Grid of days Lunes a Viernes (>= md) */}
+                  <div className="hidden md:grid md:grid-cols-5 gap-3">
                     {DIAS_SEMANA.map((dia) => {
                       const dayClasses = studentHorarios
                         .filter((h) => h.diaSemana === dia)
@@ -2340,21 +2490,31 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
                       const activeRecesos = recesos
                         .filter((r) => r.activo !== false)
                         .sort((a, b) => a.horaInicio.localeCompare(b.horaInicio));
+                      const isToday = dia === todayDayName;
 
                       return (
                         <div
                           key={dia}
-                          className="bg-slate-50/70 dark:bg-[#181818] rounded-2xl border border-slate-200 dark:border-[#27272A] overflow-hidden flex flex-col"
+                          className={`bg-slate-50/70 dark:bg-[#181818] rounded-2xl border overflow-hidden flex flex-col ${
+                            isToday
+                              ? 'border-emerald-300 dark:border-emerald-800 ring-1 ring-emerald-200 dark:ring-emerald-900/40'
+                              : 'border-slate-200 dark:border-[#27272A]'
+                          }`}
                         >
-                          <div className="bg-slate-200/80 dark:bg-[#202024] px-3 py-2 text-center border-b border-slate-200 dark:border-[#27272A]">
+                          <div className="bg-slate-200/80 dark:bg-[#202024] px-3 py-2 flex items-center justify-center gap-1.5 border-b border-slate-200 dark:border-[#27272A]">
                             <span className="font-extrabold text-xs uppercase tracking-wider text-slate-800 dark:text-[#F4F4F5]">
                               {dia}
                             </span>
+                            {isToday && (
+                              <span className="px-1.5 py-0.5 rounded-full text-[9px] font-bold bg-emerald-600 text-white">
+                                Hoy
+                              </span>
+                            )}
                           </div>
 
                           <div className="p-2 space-y-2 flex-1">
                             {dayClasses.length === 0 ? (
-                              <p className="text-[11px] text-slate-400 dark:text-slate-500 text-center py-6">
+                              <p className="text-[11px] text-slate-500 dark:text-zinc-400 text-center py-6">
                                 Sin clases programadas
                               </p>
                             ) : (
@@ -2409,21 +2569,22 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
                               })
                             )}
 
-                            {studentSalidas.map((sal) => (
-                              <div
-                                key={`parent-sal-${dia}-${sal.idSalida}`}
-                                className="py-1.5 px-2 rounded-xl bg-sky-50 dark:bg-sky-950/35 text-sky-900 dark:text-sky-200 border border-dashed border-sky-300 dark:border-sky-800/70 text-[10px] font-bold text-center flex flex-col items-center justify-center gap-0.5"
-                                title={sal.descripcion || sal.nombre}
-                              >
-                                <div className="flex items-center gap-1">
-                                  <DoorOpen className="w-3 h-3 text-sky-600 dark:text-sky-400 shrink-0" />
-                                  <span>{sal.nombre}</span>
+                            {dayClasses.length > 0 &&
+                              studentSalidas.map((sal) => (
+                                <div
+                                  key={`parent-sal-${dia}-${sal.idSalida}`}
+                                  className="py-1.5 px-2 rounded-xl bg-sky-50 dark:bg-sky-950/35 text-sky-900 dark:text-sky-200 border border-dashed border-sky-300 dark:border-sky-800/70 text-[10px] font-bold text-center flex flex-col items-center justify-center gap-0.5"
+                                  title={sal.descripcion || sal.nombre}
+                                >
+                                  <div className="flex items-center gap-1">
+                                    <DoorOpen className="w-3 h-3 text-sky-600 dark:text-sky-400 shrink-0" />
+                                    <span>{sal.nombre}</span>
+                                  </div>
+                                  <span className="font-mono text-[10px] text-sky-700 dark:text-sky-400">
+                                    {sal.horaSalida.slice(0, 5)}
+                                  </span>
                                 </div>
-                                <span className="font-mono text-[10px] text-sky-700 dark:text-sky-400">
-                                  {sal.horaSalida.slice(0, 5)}
-                                </span>
-                              </div>
-                            ))}
+                              ))}
                           </div>
                         </div>
                       );
@@ -2443,18 +2604,33 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
 
       {/* Edit Profile Modal */}
       {profileModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-[#121212] rounded-3xl max-w-md w-full max-h-[90vh] overflow-y-auto border border-slate-200 dark:border-[#27272A] shadow-2xl animate-in fade-in duration-200">
+        <div
+          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => {
+            if (!savingProfile) setProfileModalOpen(false);
+          }}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="parent-profile-modal-title"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white dark:bg-[#121212] rounded-3xl max-w-md w-full max-h-[90vh] overflow-y-auto border border-slate-200 dark:border-[#27272A] shadow-2xl animate-in fade-in duration-200"
+          >
             <div className="p-5 border-b border-slate-200 dark:border-[#27272A] flex items-center justify-between bg-slate-50/80 dark:bg-[#181818]">
               <div className="flex items-center space-x-2">
                 <div className="w-8 h-8 rounded-lg bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 flex items-center justify-center">
                   <Edit2 className="w-4 h-4" />
                 </div>
-                <h3 className="font-bold text-base text-slate-900 dark:text-[#F4F4F5]">Editar Perfil y Seguridad</h3>
+                <h3 id="parent-profile-modal-title" className="font-bold text-base text-slate-900 dark:text-[#F4F4F5]">
+                  Editar Perfil y Seguridad
+                </h3>
               </div>
               <button
+                type="button"
                 onClick={() => setProfileModalOpen(false)}
-                className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
+                aria-label="Cerrar ventana"
+                className="p-1.5 rounded-lg text-slate-500 dark:text-zinc-400 hover:text-slate-700 dark:hover:text-zinc-200 cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -2481,7 +2657,7 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
               <div>
                 <div className="flex items-center justify-between mb-1">
                   <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                    Teléfono de Contacto (WhatsApp / Móvil)
+                    Teléfono de Contacto (Móvil)
                   </label>
                   <span
                     className={`text-[10px] font-medium ${
@@ -2623,15 +2799,24 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
       )}
       {/* Notification Inbox Modal */}
       {inboxOpen && (
-        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-[#121212] rounded-3xl max-w-2xl w-full max-h-[88vh] flex flex-col border border-slate-200 dark:border-[#27272A] shadow-2xl overflow-hidden">
+        <div
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setInboxOpen(false)}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="parent-inbox-modal-title"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white dark:bg-[#121212] rounded-3xl max-w-2xl w-full max-h-[88vh] flex flex-col border border-slate-200 dark:border-[#27272A] shadow-2xl overflow-hidden"
+          >
             <div className="p-5 border-b border-slate-200 dark:border-[#27272A] bg-slate-50/90 dark:bg-[#181818] flex items-start justify-between gap-3">
               <div className="flex items-start gap-3">
                 <div className="w-9 h-9 rounded-xl bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 flex items-center justify-center border border-indigo-200 dark:border-indigo-800 shrink-0">
                   <Inbox className="w-5 h-5" />
                 </div>
                 <div>
-                  <h3 className="font-bold text-base text-slate-900 dark:text-[#F4F4F5]">
+                  <h3 id="parent-inbox-modal-title" className="font-bold text-base text-slate-900 dark:text-[#F4F4F5]">
                     Bandeja de Notificaciones
                   </h3>
                   <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
@@ -2758,10 +2943,11 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
                   }
 
                   return (
-                    <div
+                    <button
+                      type="button"
                       key={notif.idNotificacion}
                       onClick={() => void handleMarkNotificationRead(notif)}
-                      className={`p-3.5 rounded-2xl border transition-all flex items-start gap-3 ${
+                      className={`w-full text-left p-3.5 rounded-2xl border transition-all flex items-start gap-3 ${
                         notif.leida
                           ? 'bg-white dark:bg-[#181818]/70 border-slate-200 dark:border-[#27272A]'
                           : 'bg-indigo-50/50 dark:bg-indigo-950/25 border-indigo-200 dark:border-indigo-800/70 cursor-pointer hover:bg-indigo-50 dark:hover:bg-indigo-950/40'
@@ -2818,7 +3004,7 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
                           )}
                         </div>
                       </div>
-                    </div>
+                    </button>
                   );
                 });
               })()}

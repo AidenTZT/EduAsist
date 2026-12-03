@@ -361,6 +361,22 @@ export const AttendanceAudit: React.FC<AttendanceAuditProps> = ({
   const resumenesSeqRef = useRef<number>(0);
 
   useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (editingRecord && !savingJustification) {
+        setEditingRecord(null);
+        setModalError('');
+      } else if (selectedLogDetail) {
+        setSelectedLogDetail(null);
+      }
+    };
+    if (editingRecord || selectedLogDetail) {
+      document.addEventListener('keydown', onKeyDown);
+      return () => document.removeEventListener('keydown', onKeyDown);
+    }
+  }, [editingRecord, savingJustification, selectedLogDetail]);
+
+  useEffect(() => {
     fetchConfiguracion()
       .then((cfg) => {
         setInstConfig({
@@ -687,11 +703,11 @@ export const AttendanceAudit: React.FC<AttendanceAuditProps> = ({
           <ShieldAlert className="w-8 h-8" />
         </div>
         <h3 className="text-xl font-bold text-slate-900 dark:text-[#F4F4F5] mb-2">
-          Acceso Restringido (403 Forbidden)
+          Acceso Restringido
         </h3>
         <p className="text-sm text-slate-600 dark:text-slate-400 mb-4 leading-relaxed">
           El <strong>Módulo de Asistencia General y Gestión de Justificantes</strong> es accesible
-          únicamente por los roles <strong>Director</strong>, <strong>Coordinador</strong> y <strong>Coordinador Seccional</strong>. Los docentes de aula solo realizan el pase de lista regular y no pueden alterar registros con reposos o justificantes sin aprobación de coordinación.
+          únicamente por los roles <strong>Director</strong>, <strong>Coordinador</strong> y <strong>Coordinador Seccional</strong>. Los docentes solo realizan el pase de lista regular y no pueden alterar registros con reposos o justificantes sin aprobación de coordinación.
         </p>
         <span className="inline-block px-3 py-1 rounded-full text-xs font-mono font-bold bg-slate-100 dark:bg-[#181818] text-slate-600 dark:text-slate-400 border border-slate-200 dark:border-[#27272A]">
           Rol detectado: {currentUser?.rol ? currentUser.rol.toUpperCase() : 'NO_AUTORIZADO'}
@@ -878,7 +894,7 @@ export const AttendanceAudit: React.FC<AttendanceAuditProps> = ({
             </div>
 
             {/* Filter grid */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-7 gap-3 pt-3 border-t border-slate-100 dark:border-[#27272A]">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-3 border-t border-slate-100 dark:border-[#27272A]">
               {/* 0. Lapso Escolar */}
               <div>
                 <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
@@ -1299,25 +1315,25 @@ export const AttendanceAudit: React.FC<AttendanceAuditProps> = ({
                           <div className="font-bold text-emerald-600 dark:text-emerald-400">
                             {lb.presentes}
                           </div>
-                          <div className="text-slate-400">Pres.</div>
+                          <div className="text-slate-500 dark:text-zinc-400">Pres.</div>
                         </div>
                         <div className="bg-white dark:bg-[#121212] rounded-lg py-1 border border-slate-200/70 dark:border-[#27272A]">
                           <div className="font-bold text-amber-600 dark:text-amber-400">
                             {lb.tardes}
                           </div>
-                          <div className="text-slate-400">Tarde</div>
+                          <div className="text-slate-500 dark:text-zinc-400">Tarde</div>
                         </div>
                         <div className="bg-white dark:bg-[#121212] rounded-lg py-1 border border-slate-200/70 dark:border-[#27272A]">
                           <div className="font-bold text-rose-600 dark:text-rose-400">
                             {lb.ausentes}
                           </div>
-                          <div className="text-slate-400">Aus.</div>
+                          <div className="text-slate-500 dark:text-zinc-400">Aus.</div>
                         </div>
                         <div className="bg-white dark:bg-[#121212] rounded-lg py-1 border border-slate-200/70 dark:border-[#27272A]">
                           <div className="font-bold text-violet-600 dark:text-violet-400">
                             {lb.justificadosYReposos}
                           </div>
-                          <div className="text-slate-400">Justif.</div>
+                          <div className="text-slate-500 dark:text-zinc-400">Justif.</div>
                         </div>
                       </div>
                     </button>
@@ -1329,7 +1345,105 @@ export const AttendanceAudit: React.FC<AttendanceAuditProps> = ({
 
           {/* Table Container */}
           <div className="bg-white dark:bg-[#121212] rounded-2xl border border-slate-200 dark:border-[#27272A] overflow-hidden shadow-xs">
-            <div className="overflow-x-auto">
+            {/* Mobile Card View (< md) */}
+            <div className="md:hidden divide-y divide-slate-100 dark:divide-[#27272A]">
+              {loadingAsistencia ? (
+                <div className="p-3 space-y-3">
+                  {Array.from({ length: 4 }).map((_, idx) => (
+                    <div
+                      key={`mob-att-skel-${idx}`}
+                      className="p-3.5 rounded-xl border border-slate-200 dark:border-[#27272A] space-y-2.5 animate-pulse"
+                    >
+                      <div className="h-4 w-2/3 rounded bg-slate-200 dark:bg-[#27272A]" />
+                      <div className="h-3 w-1/2 rounded bg-slate-200 dark:bg-[#27272A]" />
+                      <div className="h-7 w-24 rounded-lg bg-slate-200 dark:bg-[#27272A]" />
+                    </div>
+                  ))}
+                </div>
+              ) : records.length === 0 ? (
+                <div className="py-10 px-4 text-center text-xs text-slate-500 dark:text-zinc-400">
+                  No se encontraron registros de asistencia con los filtros seleccionados.
+                </div>
+              ) : (
+                records.map((r, idx) => (
+                  <div
+                    key={`mob-${r.idAsistencia}`}
+                    onClick={() => openJustificationModal(r)}
+                    className="p-4 space-y-2.5 active:bg-indigo-50/40 dark:active:bg-indigo-950/20 cursor-pointer"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <span className="font-mono text-[11px] font-bold text-slate-500 dark:text-zinc-400">
+                            #{pageRowOffset + idx + 1}
+                          </span>
+                          <p className="font-bold text-xs text-slate-900 dark:text-[#F4F4F5] truncate">
+                            {r.estudianteApellidos}, {r.estudianteNombres}
+                          </p>
+                        </div>
+                        <p className="text-[11px] font-mono text-slate-500 dark:text-zinc-400 mt-0.5">
+                          {formatCedula(r.estudianteCedula || '')} •{' '}
+                          {r.nombreNivel ? `${r.nombreNivel} - ${r.nombreSeccion || 'U'}` : 'N/A'}
+                        </p>
+                      </div>
+                      <span
+                        className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold border shrink-0 ${getStatusBadgeClasses(
+                          r.estado
+                        )}`}
+                      >
+                        {r.estado === 'Reposo Médico' && <Stethoscope className="w-3 h-3" />}
+                        {r.estado === 'Justificado' && <FileCheck2 className="w-3 h-3" />}
+                        <span>{r.estado}</span>
+                      </span>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600 dark:text-slate-300">
+                      <span className="font-semibold">{r.nombreMateria || 'General'}</span>
+                      <span className="font-mono text-slate-500 dark:text-zinc-400">
+                        {formatDateEs(r.fecha)} • {formatTime(r.horaEntrada || '')}
+                      </span>
+                    </div>
+
+                    {r.lapsoNombre && (
+                      <div className="text-[10px] font-semibold text-indigo-600 dark:text-indigo-400">
+                        {r.lapsoNombre}
+                      </div>
+                    )}
+
+                    {r.motivoJustificacion && (
+                      <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-snug bg-slate-50 dark:bg-[#181818] p-2 rounded-lg border border-slate-100 dark:border-[#27272A]">
+                        {r.numeroJustificante && (
+                          <span className="font-mono font-bold text-indigo-600 dark:text-indigo-400 mr-1">
+                            [{r.numeroJustificante}]
+                          </span>
+                        )}
+                        {r.motivoJustificacion}
+                      </p>
+                    )}
+
+                    <div className="flex items-center justify-between gap-2 pt-1">
+                      <span className="text-[10px] text-slate-500 dark:text-zinc-400 truncate">
+                        {r.modificadoPorNombre ? `Validado por ${r.modificadoPorNombre}` : ''}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={isVacationNoLapso}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          openJustificationModal(r);
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-[11px] font-bold bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed shrink-0"
+                      >
+                        <Edit3 className="w-3 h-3" />
+                        <span>{isVacationNoLapso ? 'Pausado' : 'Justificar'}</span>
+                      </button>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+
+            <div className="hidden md:block overflow-x-auto">
               <table className="w-full text-left border-collapse text-xs">
                 <thead>
                   <tr className="bg-slate-50 dark:bg-[#181818] border-b border-slate-200 dark:border-[#27272A] text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
@@ -1348,7 +1462,7 @@ export const AttendanceAudit: React.FC<AttendanceAuditProps> = ({
                     renderTableSkeleton(6, 8)
                   ) : records.length === 0 ? (
                     <tr>
-                      <td colSpan={8} className="py-12 text-center text-slate-400 dark:text-slate-500">
+                      <td colSpan={8} className="py-12 text-center text-slate-500 dark:text-zinc-400">
                         No se encontraron registros de asistencia con los filtros seleccionados.
                       </td>
                     </tr>
@@ -1360,7 +1474,7 @@ export const AttendanceAudit: React.FC<AttendanceAuditProps> = ({
                         className="hover:bg-indigo-50/40 dark:hover:bg-indigo-950/20 transition-colors cursor-pointer group"
                         title="Clic para gestionar justificación o reposo médico"
                       >
-                        <td className="py-3 px-4 text-center font-mono text-slate-400 font-bold">
+                        <td className="py-3 px-4 text-center font-mono text-slate-500 dark:text-zinc-400 font-bold">
                           {pageRowOffset + idx + 1}
                         </td>
                         <td className="py-3 px-4 font-bold text-slate-900 dark:text-[#F4F4F5]">
@@ -1377,7 +1491,7 @@ export const AttendanceAudit: React.FC<AttendanceAuditProps> = ({
                         </td>
                         <td className="py-3 px-4 font-mono text-slate-600 dark:text-slate-400">
                           <div>{formatDateEs(r.fecha)}</div>
-                          <div className="text-[10px] text-slate-400">
+                          <div className="text-[10px] text-slate-500 dark:text-zinc-400">
                             {formatTime(r.horaEntrada || '')}
                           </div>
                           {r.lapsoNombre && (
@@ -1410,7 +1524,7 @@ export const AttendanceAudit: React.FC<AttendanceAuditProps> = ({
                             )}
 
                             {r.modificadoPorNombre && (
-                              <p className="text-[10px] text-slate-400 dark:text-slate-500">
+                              <p className="text-[10px] text-slate-500 dark:text-zinc-400">
                                 Validado por {r.modificadoPorNombre}
                                 {r.fechaRecepcionDocumento
                                   ? ` • Recibido: ${formatDateEs(r.fechaRecepcionDocumento)}`
@@ -1499,83 +1613,143 @@ export const AttendanceAudit: React.FC<AttendanceAuditProps> = ({
                 </div>
 
                 {filteredResumenes.length > 0 && (
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-left border-collapse text-xs">
-                      <thead>
-                        <tr className="bg-slate-50/70 dark:bg-[#181818]/70 border-b border-slate-200 dark:border-[#27272A] text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
-                          <th className="py-2.5 px-4 min-w-[180px]">Estudiante</th>
-                          <th className="py-2.5 px-4 min-w-[110px]">Año / Nivel</th>
-                          <th className="py-2.5 px-4 min-w-[130px]">Lapso</th>
-                          <th className="py-2.5 px-3 text-center">Pres.</th>
-                          <th className="py-2.5 px-3 text-center">Tarde</th>
-                          <th className="py-2.5 px-3 text-center">Aus.</th>
-                          <th className="py-2.5 px-3 text-center">Justif.</th>
-                          <th className="py-2.5 px-3 text-center">Total</th>
-                          <th className="py-2.5 px-3 text-center">Asist. %</th>
-                          <th className="py-2.5 px-4">Compactado</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100 dark:divide-[#27272A]">
-                        {filteredResumenes.slice(0, 100).map((r) => (
-                          <tr
-                            key={r.idResumen}
-                            className="hover:bg-slate-50/70 dark:hover:bg-[#181818]/70 transition-colors"
-                          >
-                            <td className="py-2.5 px-4">
-                              <div className="font-bold text-slate-900 dark:text-[#F4F4F5]">
+                  <>
+                    {/* Mobile Card View (< md) */}
+                    <div className="md:hidden divide-y divide-slate-100 dark:divide-[#27272A]">
+                      {filteredResumenes.slice(0, 100).map((r) => (
+                        <div key={`mob-res-${r.idResumen}`} className="p-4 space-y-2">
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <p className="font-bold text-xs text-slate-900 dark:text-[#F4F4F5] truncate">
                                 {r.estudianteNombre || `Estudiante #${r.estudianteId}`}
-                              </div>
-                              <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                              </p>
+                              <p className="text-[11px] font-mono text-slate-500 dark:text-zinc-400">
                                 {r.estudianteCedula ? formatCedula(r.estudianteCedula) : `ID ${r.estudianteId}`}
                                 {r.estadoAcademico && r.estadoAcademico !== 'ACTIVO' ? ` • ${r.estadoAcademico}` : ''}
-                              </div>
-                            </td>
-                            <td className="py-2.5 px-4">
-                              <div className="font-semibold text-slate-800 dark:text-slate-200">
-                                {r.anioLectivo}
-                              </div>
-                              {r.nombreNivel && (
-                                <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                                  {r.nombreNivel}
-                                </div>
-                              )}
-                            </td>
-                            <td className="py-2.5 px-4 text-slate-700 dark:text-slate-300 font-medium">
+                              </p>
+                            </div>
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-black bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 shrink-0">
+                              {r.porcentajeAsistencia.toFixed(1)}%
+                            </span>
+                          </div>
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600 dark:text-slate-300">
+                            <span className="font-semibold">
+                              {r.anioLectivo}
+                              {r.nombreNivel ? ` • ${r.nombreNivel}` : ''}
+                            </span>
+                            <span className="text-slate-500 dark:text-zinc-400">
                               {r.lapsoNombre || 'Consolidado anual'}
-                            </td>
-                            <td className="py-2.5 px-3 text-center font-bold text-emerald-600 dark:text-emerald-400 tabular-nums">
-                              {r.presentes}
-                            </td>
-                            <td className="py-2.5 px-3 text-center font-bold text-amber-600 dark:text-amber-400 tabular-nums">
-                              {r.tardes}
-                            </td>
-                            <td className="py-2.5 px-3 text-center font-bold text-rose-600 dark:text-rose-400 tabular-nums">
-                              {r.ausentes}
-                            </td>
-                            <td className="py-2.5 px-3 text-center font-bold text-violet-600 dark:text-violet-400 tabular-nums">
-                              {r.justificados + r.reposoMedico}
-                            </td>
-                            <td className="py-2.5 px-3 text-center font-bold text-slate-800 dark:text-[#F4F4F5] tabular-nums">
-                              {r.totalRegistros}
-                            </td>
-                            <td className="py-2.5 px-3 text-center">
-                              <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-black bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800">
-                                {r.porcentajeAsistencia.toFixed(1)}%
-                              </span>
-                            </td>
-                            <td className="py-2.5 px-4 text-[11px] text-slate-500 dark:text-slate-400 whitespace-nowrap">
-                              {formatDateEs(r.fechaCompactacion.slice(0, 10))}
-                            </td>
+                            </span>
+                          </div>
+                          <div className="grid grid-cols-5 gap-1 text-center text-[10px]">
+                            <div className="p-1.5 rounded-lg bg-slate-50 dark:bg-[#181818] border border-slate-100 dark:border-[#27272A]">
+                              <div className="font-bold text-emerald-600 dark:text-emerald-400 tabular-nums">{r.presentes}</div>
+                              <div className="text-slate-500 dark:text-zinc-400">Pres.</div>
+                            </div>
+                            <div className="p-1.5 rounded-lg bg-slate-50 dark:bg-[#181818] border border-slate-100 dark:border-[#27272A]">
+                              <div className="font-bold text-amber-600 dark:text-amber-400 tabular-nums">{r.tardes}</div>
+                              <div className="text-slate-500 dark:text-zinc-400">Tarde</div>
+                            </div>
+                            <div className="p-1.5 rounded-lg bg-slate-50 dark:bg-[#181818] border border-slate-100 dark:border-[#27272A]">
+                              <div className="font-bold text-rose-600 dark:text-rose-400 tabular-nums">{r.ausentes}</div>
+                              <div className="text-slate-500 dark:text-zinc-400">Aus.</div>
+                            </div>
+                            <div className="p-1.5 rounded-lg bg-slate-50 dark:bg-[#181818] border border-slate-100 dark:border-[#27272A]">
+                              <div className="font-bold text-violet-600 dark:text-violet-400 tabular-nums">{r.justificados + r.reposoMedico}</div>
+                              <div className="text-slate-500 dark:text-zinc-400">Justif.</div>
+                            </div>
+                            <div className="p-1.5 rounded-lg bg-slate-50 dark:bg-[#181818] border border-slate-100 dark:border-[#27272A]">
+                              <div className="font-bold text-slate-800 dark:text-[#F4F4F5] tabular-nums">{r.totalRegistros}</div>
+                              <div className="text-slate-500 dark:text-zinc-400">Total</div>
+                            </div>
+                          </div>
+                          <div className="text-[10px] text-slate-500 dark:text-zinc-400">
+                            Compactado: {formatDateEs(r.fechaCompactacion.slice(0, 10))}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+
+                    {/* Desktop Table (>= md) */}
+                    <div className="hidden md:block overflow-x-auto">
+                      <table className="w-full text-left border-collapse text-xs">
+                        <thead>
+                          <tr className="bg-slate-50/70 dark:bg-[#181818]/70 border-b border-slate-200 dark:border-[#27272A] text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
+                            <th className="py-2.5 px-4 min-w-[180px]">Estudiante</th>
+                            <th className="py-2.5 px-4 min-w-[110px]">Año / Nivel</th>
+                            <th className="py-2.5 px-4 min-w-[130px]">Lapso</th>
+                            <th className="py-2.5 px-3 text-center">Pres.</th>
+                            <th className="py-2.5 px-3 text-center">Tarde</th>
+                            <th className="py-2.5 px-3 text-center">Aus.</th>
+                            <th className="py-2.5 px-3 text-center">Justif.</th>
+                            <th className="py-2.5 px-3 text-center">Total</th>
+                            <th className="py-2.5 px-3 text-center">Asist. %</th>
+                            <th className="py-2.5 px-4">Compactado</th>
                           </tr>
-                        ))}
-                      </tbody>
-                    </table>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 dark:divide-[#27272A]">
+                          {filteredResumenes.slice(0, 100).map((r) => (
+                            <tr
+                              key={r.idResumen}
+                              className="hover:bg-slate-50/70 dark:hover:bg-[#181818]/70 transition-colors"
+                            >
+                              <td className="py-2.5 px-4">
+                                <div className="font-bold text-slate-900 dark:text-[#F4F4F5]">
+                                  {r.estudianteNombre || `Estudiante #${r.estudianteId}`}
+                                </div>
+                                <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                                  {r.estudianteCedula ? formatCedula(r.estudianteCedula) : `ID ${r.estudianteId}`}
+                                  {r.estadoAcademico && r.estadoAcademico !== 'ACTIVO' ? ` • ${r.estadoAcademico}` : ''}
+                                </div>
+                              </td>
+                              <td className="py-2.5 px-4">
+                                <div className="font-semibold text-slate-800 dark:text-slate-200">
+                                  {r.anioLectivo}
+                                </div>
+                                {r.nombreNivel && (
+                                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                                    {r.nombreNivel}
+                                  </div>
+                                )}
+                              </td>
+                              <td className="py-2.5 px-4 text-slate-700 dark:text-slate-300 font-medium">
+                                {r.lapsoNombre || 'Consolidado anual'}
+                              </td>
+                              <td className="py-2.5 px-3 text-center font-bold text-emerald-600 dark:text-emerald-400 tabular-nums">
+                                {r.presentes}
+                              </td>
+                              <td className="py-2.5 px-3 text-center font-bold text-amber-600 dark:text-amber-400 tabular-nums">
+                                {r.tardes}
+                              </td>
+                              <td className="py-2.5 px-3 text-center font-bold text-rose-600 dark:text-rose-400 tabular-nums">
+                                {r.ausentes}
+                              </td>
+                              <td className="py-2.5 px-3 text-center font-bold text-violet-600 dark:text-violet-400 tabular-nums">
+                                {r.justificados + r.reposoMedico}
+                              </td>
+                              <td className="py-2.5 px-3 text-center font-bold text-slate-800 dark:text-[#F4F4F5] tabular-nums">
+                                {r.totalRegistros}
+                              </td>
+                              <td className="py-2.5 px-3 text-center">
+                                <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-black bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800">
+                                  {r.porcentajeAsistencia.toFixed(1)}%
+                                </span>
+                              </td>
+                              <td className="py-2.5 px-4 text-[11px] text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                                {formatDateEs(r.fechaCompactacion.slice(0, 10))}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+
                     {filteredResumenes.length > 100 && (
                       <div className="px-4 py-2 text-[11px] text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-[#181818] border-t border-slate-200 dark:border-[#27272A]">
                         Mostrando los primeros 100 resúmenes de {filteredResumenes.length}. Utiliza el buscador o los filtros de Año/Lapso para acotar resultados.
                       </div>
                     )}
-                  </div>
+                  </>
                 )}
               </div>
             );
@@ -1593,10 +1767,10 @@ export const AttendanceAudit: React.FC<AttendanceAuditProps> = ({
               </div>
               <div>
                 <h2 className="text-base font-bold text-slate-900 dark:text-[#F4F4F5]">
-                  Logs de Seguridad y Auditoría Criptográfica
+                  Registros de Seguridad y Auditoría
                 </h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Trazabilidad inmutable de inicios de sesión, registros y justificaciones de asistencia, violaciones RBAC y cambios de horarios
+                  Trazabilidad de inicios de sesión, registros y justificaciones de asistencia, intentos de acceso no autorizados y cambios de horarios
                 </p>
               </div>
             </div>
@@ -1691,7 +1865,62 @@ export const AttendanceAudit: React.FC<AttendanceAuditProps> = ({
 
           {/* Audit Logs Table */}
           <div className="bg-white dark:bg-[#121212] rounded-2xl border border-slate-200 dark:border-[#27272A] overflow-hidden shadow-xs">
-            <div className="overflow-x-auto">
+            {/* Mobile Card View (< md) */}
+            <div className="md:hidden divide-y divide-slate-100 dark:divide-[#27272A]">
+              {loadingLogs ? (
+                <div className="p-3 space-y-3">
+                  {Array.from({ length: 4 }).map((_, idx) => (
+                    <div
+                      key={`mob-log-skel-${idx}`}
+                      className="p-3.5 rounded-xl border border-slate-200 dark:border-[#27272A] space-y-2 animate-pulse"
+                    >
+                      <div className="h-4 w-1/2 rounded bg-slate-200 dark:bg-[#27272A]" />
+                      <div className="h-3 w-3/4 rounded bg-slate-200 dark:bg-[#27272A]" />
+                    </div>
+                  ))}
+                </div>
+              ) : auditLogs.length === 0 ? (
+                <div className="py-10 px-4 text-center text-xs text-slate-500 dark:text-zinc-400">
+                  No se encontraron registros de auditoría para los criterios seleccionados.
+                </div>
+              ) : (
+                auditLogs.map((log) => (
+                  <div key={`mob-log-${log.idLog}`} className="p-4 space-y-2">
+                    <div className="flex items-start justify-between gap-2">
+                      <span
+                        className={`inline-block px-2 py-0.5 rounded-md text-[10px] font-extrabold border ${getActionBadge(
+                          log.accion
+                        )}`}
+                      >
+                        {log.accion}
+                      </span>
+                      <span className="font-mono text-[10px] text-slate-500 dark:text-zinc-400 shrink-0">
+                        {formatDateTimeCaracas(log.createdAt)}
+                      </span>
+                    </div>
+                    <div className="text-xs font-semibold text-slate-800 dark:text-slate-200 truncate">
+                      {log.emailOCedula || `Usuario #${log.idUsuario || 'N/A'}`}
+                    </div>
+                    <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-zinc-400">
+                      <span className="font-mono">
+                        {(log.rol || 'Sistema').toUpperCase()} • {log.entidad}
+                      </span>
+                      {log.detalles && (
+                        <button
+                          type="button"
+                          onClick={() => setSelectedLogDetail(log)}
+                          className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-[#181818] text-indigo-600 dark:text-indigo-400 hover:bg-slate-200 dark:hover:bg-[#27272A] text-[10px] font-bold cursor-pointer"
+                        >
+                          Ver detalle
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+
+            <div className="hidden md:block overflow-x-auto">
               <table className="w-full text-left border-collapse text-xs">
                 <thead>
                   <tr className="bg-slate-50 dark:bg-[#181818] border-b border-slate-200 dark:border-[#27272A] text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
@@ -1709,7 +1938,7 @@ export const AttendanceAudit: React.FC<AttendanceAuditProps> = ({
                     renderTableSkeleton(6, 7)
                   ) : auditLogs.length === 0 ? (
                     <tr>
-                      <td colSpan={7} className="py-12 text-center text-slate-400 dark:text-slate-500">
+                      <td colSpan={7} className="py-12 text-center text-slate-500 dark:text-zinc-400">
                         No se encontraron registros de auditoría para los criterios seleccionados.
                       </td>
                     </tr>
@@ -1750,7 +1979,7 @@ export const AttendanceAudit: React.FC<AttendanceAuditProps> = ({
                               onClick={() => setSelectedLogDetail(log)}
                               className="px-2 py-1 rounded-lg bg-slate-100 dark:bg-[#181818] text-indigo-600 dark:text-indigo-400 hover:bg-slate-200 dark:hover:bg-[#27272A] text-[10px] font-bold cursor-pointer"
                             >
-                              Ver JSON
+                              Ver detalle
                             </button>
                           )}
                         </td>
@@ -1779,10 +2008,13 @@ export const AttendanceAudit: React.FC<AttendanceAuditProps> = ({
       {editingRecord && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in duration-150"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="audit-justif-modal-title"
           onClick={closeJustificationModal}
         >
           <div
-            className="bg-white dark:bg-[#121212] rounded-3xl border border-slate-200 dark:border-[#27272A] shadow-2xl max-w-xl w-full overflow-hidden"
+            className="bg-white dark:bg-[#121212] rounded-3xl border border-slate-200 dark:border-[#27272A] shadow-2xl max-w-xl w-full max-h-[90vh] overflow-y-auto"
             onClick={(e) => e.stopPropagation()}
           >
             {/* Header */}
@@ -1792,7 +2024,7 @@ export const AttendanceAudit: React.FC<AttendanceAuditProps> = ({
                   <ClipboardCheck className="w-5 h-5" />
                 </div>
                 <div>
-                  <h3 className="text-base font-bold text-slate-900 dark:text-[#F4F4F5]">
+                  <h3 id="audit-justif-modal-title" className="text-base font-bold text-slate-900 dark:text-[#F4F4F5]">
                     Justificación y Reposo Médico
                   </h3>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
@@ -1804,7 +2036,8 @@ export const AttendanceAudit: React.FC<AttendanceAuditProps> = ({
                 type="button"
                 onClick={closeJustificationModal}
                 disabled={savingJustification}
-                className="p-1.5 rounded-xl hover:bg-slate-200 dark:hover:bg-[#27272A] text-slate-500 cursor-pointer"
+                aria-label="Cerrar modal"
+                className="p-2 rounded-xl hover:bg-slate-200 dark:hover:bg-[#27272A] text-slate-500 cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -2000,18 +2233,28 @@ export const AttendanceAudit: React.FC<AttendanceAuditProps> = ({
 
       {/* JSON Details Modal */}
       {selectedLogDetail && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in duration-200">
-          <div className="bg-white dark:bg-[#121212] rounded-3xl p-6 border border-slate-200 dark:border-[#27272A] shadow-2xl max-w-lg w-full">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in duration-200"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="audit-log-detail-title"
+          onClick={() => setSelectedLogDetail(null)}
+        >
+          <div
+            className="bg-white dark:bg-[#121212] rounded-3xl p-6 border border-slate-200 dark:border-[#27272A] shadow-2xl max-w-lg w-full max-h-[90vh] overflow-y-auto"
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="flex items-center justify-between pb-3 mb-3 border-b border-slate-100 dark:border-[#27272A]">
-              <h3 className="font-bold text-sm text-slate-900 dark:text-[#F4F4F5]">
+              <h3 id="audit-log-detail-title" className="font-bold text-sm text-slate-900 dark:text-[#F4F4F5]">
                 Detalles del Evento #{selectedLogDetail.idLog}
               </h3>
               <button
                 type="button"
                 onClick={() => setSelectedLogDetail(null)}
-                className="p-1 rounded-lg hover:bg-slate-100 dark:hover:bg-[#181818] text-slate-500 cursor-pointer"
+                aria-label="Cerrar modal"
+                className="p-2 rounded-lg hover:bg-slate-100 dark:hover:bg-[#181818] text-slate-500 cursor-pointer"
               >
-                ✕
+                <X className="w-4 h-4" />
               </button>
             </div>
             <pre className="bg-slate-50 dark:bg-[#000000] p-4 rounded-xl text-xs font-mono text-slate-800 dark:text-emerald-400 overflow-x-auto border border-slate-200 dark:border-[#27272A] max-h-64">

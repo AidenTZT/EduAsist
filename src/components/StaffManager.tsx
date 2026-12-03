@@ -79,6 +79,8 @@ export const StaffManager: React.FC<StaffManagerProps> = ({
     setLocalUsers(staffUsers);
   }, [staffUsers]);
 
+  const [protectedHintUserId, setProtectedHintUserId] = useState<number | null>(null);
+
   const handleReloadTable = async () => {
     const seq = ++staffSeqRef.current;
     setLoadingLocal(true);
@@ -140,6 +142,18 @@ export const StaffManager: React.FC<StaffManagerProps> = ({
   });
   const [savingSuplencia, setSavingSuplencia] = useState<boolean>(false);
   const [suplenciaModalMsg, setSuplenciaModalMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+
+  React.useEffect(() => {
+    if (!modalOpen && !suplenciasModalUser) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (suplenciasModalUser) setSuplenciasModalUser(null);
+        else if (modalOpen) setModalOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [modalOpen, suplenciasModalUser]);
 
   const canManageSuplencias =
     currentUser?.rol === 'director' || currentUser?.rol === 'coordinador';
@@ -437,7 +451,7 @@ export const StaffManager: React.FC<StaffManagerProps> = ({
           password: form.password.trim(),
           activo: form.activo,
         });
-        setMessage({ type: 'success', text: 'Personal registrado exitosamente en la base de datos local' });
+        setMessage({ type: 'success', text: 'Personal registrado exitosamente' });
       }
       setModalOpen(false);
       await onRefreshData();
@@ -526,7 +540,7 @@ export const StaffManager: React.FC<StaffManagerProps> = ({
               <UserCog className="w-6 h-6" />
             </div>
             <div>
-              <h2 className="text-lg font-bold text-slate-900 dark:text-[#F4F4F5]">Gestión de Personal & Roles (RBAC)</h2>
+              <h2 className="text-lg font-bold text-slate-900 dark:text-[#F4F4F5]">Gestión de Personal y Roles</h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
                 Control jerárquico estricto: Directores, Coordinadores, Coordinadores Seccionales, Docentes y Suplentes
               </p>
@@ -556,9 +570,9 @@ export const StaffManager: React.FC<StaffManagerProps> = ({
           <div className="mt-4 p-3.5 rounded-2xl bg-amber-50/80 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 text-xs text-amber-900 dark:text-amber-300 flex items-start gap-2.5">
             <ShieldAlert className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
             <div>
-              <p className="font-bold">Acceso de Solo Consulta (RBAC)</p>
+              <p className="font-bold">Acceso de Solo Consulta</p>
               <p className="text-[11px] text-amber-700 dark:text-amber-400 mt-0.5">
-                De acuerdo con la nueva jerarquía de roles, la capacidad de crear, editar o eliminar usuarios del personal institucional (Directores, Coordinadores y Docentes) está reservada exclusivamente para el <strong>Director General</strong>.
+                De acuerdo con la jerarquía institucional, la capacidad de crear, editar o eliminar usuarios del personal (Directores, Coordinadores y Docentes) está reservada exclusivamente para el <strong>Director General</strong>.
               </p>
             </div>
           </div>
@@ -626,7 +640,204 @@ export const StaffManager: React.FC<StaffManagerProps> = ({
           <ReloadTableButton onReload={handleReloadTable} loading={loadingLocal} />
         </div>
 
-        <div className="overflow-x-auto">
+        {/* Mobile Card View */}
+        <div className="md:hidden divide-y divide-slate-100 dark:divide-[#27272A]">
+          {filteredUsers.map((u) => {
+            let roleColor = 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700';
+            let roleLabel: string = u.rol;
+            if (u.rol === 'director') {
+              roleColor = 'bg-purple-100 dark:bg-purple-950/60 text-purple-800 dark:text-purple-300 border-purple-200 dark:border-purple-800 font-black';
+              roleLabel = 'Director';
+            }
+            if (u.rol === 'coordinador') {
+              roleColor = 'bg-blue-100 dark:bg-blue-950/60 text-blue-800 dark:text-blue-300 border-blue-200 dark:border-blue-800 font-bold';
+              roleLabel = 'Coordinador';
+            }
+            if (u.rol === 'coordinador_seccional') {
+              roleColor = 'bg-cyan-100 dark:bg-cyan-950/60 text-cyan-800 dark:text-cyan-300 border-cyan-200 dark:border-cyan-800 font-bold';
+              roleLabel = 'Coord. Seccional';
+            }
+            if (u.rol === 'docente') {
+              roleColor = 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800 font-bold';
+              roleLabel = 'Docente';
+            }
+            if (u.rol === 'docente_suplente') {
+              roleColor = 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800 font-bold';
+              roleLabel = 'Docente Suplente';
+            }
+
+            const activeUserSuplencias =
+              u.rol === 'docente_suplente'
+                ? suplencias.filter((s) => s.idSuplente === u.id && s.activo)
+                : [];
+            const assignedAnoChips =
+              u.rol === 'coordinador_seccional' && Array.isArray(u.anosAsignados)
+                ? u.anosAsignados.map((id) => anos.find((a) => a.idAno === id)?.nombreNivel.split(' - ')[0] || `Año #${id}`)
+                : [];
+            const otherDirectors = activeUsersList.filter((user) => user.rol === 'director' && user.id !== u.id);
+            const isMasterAdmin =
+              u.nombre.trim().toLowerCase() === 'admin' ||
+              u.email.toLowerCase() === 'admin@eduasist.edu' ||
+              u.email.toLowerCase() === 'admin@educontrol.edu' ||
+              u.email.toLowerCase() === 'adrian0424344@gmail.com' ||
+              u.cedula?.toLowerCase() === 'admin';
+            const isProtectedDirector = u.rol === 'director' && otherDirectors.length === 0;
+
+            return (
+              <div key={`staff-card-${u.id}`} className="p-4 space-y-3">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="flex items-center flex-wrap gap-1.5">
+                      <span className="font-bold text-sm text-slate-900 dark:text-[#F4F4F5]">
+                        {u.nombre} {u.apellidos}
+                      </span>
+                      {isMasterAdmin && (
+                        <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-100 dark:bg-amber-950/70 text-amber-800 dark:text-amber-400 border border-amber-300 dark:border-amber-700/60">
+                          <ShieldCheck className="w-3 h-3 text-amber-600 dark:text-amber-400" />
+                          Maestro
+                        </span>
+                      )}
+                      {u.activo === false && (
+                        <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-100 dark:bg-rose-950/70 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800">
+                          Inactivo
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-xs text-slate-500 dark:text-zinc-400 font-mono truncate mt-0.5">
+                      {u.email}
+                      {u.usuario && <span className="ml-1.5 text-indigo-600 dark:text-indigo-400 font-semibold">@{u.usuario}</span>}
+                    </p>
+                  </div>
+                  <span className={`shrink-0 px-2.5 py-0.5 rounded-full text-[10px] uppercase border ${roleColor}`}>
+                    {roleLabel}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2 text-xs bg-slate-50 dark:bg-[#181818] p-2.5 rounded-xl border border-slate-200/80 dark:border-[#27272A]">
+                  <div>
+                    <span className="text-[10px] uppercase font-bold text-slate-500 dark:text-zinc-400 block">Cédula</span>
+                    <span className="font-mono font-semibold text-slate-800 dark:text-slate-200">
+                      {u.cedula ? formatCedula(u.cedula) : '--'}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-[10px] uppercase font-bold text-slate-500 dark:text-zinc-400 block">Teléfono</span>
+                    <span className="font-medium text-slate-700 dark:text-slate-300">
+                      {u.telefono || 'Sin teléfono'}
+                    </span>
+                  </div>
+                  <div className="col-span-2 pt-1 border-t border-slate-200/70 dark:border-[#27272A]">
+                    <span className="text-[10px] uppercase font-bold text-slate-500 dark:text-zinc-400 block">Cargo</span>
+                    <span className="font-bold text-slate-800 dark:text-slate-200">{resolveUserCargo(u.cargo, u.rol)}</span>
+                  </div>
+                </div>
+
+                {assignedAnoChips.length > 0 && (
+                  <div className="flex flex-wrap gap-1">
+                    {assignedAnoChips.map((chip, cIdx) => (
+                      <span
+                        key={cIdx}
+                        className="px-2 py-0.5 rounded text-[10px] font-semibold bg-cyan-50 dark:bg-cyan-950/40 text-cyan-800 dark:text-cyan-300 border border-cyan-200/80 dark:border-cyan-800/60"
+                      >
+                        {chip}
+                      </span>
+                    ))}
+                  </div>
+                )}
+
+                {u.rol === 'docente_suplente' && (
+                  <p className="text-[11px] font-semibold text-amber-700 dark:text-amber-400">
+                    {activeUserSuplencias.length} suplencia(s) activa(s)
+                  </p>
+                )}
+
+                <div className="flex items-center justify-end gap-2 pt-1">
+                  {currentUser?.rol === 'director' ? (
+                    <>
+                      {u.rol === 'docente_suplente' && (
+                        <button
+                          type="button"
+                          onClick={() => openSuplenciasModal(u)}
+                          className="px-3 py-2 text-xs font-bold text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 hover:bg-amber-100 border border-amber-200 dark:border-amber-800 rounded-xl cursor-pointer inline-flex items-center gap-1.5"
+                        >
+                          <RefreshCw className="w-3.5 h-3.5" />
+                          <span>Suplencias</span>
+                        </button>
+                      )}
+                      {isProtectedDirector ? (
+                        <button
+                          type="button"
+                          onClick={() => setProtectedHintUserId((prev) => (prev === u.id ? null : u.id))}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-[#181818] border border-slate-200 dark:border-[#27272A] text-slate-600 dark:text-slate-300 text-xs font-semibold cursor-pointer"
+                        >
+                          <Lock className="w-3.5 h-3.5 text-amber-500 dark:text-amber-400 shrink-0" />
+                          <span>Protegido</span>
+                        </button>
+                      ) : confirmDeleteUserId === u.id ? (
+                        <div className="inline-flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => handleDelete(u)}
+                            className="px-3 py-1.5 bg-rose-600 hover:bg-rose-700 text-white rounded-xl text-xs font-bold cursor-pointer"
+                          >
+                            ¿Confirmar?
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteUserId(null)}
+                            className="px-2.5 py-1.5 text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-[#27272A] rounded-xl text-xs font-bold cursor-pointer"
+                          >
+                            Cancelar
+                          </button>
+                        </div>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => openModal(u)}
+                            className="p-2 text-slate-600 dark:text-slate-300 hover:text-indigo-600 bg-slate-100 dark:bg-[#181818] rounded-xl cursor-pointer"
+                            aria-label={`Editar a ${u.nombre} ${u.apellidos}`}
+                          >
+                            <Edit2 className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDelete(u)}
+                            className="p-2 text-slate-500 dark:text-slate-400 hover:text-rose-600 bg-slate-100 dark:bg-[#181818] rounded-xl cursor-pointer"
+                            aria-label={`Eliminar a ${u.nombre} ${u.apellidos}`}
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </>
+                      )}
+                    </>
+                  ) : canManageSuplencias && u.rol === 'docente_suplente' ? (
+                    <button
+                      type="button"
+                      onClick={() => openSuplenciasModal(u)}
+                      className="px-3 py-2 text-xs font-bold text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-xl cursor-pointer inline-flex items-center gap-1.5"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      <span>Suplencias</span>
+                    </button>
+                  ) : (
+                    <span className="text-[11px] text-slate-500 dark:text-zinc-400 italic">Solo lectura</span>
+                  )}
+                </div>
+                {isProtectedDirector && protectedHintUserId === u.id && (
+                  <p className="text-[11px] text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 rounded-xl px-3 py-2">
+                    {isMasterAdmin
+                      ? 'Usuario Maestro protegido: registre y active otro Director antes de editar o eliminar esta cuenta.'
+                      : 'Único Director activo: protegido para evitar que el plantel quede sin administración.'}
+                  </p>
+                )}
+              </div>
+            );
+          })}
+        </div>
+
+        {/* Desktop Table View */}
+        <div className="hidden md:block overflow-x-auto">
           <table className="w-full text-left border-collapse text-sm">
             <thead>
               <tr className="border-b border-slate-200 dark:border-[#27272A] text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider bg-slate-50/50 dark:bg-[#181818]/60">
@@ -634,7 +845,7 @@ export const StaffManager: React.FC<StaffManagerProps> = ({
                 <th className="py-3 px-4">Cédula</th>
                 <th className="py-3 px-4">Contacto</th>
                 <th className="py-3 px-4 text-center">Cargo y Rol</th>
-                <th className="py-3 px-4 text-right w-36">Acciones</th>
+                <th className="py-3 px-4 text-right w-40">Acciones</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-[#27272A]">
@@ -704,7 +915,7 @@ export const StaffManager: React.FC<StaffManagerProps> = ({
                           </span>
                         )}
                       </div>
-                      <div className="text-xs text-slate-400 dark:text-slate-500 font-mono flex items-center flex-wrap gap-x-2">
+                      <div className="text-xs text-slate-500 dark:text-zinc-400 font-mono flex items-center flex-wrap gap-x-2">
                         <span>{u.email}</span>
                         {u.usuario && (
                           <span className="text-[11px] text-indigo-600 dark:text-indigo-400 font-semibold">
@@ -726,7 +937,7 @@ export const StaffManager: React.FC<StaffManagerProps> = ({
                         </span>
                         <span
                           className={`inline-block px-2.5 py-0.5 rounded-full text-[10px] uppercase border ${roleColor}`}
-                          title={`Rol del sistema (RBAC): ${u.rol}`}
+                          title={`Rol institucional: ${roleLabel}`}
                         >
                           Rol: {roleLabel}
                         </span>
@@ -751,69 +962,81 @@ export const StaffManager: React.FC<StaffManagerProps> = ({
                     </td>
                     <td className="py-3 px-4 text-right">
                       {currentUser?.rol === 'director' ? (
-                        <div className="space-x-1 inline-flex items-center">
-                          {u.rol === 'docente_suplente' && (
-                            <button
-                              type="button"
-                              onClick={() => openSuplenciasModal(u)}
-                              className="px-2 py-1 text-[11px] font-bold text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 hover:bg-amber-100 dark:hover:bg-amber-900/50 border border-amber-200 dark:border-amber-800 rounded-lg transition-colors cursor-pointer inline-flex items-center gap-1"
-                              title="Asignar o gestionar suplencias de este docente"
-                            >
-                              <RefreshCw className="w-3 h-3" />
-                              <span>Suplencias</span>
-                            </button>
-                          )}
-                          {isProtectedDirector ? (
-                            <div
-                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-[#181818] border border-slate-200 dark:border-[#27272A] text-slate-500 dark:text-slate-400 text-xs font-medium cursor-help"
-                              title={
-                                isMasterAdmin
-                                  ? 'Usuario Maestro Protegido: Solo puede ser editado o eliminado si ya se ha registrado previamente al menos otro Director en la institución.'
-                                  : 'Único Director Activo: Protegido contra eliminación/edición para evitar que el sistema quede sin Director.'
-                              }
-                            >
-                              <Lock className="w-3 h-3 text-amber-500 dark:text-amber-400 shrink-0" />
-                              <span className="text-[11px] font-semibold">Protegido</span>
-                            </div>
-                          ) : confirmDeleteUserId === u.id ? (
-                            <div className="inline-flex items-center space-x-1">
+                        <div className="flex flex-col items-end gap-1">
+                          <div className="space-x-1 inline-flex items-center">
+                            {u.rol === 'docente_suplente' && (
                               <button
-                                onClick={() => handleDelete(u)}
-                                className="px-2 py-1 bg-rose-600 hover:bg-rose-700 text-white rounded-lg text-[11px] font-bold cursor-pointer transition-colors"
+                                type="button"
+                                onClick={() => openSuplenciasModal(u)}
+                                className="px-2 py-1 text-[11px] font-bold text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 hover:bg-amber-100 dark:hover:bg-amber-900/50 border border-amber-200 dark:border-amber-800 rounded-lg transition-colors cursor-pointer inline-flex items-center gap-1"
+                                title="Asignar o gestionar suplencias de este docente"
                               >
-                                ¿Confirmar?
+                                <RefreshCw className="w-3 h-3" />
+                                <span>Suplencias</span>
                               </button>
+                            )}
+                            {isProtectedDirector ? (
                               <button
-                                onClick={() => setConfirmDeleteUserId(null)}
-                                className="px-1.5 py-1 text-slate-500 hover:bg-slate-100 dark:hover:bg-[#27272A] rounded-lg text-xs font-bold cursor-pointer"
+                                type="button"
+                                onClick={() => setProtectedHintUserId((prev) => (prev === u.id ? null : u.id))}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-[#181818] border border-slate-200 dark:border-[#27272A] text-slate-600 dark:text-slate-300 text-xs font-medium cursor-pointer hover:border-amber-300 dark:hover:border-amber-700"
+                                title={
+                                  isMasterAdmin
+                                    ? 'Usuario Maestro Protegido: Solo puede ser editado o eliminado si ya se ha registrado previamente al menos otro Director en la institución.'
+                                    : 'Único Director Activo: Protegido contra eliminación/edición para evitar que el sistema quede sin Director.'
+                                }
                               >
-                                ✕
+                                <Lock className="w-3 h-3 text-amber-500 dark:text-amber-400 shrink-0" />
+                                <span className="text-[11px] font-semibold">Protegido</span>
                               </button>
-                            </div>
-                          ) : (
-                            <>
-                              <button
-                                onClick={() => openModal(u)}
-                                className="p-1.5 text-slate-600 dark:text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-slate-100 dark:hover:bg-[#27272A] rounded-lg transition-colors cursor-pointer"
-                                title="Editar"
-                              >
-                                <Edit2 className="w-3.5 h-3.5" />
-                              </button>
-                              <button
-                                onClick={() => handleDelete(u)}
-                                className="p-1.5 text-slate-400 dark:text-slate-500 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-lg transition-colors cursor-pointer"
-                                title="Eliminar"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            </>
+                            ) : confirmDeleteUserId === u.id ? (
+                              <div className="inline-flex items-center space-x-1">
+                                <button
+                                  onClick={() => handleDelete(u)}
+                                  className="px-2.5 py-1.5 bg-rose-600 hover:bg-rose-700 text-white rounded-lg text-[11px] font-bold cursor-pointer transition-colors"
+                                >
+                                  ¿Confirmar?
+                                </button>
+                                <button
+                                  onClick={() => setConfirmDeleteUserId(null)}
+                                  className="p-1.5 text-slate-500 hover:bg-slate-100 dark:hover:bg-[#27272A] rounded-lg text-xs font-bold cursor-pointer"
+                                  aria-label="Cancelar eliminación"
+                                >
+                                  ✕
+                                </button>
+                              </div>
+                            ) : (
+                              <>
+                                <button
+                                  onClick={() => openModal(u)}
+                                  className="p-2 text-slate-600 dark:text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-slate-100 dark:hover:bg-[#27272A] rounded-lg transition-colors cursor-pointer"
+                                  title="Editar"
+                                  aria-label={`Editar a ${u.nombre} ${u.apellidos}`}
+                                >
+                                  <Edit2 className="w-4 h-4" />
+                                </button>
+                                <button
+                                  onClick={() => handleDelete(u)}
+                                  className="p-2 text-slate-400 dark:text-slate-500 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-lg transition-colors cursor-pointer"
+                                  title="Eliminar"
+                                  aria-label={`Eliminar a ${u.nombre} ${u.apellidos}`}
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                </button>
+                              </>
+                            )}
+                          </div>
+                          {isProtectedDirector && protectedHintUserId === u.id && (
+                            <span className="text-[10px] text-amber-700 dark:text-amber-300 text-right max-w-[200px] leading-tight">
+                              Requiere otro Director activo para editar o eliminar.
+                            </span>
                           )}
                         </div>
                       ) : canManageSuplencias && u.rol === 'docente_suplente' ? (
                         <button
                           type="button"
                           onClick={() => openSuplenciasModal(u)}
-                          className="px-2.5 py-1 text-[11px] font-bold text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 hover:bg-amber-100 dark:hover:bg-amber-900/50 border border-amber-200 dark:border-amber-800 rounded-lg transition-colors cursor-pointer inline-flex items-center gap-1"
+                          className="px-2.5 py-1.5 text-[11px] font-bold text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 hover:bg-amber-100 dark:hover:bg-amber-900/50 border border-amber-200 dark:border-amber-800 rounded-lg transition-colors cursor-pointer inline-flex items-center gap-1"
                         >
                           <RefreshCw className="w-3 h-3" />
                           <span>Suplencias</span>
@@ -832,16 +1055,29 @@ export const StaffManager: React.FC<StaffManagerProps> = ({
 
       {/* Modal: Crear / Editar Personal */}
       {modalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-xs p-4">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="staff-modal-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setModalOpen(false);
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-xs p-4"
+        >
           <div className="bg-white dark:bg-[#121212] rounded-3xl max-w-lg w-full max-h-[90vh] overflow-y-auto shadow-2xl border border-slate-200 dark:border-[#27272A] transition-colors">
             <div className="p-4 bg-slate-50 dark:bg-[#181818] border-b border-slate-200 dark:border-[#27272A] flex items-center justify-between">
               <div className="flex items-center space-x-2">
                 <UserCog className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
-                <h3 className="font-bold text-base text-slate-900 dark:text-[#F4F4F5]">
+                <h3 id="staff-modal-title" className="font-bold text-base text-slate-900 dark:text-[#F4F4F5]">
                   {editItem ? 'Editar Personal' : 'Nuevo Usuario del Sistema'}
                 </h3>
               </div>
-              <button onClick={() => setModalOpen(false)} className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer">
+              <button
+                type="button"
+                onClick={() => setModalOpen(false)}
+                className="p-2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer rounded-xl"
+                aria-label="Cerrar modal"
+              >
                 <X className="w-5 h-5" />
               </button>
             </div>
@@ -897,7 +1133,7 @@ export const StaffManager: React.FC<StaffManagerProps> = ({
                 )}
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Cédula</label>
                   <input
@@ -1050,7 +1286,7 @@ export const StaffManager: React.FC<StaffManagerProps> = ({
               <div className="p-3.5 rounded-2xl bg-slate-50/80 dark:bg-[#181818]/70 border border-slate-200 dark:border-[#27272A] space-y-3">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                    Rol del Sistema (RBAC)
+                    Rol en el Sistema
                   </label>
                   <select
                     value={form.rol}
@@ -1214,7 +1450,7 @@ export const StaffManager: React.FC<StaffManagerProps> = ({
               </label>
 
               <div className="p-3 rounded-xl bg-indigo-50/70 dark:bg-indigo-950/30 border border-indigo-200/80 dark:border-indigo-900 text-[11px] text-indigo-900 dark:text-indigo-200 leading-relaxed">
-                El personal ingresa mediante <strong>usuario, correo o cédula</strong> junto con su contraseña cifrada con <strong>bcrypt</strong> en nuestra base de datos.
+                El personal accede mediante su <strong>usuario, correo o cédula</strong> junto con su contraseña institucional.
               </div>
 
               {modalError && (
@@ -1246,7 +1482,15 @@ export const StaffManager: React.FC<StaffManagerProps> = ({
       )}
       {/* Modal: Gestión Rápida de Suplencias del Docente Suplente */}
       {suplenciasModalUser && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-xs p-4">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="quick-suplencias-modal-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setSuplenciasModalUser(null);
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-xs p-4"
+        >
           <div className="bg-white dark:bg-[#121212] rounded-3xl max-w-2xl w-full max-h-[90vh] overflow-y-auto shadow-2xl border border-slate-200 dark:border-[#27272A] transition-colors">
             <div className="p-4 bg-amber-50/80 dark:bg-amber-950/30 border-b border-amber-200 dark:border-amber-900/50 flex items-center justify-between">
               <div className="flex items-center space-x-2.5">
@@ -1254,7 +1498,7 @@ export const StaffManager: React.FC<StaffManagerProps> = ({
                   <RefreshCw className="w-5 h-5" />
                 </div>
                 <div>
-                  <h3 className="font-bold text-base text-slate-900 dark:text-[#F4F4F5]">
+                  <h3 id="quick-suplencias-modal-title" className="font-bold text-base text-slate-900 dark:text-[#F4F4F5]">
                     Suplencias de {suplenciasModalUser.nombre} {suplenciasModalUser.apellidos}
                   </h3>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
@@ -1265,7 +1509,8 @@ export const StaffManager: React.FC<StaffManagerProps> = ({
               <button
                 type="button"
                 onClick={() => setSuplenciasModalUser(null)}
-                className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
+                className="p-2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer rounded-xl"
+                aria-label="Cerrar modal"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -1386,8 +1631,9 @@ export const StaffManager: React.FC<StaffManagerProps> = ({
                               <button
                                 type="button"
                                 onClick={() => setConfirmDeleteQuickSuplenciaId(sup.idSuplencia)}
-                                className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
+                                className="p-2 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
                                 title="Eliminar suplencia"
+                                aria-label="Eliminar suplencia"
                               >
                                 <Trash2 className="w-3.5 h-3.5" />
                               </button>

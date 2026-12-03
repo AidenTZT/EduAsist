@@ -127,6 +127,7 @@ export const StudentsDirectory: React.FC<StudentsDirectoryProps> = ({
 
   const [confirmDeleteRepId, setConfirmDeleteRepId] = useState<number | null>(null);
   const [deletingRepId, setDeletingRepId] = useState<number | null>(null);
+  const [blockedRepDeleteId, setBlockedRepDeleteId] = useState<number | null>(null);
 
   // Modal de Credenciales de Acceso para Representantes (Director y Coordinador autorizados)
   const [credModalOpen, setCredModalOpen] = useState<boolean>(false);
@@ -174,6 +175,23 @@ export const StudentsDirectory: React.FC<StudentsDirectoryProps> = ({
       setFilterSeccionId(0);
     }
   }, [anos, secciones, filterAnoId, filterSeccionId]);
+
+  useEffect(() => {
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (studentModalOpen && !saving) {
+        setStudentModalOpen(false);
+      } else if (repModalOpen && !saving) {
+        setRepModalOpen(false);
+      } else if (credModalOpen && !savingCred) {
+        setCredModalOpen(false);
+      }
+    };
+    if (studentModalOpen || repModalOpen || credModalOpen) {
+      document.addEventListener('keydown', handleEsc);
+      return () => document.removeEventListener('keydown', handleEsc);
+    }
+  }, [studentModalOpen, repModalOpen, credModalOpen, saving, savingCred]);
 
   useEffect(() => {
     if (!repDropdownOpen) return;
@@ -293,7 +311,7 @@ export const StudentsDirectory: React.FC<StudentsDirectoryProps> = ({
       });
       setFeedback({
         type: 'success',
-        text: `Credenciales locales de ${credRep.nombres} ${credRep.apellidos} actualizadas correctamente.`,
+        text: `Credenciales de ${credRep.nombres} ${credRep.apellidos} actualizadas correctamente.`,
       });
       setCredModalOpen(false);
       await onRefreshData();
@@ -834,7 +852,7 @@ export const StudentsDirectory: React.FC<StudentsDirectoryProps> = ({
                         </div>
                       </div>
                     </div>
-                    <span className="font-mono text-xs font-bold text-slate-400 dark:text-slate-500 bg-slate-50 dark:bg-[#181818] px-2 py-0.5 rounded-md border border-slate-200 dark:border-[#27272A]">
+                    <span className="font-mono text-xs font-bold text-slate-500 dark:text-zinc-400 bg-slate-50 dark:bg-[#181818] px-2 py-0.5 rounded-md border border-slate-200 dark:border-[#27272A]">
                       #{(safeStudentPage - 1) * DIRECTORY_PAGE_SIZE + idx + 1}
                     </span>
                   </div>
@@ -869,7 +887,7 @@ export const StudentsDirectory: React.FC<StudentsDirectoryProps> = ({
                         <div className="font-medium text-slate-800 dark:text-slate-200 text-xs">
                           {st.representanteNombres} {st.representanteApellidos}
                         </div>
-                        <div className="font-mono text-[11px] text-slate-400 dark:text-slate-500">
+                        <div className="font-mono text-[11px] text-slate-500 dark:text-zinc-400">
                           {formatCedula(st.representanteCedula || '')}
                         </div>
                       </div>
@@ -974,7 +992,7 @@ export const StudentsDirectory: React.FC<StudentsDirectoryProps> = ({
                   ) : (
                     paginatedStudents.map((st, index) => (
                       <tr key={st.idEstudiante} className="hover:bg-slate-50/70 dark:hover:bg-[#181818]/70 transition-colors">
-                        <td className="py-3 px-4 text-center font-mono text-xs text-slate-400 dark:text-slate-500 font-bold">
+                        <td className="py-3 px-4 text-center font-mono text-xs text-slate-500 dark:text-zinc-400 font-bold">
                           {(safeStudentPage - 1) * DIRECTORY_PAGE_SIZE + index + 1}
                         </td>
                         <td className="sticky left-0 z-10 bg-white dark:bg-[#121212] py-3 px-4 min-w-[220px] border-r border-slate-100 dark:border-[#27272A] shadow-[4px_0_6px_-2px_rgba(0,0,0,0.06)] dark:shadow-[4px_0_6px_-2px_rgba(0,0,0,0.5)]">
@@ -1011,7 +1029,7 @@ export const StudentsDirectory: React.FC<StudentsDirectoryProps> = ({
                           <div className="font-medium text-slate-800 dark:text-slate-200 text-xs">
                             {st.representanteNombres} {st.representanteApellidos}
                           </div>
-                          <div className="font-mono text-[11px] text-slate-400 dark:text-slate-500">
+                          <div className="font-mono text-[11px] text-slate-500 dark:text-zinc-400">
                             {formatCedula(st.representanteCedula || '')}
                           </div>
                         </td>
@@ -1254,17 +1272,21 @@ export const StudentsDirectory: React.FC<StudentsDirectoryProps> = ({
                                 type="button"
                                 onClick={() => {
                                   if (linkedStudents.length > 0) {
+                                    setBlockedRepDeleteId((prev) =>
+                                      prev === rep.idRepresentante ? null : rep.idRepresentante
+                                    );
                                     setFeedback({
                                       type: 'error',
                                       text: `No se puede eliminar: tiene ${linkedStudents.length} alumno(s) vinculado(s). Reasígnelos primero.`,
                                     });
                                   } else {
+                                    setBlockedRepDeleteId(null);
                                     setConfirmDeleteRepId(rep.idRepresentante);
                                   }
                                 }}
                                 className={`flex items-center justify-center space-x-1 py-2.5 min-h-[44px] rounded-xl text-xs font-bold border transition-colors cursor-pointer ${
                                   linkedStudents.length > 0
-                                    ? 'bg-slate-50 dark:bg-[#181818] text-slate-400 dark:text-slate-600 border-slate-200 dark:border-[#27272A] opacity-60'
+                                    ? 'bg-slate-50 dark:bg-[#181818] text-slate-500 dark:text-zinc-400 border-slate-200 dark:border-[#27272A] opacity-75'
                                     : 'bg-slate-100 dark:bg-[#181818] hover:bg-rose-50 dark:hover:bg-rose-950/40 text-slate-700 dark:text-slate-300 hover:text-rose-600 dark:hover:text-rose-400 border-slate-200 dark:border-[#27272A]'
                                 }`}
                                 title={
@@ -1277,6 +1299,21 @@ export const StudentsDirectory: React.FC<StudentsDirectoryProps> = ({
                                 <span>Borrar</span>
                               </button>
                             )}
+                          </div>
+                        )}
+                        {blockedRepDeleteId === rep.idRepresentante && linkedStudents.length > 0 && (
+                          <div className="mt-2 p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/80 text-[11px] font-medium text-amber-900 dark:text-amber-200 flex items-center justify-between gap-2">
+                            <span>
+                              No puede eliminarse mientras tenga {linkedStudents.length} alumno(s) asignado(s). Reasígnelos primero.
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setBlockedRepDeleteId(null)}
+                              aria-label="Cerrar aviso"
+                              className="p-1 rounded hover:bg-black/5 dark:hover:bg-white/10 shrink-0 cursor-pointer"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
                           </div>
                         )}
                       </div>
@@ -1315,7 +1352,7 @@ export const StudentsDirectory: React.FC<StudentsDirectoryProps> = ({
                       const linkedStudents = estudiantes.filter((e) => e.idRepresentante === rep.idRepresentante);
                       return (
                         <tr key={rep.idRepresentante} className="hover:bg-slate-50/70 dark:hover:bg-[#181818]/70 transition-colors">
-                          <td className="py-3 px-4 text-center font-mono text-xs text-slate-400 dark:text-slate-500 font-bold">
+                          <td className="py-3 px-4 text-center font-mono text-xs text-slate-500 dark:text-zinc-400 font-bold">
                             {(safeRepPage - 1) * DIRECTORY_PAGE_SIZE + index + 1}
                           </td>
                           <td className="sticky left-0 z-10 bg-white dark:bg-[#121212] py-3 px-4 min-w-[220px] border-r border-slate-100 dark:border-[#27272A] shadow-[4px_0_6px_-2px_rgba(0,0,0,0.06)] dark:shadow-[4px_0_6px_-2px_rgba(0,0,0,0.5)]">
@@ -1407,19 +1444,29 @@ export const StudentsDirectory: React.FC<StudentsDirectoryProps> = ({
                                   </button>
                                   {canDeleteRep && (
                                     <button
+                                      type="button"
                                       onClick={() => {
                                         if (linkedStudents.length > 0) {
+                                          setBlockedRepDeleteId((prev) =>
+                                            prev === rep.idRepresentante ? null : rep.idRepresentante
+                                          );
                                           setFeedback({
                                             type: 'error',
                                             text: `No se puede eliminar: tiene ${linkedStudents.length} alumno(s) vinculado(s).`,
                                           });
                                         } else {
+                                          setBlockedRepDeleteId(null);
                                           setConfirmDeleteRepId(rep.idRepresentante);
                                         }
                                       }}
-                                      className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
+                                      aria-label={
                                         linkedStudents.length > 0
-                                          ? 'text-slate-300 dark:text-slate-600 cursor-not-allowed'
+                                          ? 'No se puede eliminar con alumnos asignados'
+                                          : 'Eliminar Representante'
+                                      }
+                                      className={`p-2 rounded-lg transition-colors cursor-pointer ${
+                                        linkedStudents.length > 0
+                                          ? 'text-slate-400 dark:text-zinc-500 hover:bg-amber-50 dark:hover:bg-amber-950/30'
                                           : 'text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40'
                                       }`}
                                       title={
@@ -1432,6 +1479,11 @@ export const StudentsDirectory: React.FC<StudentsDirectoryProps> = ({
                                     </button>
                                   )}
                                 </div>
+                              )}
+                              {blockedRepDeleteId === rep.idRepresentante && linkedStudents.length > 0 && (
+                                <p className="mt-1 text-[11px] font-medium text-amber-700 dark:text-amber-300 text-right">
+                                  Reasigna primero sus {linkedStudents.length} alumno(s) vinculado(s).
+                                </p>
                               )}
                             </td>
                           )}
@@ -1478,16 +1530,32 @@ export const StudentsDirectory: React.FC<StudentsDirectoryProps> = ({
 
       {/* Modal: Inscribir / Editar Estudiante */}
       {studentModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4">
-          <div className="bg-white dark:bg-[#121212] rounded-3xl max-w-md w-full max-h-[90vh] flex flex-col shadow-2xl border border-slate-200 dark:border-[#27272A] overflow-hidden">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="student-modal-title"
+          onClick={() => {
+            if (!saving) setStudentModalOpen(false);
+          }}
+        >
+          <div
+            className="bg-white dark:bg-[#121212] rounded-3xl max-w-md w-full max-h-[90vh] flex flex-col shadow-2xl border border-slate-200 dark:border-[#27272A] overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="p-4 bg-slate-50 dark:bg-[#181818] border-b border-slate-200 dark:border-[#27272A] flex items-center justify-between shrink-0">
               <div className="flex items-center space-x-2">
                 <UserPlus className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
-                <h3 className="font-bold text-base text-slate-900 dark:text-[#F4F4F5]">
+                <h3 id="student-modal-title" className="font-bold text-base text-slate-900 dark:text-[#F4F4F5]">
                   {editingStudent ? 'Editar Estudiante' : 'Inscribir Estudiante'}
                 </h3>
               </div>
-              <button onClick={() => setStudentModalOpen(false)} className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer">
+              <button
+                type="button"
+                onClick={() => setStudentModalOpen(false)}
+                aria-label="Cerrar modal"
+                className="p-2 rounded-xl text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#27272A] cursor-pointer"
+              >
                 <X className="w-5 h-5" />
               </button>
             </div>
@@ -1566,7 +1634,7 @@ export const StudentsDirectory: React.FC<StudentsDirectoryProps> = ({
                 )}
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Año Escolar</label>
                   <select
@@ -1882,16 +1950,32 @@ export const StudentsDirectory: React.FC<StudentsDirectoryProps> = ({
 
       {/* Modal: Registrar / Editar Representante */}
       {repModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4">
-          <div className="bg-white dark:bg-[#121212] rounded-3xl max-w-md w-full max-h-[90vh] overflow-y-auto shadow-2xl border border-slate-200 dark:border-[#27272A]">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="rep-modal-title"
+          onClick={() => {
+            if (!saving) setRepModalOpen(false);
+          }}
+        >
+          <div
+            className="bg-white dark:bg-[#121212] rounded-3xl max-w-md w-full max-h-[90vh] overflow-y-auto shadow-2xl border border-slate-200 dark:border-[#27272A]"
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="p-4 bg-slate-50 dark:bg-[#181818] border-b border-slate-200 dark:border-[#27272A] flex items-center justify-between">
               <div className="flex items-center space-x-2">
                 <Shield className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
-                <h3 className="font-bold text-base text-slate-900 dark:text-[#F4F4F5]">
+                <h3 id="rep-modal-title" className="font-bold text-base text-slate-900 dark:text-[#F4F4F5]">
                   {editingRep ? 'Editar Representante' : 'Registrar Representante'}
                 </h3>
               </div>
-              <button onClick={() => setRepModalOpen(false)} className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer">
+              <button
+                type="button"
+                onClick={() => setRepModalOpen(false)}
+                aria-label="Cerrar modal"
+                className="p-2 rounded-xl text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#27272A] cursor-pointer"
+              >
                 <X className="w-5 h-5" />
               </button>
             </div>
@@ -1965,7 +2049,7 @@ export const StudentsDirectory: React.FC<StudentsDirectoryProps> = ({
                 )}
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <div className="flex items-center justify-between mb-1">
                     <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
@@ -2108,7 +2192,7 @@ export const StudentsDirectory: React.FC<StudentsDirectoryProps> = ({
               </label>
 
               <div className="p-3 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200/80 dark:border-emerald-900 text-[11px] text-emerald-900 dark:text-emerald-200 leading-relaxed">
-                El representante accederá al Portal de Padres usando su <strong>usuario, correo o cédula</strong> y su contraseña almacenada con hash seguro <strong>bcrypt</strong> en la base de datos.
+                El representante accederá al Portal de Representantes usando su <strong>usuario, correo o cédula</strong> y su contraseña personal de acceso.
               </div>
 
               {modalError && (
@@ -2141,15 +2225,26 @@ export const StudentsDirectory: React.FC<StudentsDirectoryProps> = ({
 
       {/* Modal: Gestión de Credenciales de Acceso (Director y Coordinador) */}
       {credModalOpen && credRep && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4 animate-in fade-in duration-200">
-          <div className="bg-white dark:bg-[#121212] rounded-3xl max-w-md w-full max-h-[90vh] overflow-y-auto shadow-2xl border border-slate-200 dark:border-[#27272A]">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4 animate-in fade-in duration-200"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="cred-modal-title"
+          onClick={() => {
+            if (!savingCred) setCredModalOpen(false);
+          }}
+        >
+          <div
+            className="bg-white dark:bg-[#121212] rounded-3xl max-w-md w-full max-h-[90vh] overflow-y-auto shadow-2xl border border-slate-200 dark:border-[#27272A]"
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="p-4 bg-amber-500/10 dark:bg-amber-500/10 border-b border-amber-500/20 flex items-center justify-between">
               <div className="flex items-center space-x-2">
                 <div className="p-2 rounded-xl bg-amber-500 text-slate-950 font-black shadow-xs">
                   <Key className="w-5 h-5" />
                 </div>
                 <div>
-                  <h3 className="font-bold text-slate-900 dark:text-[#F4F4F5] text-base leading-tight">
+                  <h3 id="cred-modal-title" className="font-bold text-slate-900 dark:text-[#F4F4F5] text-base leading-tight">
                     Credenciales del Representante
                   </h3>
                   <p className="text-[11px] text-amber-700 dark:text-amber-400 font-medium">
@@ -2160,7 +2255,7 @@ export const StudentsDirectory: React.FC<StudentsDirectoryProps> = ({
               <button
                 type="button"
                 onClick={() => setCredModalOpen(false)}
-                className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 p-1.5 rounded-xl hover:bg-slate-100 dark:hover:bg-[#181818] transition-colors cursor-pointer"
+                className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 p-2 rounded-xl hover:bg-slate-100 dark:hover:bg-[#181818] transition-colors cursor-pointer"
                 aria-label="Cerrar modal"
               >
                 <X className="w-5 h-5" />
@@ -2269,7 +2364,7 @@ export const StudentsDirectory: React.FC<StudentsDirectoryProps> = ({
               <div className="p-3 rounded-xl bg-slate-100 dark:bg-[#181818] border border-slate-200/80 dark:border-[#27272A] flex items-start gap-2.5 text-xs text-slate-600 dark:text-slate-400">
                 <Shield className="w-4 h-4 text-emerald-500 shrink-0 mt-0.5" />
                 <p className="leading-relaxed text-[11px]">
-                  El acceso al Portal del Representante se valida directamente contra la base de datos local mediante <strong>hash bcrypt</strong> y sesiones <strong>JWT HttpOnly</strong>. Solo el representante activo podrá consultar el historial y reportes de asistencias de sus representados.
+                  El acceso al Portal de Representantes se valida de forma segura en el servidor. Solo el representante activo podrá consultar el historial y reportes de asistencias de sus representados.
                 </p>
               </div>
 

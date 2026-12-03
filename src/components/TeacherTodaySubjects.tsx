@@ -368,17 +368,28 @@ export const TeacherTodaySubjects: React.FC<TeacherTodaySubjectsProps> = ({
         </div>
       </div>
 
-      {/* Aviso de Período de Vacaciones / Sin Lapso Activo */}
-      {!loading && isVacationNoLapso && (
+      {/* Aviso unificado de Período de Vacaciones / Día No Laborable */}
+      {!loading && (isVacationNoLapso || isNonWorking) && (
         <div className="p-4 rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/60 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-start space-x-3">
             <CalendarOff className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
             <div>
               <p className="text-xs font-bold text-amber-900 dark:text-amber-200">
-                Período de vacaciones o receso escolar (sin lapso activo)
+                {isVacationNoLapso
+                  ? 'Período de vacaciones o receso escolar (sin lapso activo)'
+                  : `No hay actividades escolares programadas hoy (${todayDayName})`}
               </p>
               <p className="text-[11px] text-amber-800/90 dark:text-amber-300/90 mt-0.5">
-                El pase de asistencia y las notificaciones a representantes permanecen pausados hasta que se inicie o active el siguiente lapso o año escolar.
+                {isVacationNoLapso ? (
+                  <>
+                    El pase de asistencia y las notificaciones a representantes permanecen pausados hasta activar el siguiente lapso o año escolar.
+                    {isNonWorking ? ` Además, hoy (${todayDayName}) figura como ${nonWorkingReason}.` : ''}
+                  </>
+                ) : (
+                  <>
+                    Motivo: <strong>{nonWorkingReason}</strong>. Puedes consultar manualmente otras fechas o revisar tu horario semanal completo.
+                  </>
+                )}
               </p>
             </div>
           </div>
@@ -390,44 +401,7 @@ export const TeacherTodaySubjects: React.FC<TeacherTodaySubjectsProps> = ({
               className="px-3.5 py-2 rounded-xl text-xs font-bold bg-amber-600 hover:bg-amber-700 text-white shadow-xs flex items-center gap-1.5 cursor-pointer"
             >
               <CalendarCheck className="w-3.5 h-3.5" />
-              <span>Consultar Historial</span>
-            </button>
-            {onViewFullSchedule && (
-              <button
-                type="button"
-                onClick={onViewFullSchedule}
-                className="px-3.5 py-2 rounded-xl text-xs font-bold bg-white dark:bg-[#181818] text-slate-700 dark:text-slate-200 border border-amber-200 dark:border-[#27272A] hover:bg-slate-50 dark:hover:bg-[#202024] cursor-pointer"
-              >
-                Ver Horario Completo
-              </button>
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* Aviso de Fin de Semana / Día No Laborable */}
-      {!loading && isNonWorking && (
-        <div className="p-4 rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/60 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="flex items-start space-x-3">
-            <CalendarOff className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
-            <div>
-              <p className="text-xs font-bold text-amber-900 dark:text-amber-200">
-                No hay actividades escolares programadas hoy ({todayDayName})
-              </p>
-              <p className="text-[11px] text-amber-800/90 dark:text-amber-300/90 mt-0.5">
-                Motivo: <strong>{nonWorkingReason}</strong>. Puedes consultar manualmente otras fechas o revisar tu horario semanal completo.
-              </p>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => onSelectClassForAttendance({ fecha: todayDate })}
-              className="px-3.5 py-2 rounded-xl text-xs font-bold bg-amber-600 hover:bg-amber-700 text-white shadow-xs flex items-center gap-1.5 cursor-pointer"
-            >
-              <CalendarCheck className="w-3.5 h-3.5" />
-              <span>Consultar Asistencia</span>
+              <span>{isVacationNoLapso ? 'Consultar Historial' : 'Consultar Asistencia'}</span>
             </button>
             {onViewFullSchedule && (
               <button

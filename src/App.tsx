@@ -5,14 +5,9 @@
 
 import React, { useState, useEffect } from 'react';
 import {
-  Database,
   RefreshCw,
   AlertCircle,
-  Server,
-  Layers,
-  ShieldCheck,
   Building,
-  UserCheck,
   Clock,
   GraduationCap,
   ArrowLeft,
@@ -192,6 +187,17 @@ export default function App() {
   // Mobile Bottom Navigation "Más" Drawer State
   const [mobileMoreDrawerOpen, setMobileMoreDrawerOpen] = useState<boolean>(false);
 
+  useEffect(() => {
+    if (!mobileMoreDrawerOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setMobileMoreDrawerOpen(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [mobileMoreDrawerOpen]);
+
   // Modern Slate Dark Mode with safe localStorage access (iframe & storage partition safe)
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
     try {
@@ -239,9 +245,6 @@ export default function App() {
 
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
-
-  // Architecture modal
-  const [showArchModal, setShowArchModal] = useState<boolean>(false);
 
   const portalModeRef = React.useRef<'staff' | 'representante'>(portalMode);
   const loadSeqRef = React.useRef<number>(0);
@@ -536,7 +539,7 @@ export default function App() {
       />
 
       {/* Main Responsive Content with bottom padding to avoid Mobile Tab Bar overlap */}
-      <main className="flex-1 max-w-7xl w-full mx-auto px-3 sm:px-6 lg:px-8 py-5 pb-24 md:pb-6">
+      <main className="flex-1 max-w-7xl w-full mx-auto px-3 sm:px-6 lg:px-8 py-5 pb-28 md:pb-6">
         {/* Loading Spinner */}
         {loading && (
           <div className="bg-white dark:bg-[#121212] rounded-3xl p-12 text-center border border-slate-200/90 dark:border-[#27272A] shadow-xs my-8 max-w-lg mx-auto">
@@ -544,8 +547,8 @@ export default function App() {
             <h3 className="text-base font-bold text-slate-800 dark:text-[#F4F4F5]">
               Verificando sesión y cargando datos...
             </h3>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-              Sincronizando años escolares, secciones, materias, estudiantes, horarios y permisos RBAC.
+            <p className="text-xs text-slate-500 dark:text-zinc-400 mt-1">
+              Sincronizando años escolares, secciones, materias, estudiantes y horarios.
             </p>
           </div>
         )}
@@ -589,32 +592,34 @@ export default function App() {
             ) : (
               /* Authenticated Staff Workspace */
               <div className="transition-all space-y-6">
-                {lapsoLoaded && !activeLapso && activeDocenteTab !== 'academico' && (
-                  <div className="p-4 rounded-2xl bg-amber-50/95 dark:bg-amber-950/35 border border-amber-300 dark:border-amber-800/80 text-amber-950 dark:text-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs">
-                    <div className="flex items-start gap-3">
-                      <div className="p-2 rounded-xl bg-amber-100 dark:bg-amber-900/60 text-amber-700 dark:text-amber-300 shrink-0">
-                        <CalendarOff className="w-5 h-5" />
+                {lapsoLoaded &&
+                  !activeLapso &&
+                  ['estudiantes', 'suplencias', 'usuarios', 'restauracion'].includes(activeDocenteTab) && (
+                    <div className="p-4 rounded-2xl bg-amber-50/95 dark:bg-amber-950/35 border border-amber-300 dark:border-amber-800/80 text-amber-950 dark:text-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs">
+                      <div className="flex items-start gap-3">
+                        <div className="p-2 rounded-xl bg-amber-100 dark:bg-amber-900/60 text-amber-700 dark:text-amber-300 shrink-0">
+                          <CalendarOff className="w-5 h-5" />
+                        </div>
+                        <div className="space-y-0.5">
+                          <p className="text-xs sm:text-sm font-extrabold">
+                            Período de vacaciones o receso escolar (sin lapso activo)
+                          </p>
+                          <p className="text-xs text-amber-800/95 dark:text-amber-300/90 leading-relaxed">
+                            No hay un lapso escolar activo en curso. El registro de asistencia y las notificaciones permanecen pausadas hasta activar el siguiente lapso o año escolar.
+                          </p>
+                        </div>
                       </div>
-                      <div className="space-y-0.5">
-                        <p className="text-xs sm:text-sm font-extrabold">
-                          Período de vacaciones o receso escolar (sin lapso activo)
-                        </p>
-                        <p className="text-xs text-amber-800/95 dark:text-amber-300/90 leading-relaxed">
-                          No hay un lapso escolar activo en curso. El registro o edición de asistencia y todas las notificaciones (Web Push y bandeja interna) están pausadas hasta activar el siguiente lapso o año escolar.
-                        </p>
-                      </div>
+                      {canManageLapsos && (
+                        <button
+                          type="button"
+                          onClick={handleGoToLapsosConfig}
+                          className="px-3.5 py-2 min-h-[38px] rounded-xl text-xs font-bold bg-amber-600 hover:bg-amber-700 text-white shadow-xs shrink-0 cursor-pointer transition-colors"
+                        >
+                          Activar Lapso Escolar
+                        </button>
+                      )}
                     </div>
-                    {canManageLapsos && (
-                      <button
-                        type="button"
-                        onClick={handleGoToLapsosConfig}
-                        className="px-3.5 py-2 min-h-[38px] rounded-xl text-xs font-bold bg-amber-600 hover:bg-amber-700 text-white shadow-xs shrink-0 cursor-pointer transition-colors"
-                      >
-                        Activar Lapso Escolar
-                      </button>
-                    )}
-                  </div>
-                )}
+                  )}
 
                 {/* Sub-Tabs Components */}
                 {activeDocenteTab === 'horarios' && (
@@ -853,21 +858,31 @@ export default function App() {
 
       {/* Mobile "Más" Bottom Sheet / Action Drawer */}
       {mobileMoreDrawerOpen && (
-        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
-          <div className="bg-white dark:bg-[#121212] w-full sm:max-w-md rounded-t-3xl sm:rounded-3xl border border-slate-200 dark:border-[#27272A] shadow-2xl p-5 space-y-4 animate-in slide-in-from-bottom duration-200">
+        <div
+          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={() => setMobileMoreDrawerOpen(false)}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="mobile-more-drawer-title"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white dark:bg-[#121212] w-full sm:max-w-md max-h-[85vh] overflow-y-auto rounded-t-3xl sm:rounded-3xl border border-slate-200 dark:border-[#27272A] shadow-2xl p-5 space-y-4 animate-in slide-in-from-bottom duration-200"
+          >
             <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-[#27272A]">
               <div className="flex items-center space-x-2">
                 <div className="p-2 bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 rounded-xl">
                   <Sliders className="w-4 h-4" />
                 </div>
-                <h3 className="font-bold text-sm text-slate-900 dark:text-[#F4F4F5]">
+                <h3 id="mobile-more-drawer-title" className="font-bold text-sm text-slate-900 dark:text-[#F4F4F5]">
                   Módulos y Opciones del Sistema
                 </h3>
               </div>
               <button
                 type="button"
                 onClick={() => setMobileMoreDrawerOpen(false)}
-                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
+                aria-label="Cerrar menú"
+                className="p-2 rounded-lg text-slate-500 dark:text-zinc-400 hover:text-slate-700 dark:hover:text-zinc-200 cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -883,7 +898,7 @@ export default function App() {
                     setActiveDocenteTab('auditoria');
                     setMobileMoreDrawerOpen(false);
                   }}
-                  className={`w-full text-left px-3.5 py-3 rounded-xl text-xs font-bold flex items-center space-x-2.5 transition-colors ${
+                  className={`w-full text-left px-3.5 py-3 rounded-xl text-xs font-bold flex items-center space-x-2.5 transition-colors cursor-pointer ${
                     activeDocenteTab === 'auditoria'
                       ? 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-400 border border-indigo-200 dark:border-indigo-800'
                       : 'text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-[#181818]'
@@ -904,7 +919,7 @@ export default function App() {
                       setActiveDocenteTab('suplencias');
                       setMobileMoreDrawerOpen(false);
                     }}
-                    className={`w-full text-left px-3.5 py-3 rounded-xl text-xs font-bold flex items-center space-x-2.5 transition-colors ${
+                    className={`w-full text-left px-3.5 py-3 rounded-xl text-xs font-bold flex items-center space-x-2.5 transition-colors cursor-pointer ${
                       activeDocenteTab === 'suplencias'
                         ? 'bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800'
                         : 'text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-[#181818]'
@@ -920,14 +935,14 @@ export default function App() {
                       setActiveDocenteTab('academico');
                       setMobileMoreDrawerOpen(false);
                     }}
-                    className={`w-full text-left px-3.5 py-3 rounded-xl text-xs font-bold flex items-center space-x-2.5 transition-colors ${
+                    className={`w-full text-left px-3.5 py-3 rounded-xl text-xs font-bold flex items-center space-x-2.5 transition-colors cursor-pointer ${
                       activeDocenteTab === 'academico'
                         ? 'bg-purple-50 dark:bg-purple-950/60 text-purple-700 dark:text-purple-300 border border-purple-200 dark:border-purple-800'
                         : 'text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-[#181818]'
                     }`}
                   >
                     <Building className="w-4 h-4 text-purple-600 dark:text-purple-400" />
-                    <span>Niveles, Secciones, Materias &amp; Suplencias</span>
+                    <span>Gestión Académica y Calendario</span>
                   </button>
                 </>
               )}
@@ -939,14 +954,14 @@ export default function App() {
                     setActiveDocenteTab('usuarios');
                     setMobileMoreDrawerOpen(false);
                   }}
-                  className={`w-full text-left px-3.5 py-3 rounded-xl text-xs font-bold flex items-center space-x-2.5 transition-colors ${
+                  className={`w-full text-left px-3.5 py-3 rounded-xl text-xs font-bold flex items-center space-x-2.5 transition-colors cursor-pointer ${
                     activeDocenteTab === 'usuarios'
                       ? 'bg-purple-50 dark:bg-purple-950/60 text-purple-700 dark:text-purple-300 border border-purple-200 dark:border-purple-800'
                       : 'text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-[#181818]'
                   }`}
                 >
                   <UserCog className="w-4 h-4 text-purple-600 dark:text-purple-400" />
-                  <span>Gestión de Personal & Roles</span>
+                  <span>Gestión de Personal &amp; Roles</span>
                 </button>
               )}
 
@@ -957,33 +972,22 @@ export default function App() {
                     setActiveDocenteTab('restauracion');
                     setMobileMoreDrawerOpen(false);
                   }}
-                  className={`w-full text-left px-3.5 py-3 rounded-xl text-xs font-bold flex items-center space-x-2.5 transition-colors ${
+                  className={`w-full text-left px-3.5 py-3 rounded-xl text-xs font-bold flex items-center space-x-2.5 transition-colors cursor-pointer ${
                     activeDocenteTab === 'restauracion'
                       ? 'bg-purple-50 dark:bg-purple-950/60 text-purple-700 dark:text-purple-300 border border-purple-200 dark:border-purple-800'
                       : 'text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-[#181818]'
                   }`}
                 >
-                    <DatabaseBackup className="w-4 h-4 text-purple-600 dark:text-purple-400" />
-                    <span>Respaldo & Restauración BD</span>
-                  </button>
+                  <DatabaseBackup className="w-4 h-4 text-purple-600 dark:text-purple-400" />
+                  <span>Respaldo &amp; Ciclo Escolar</span>
+                </button>
               )}
 
-              <div className="pt-2 border-t border-slate-100 dark:border-[#27272A] flex gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowArchModal(true);
-                    setMobileMoreDrawerOpen(false);
-                  }}
-                  className="flex-1 py-2.5 px-3 rounded-xl bg-slate-100 dark:bg-[#181818] text-slate-700 dark:text-slate-300 text-xs font-bold flex items-center justify-center space-x-1.5"
-                >
-                  <Layers className="w-3.5 h-3.5" />
-                  <span>Arquitectura Cloud</span>
-                </button>
+              <div className="pt-2 border-t border-slate-100 dark:border-[#27272A]">
                 <button
                   type="button"
                   onClick={handleLogoutStaff}
-                  className="flex-1 py-2.5 px-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-400 text-xs font-bold flex items-center justify-center space-x-1.5 border border-rose-200 dark:border-rose-900"
+                  className="w-full py-2.5 px-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-400 text-xs font-bold flex items-center justify-center space-x-1.5 border border-rose-200 dark:border-rose-900 cursor-pointer"
                 >
                   <LogOut className="w-3.5 h-3.5" />
                   <span>Cerrar Sesión</span>
@@ -994,23 +998,23 @@ export default function App() {
         </div>
       )}
 
-      {/* Responsive Footer with Cloud Architecture & OLED Colors */}
-      <footer className="bg-white dark:bg-[#000000] border-t border-slate-200 dark:border-[#27272A] mt-auto py-5 text-xs text-slate-500 dark:text-slate-400 transition-colors">
+      {/* Responsive Footer */}
+      <footer className="bg-white dark:bg-[#000000] border-t border-slate-200 dark:border-[#27272A] mt-auto py-5 text-xs text-slate-500 dark:text-zinc-400 transition-colors">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col sm:flex-row items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2 sm:gap-3 text-center sm:text-left">
             <span className="flex items-center space-x-1.5 font-semibold text-slate-700 dark:text-slate-300">
-              <Database className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-              <span>EduAsist • Autenticación Local BD</span>
+              <GraduationCap className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+              <span>EduAsist • Control de Asistencia Escolar</span>
             </span>
-            <span className="hidden sm:inline text-slate-300 dark:text-slate-700">•</span>
+            <span className="hidden sm:inline text-slate-300 dark:text-zinc-700">•</span>
             <span className="font-medium">
               Portal Activo:{' '}
-              <strong className="text-indigo-700 dark:text-indigo-400 uppercase">
+              <strong className="text-indigo-700 dark:text-indigo-400">
                 {portalMode === 'staff'
                   ? `Institucional (${
                       activeStaffUser
-                        ? `${resolveUserCargo(activeStaffUser.cargo, activeStaffUser.rol)} · ${activeStaffUser.rol}`
-                        : 'No autenticado'
+                        ? resolveUserCargo(activeStaffUser.cargo, activeStaffUser.rol)
+                        : 'Acceso al plantel'
                     })`
                   : 'Representantes'}
               </strong>
@@ -1018,90 +1022,10 @@ export default function App() {
           </div>
 
           <div className="flex items-center space-x-4">
-            <span className="text-slate-400 dark:text-slate-600">EduAsist © 2026</span>
+            <span className="text-slate-500 dark:text-zinc-500">EduAsist © 2026</span>
           </div>
         </div>
       </footer>
-
-      {/* Cloud Architecture & Relational Schema Modal */}
-      {showArchModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-xs p-4">
-          <div className="bg-white dark:bg-[#121212] rounded-3xl max-w-2xl w-full shadow-2xl border border-slate-200 dark:border-[#27272A] max-h-[90vh] overflow-y-auto p-6">
-            <div className="flex items-center justify-between border-b border-slate-100 dark:border-[#27272A] pb-4 mb-4">
-              <div className="flex items-center space-x-2.5">
-                <div className="p-2 bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 rounded-xl">
-                  <Server className="w-5 h-5" />
-                </div>
-                <div>
-                  <h3 className="font-bold text-base text-slate-900 dark:text-[#F4F4F5]">
-                    Esquema de Base de Datos &amp; Reglas de Seguridad RBAC
-                  </h3>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Autenticación local por credenciales con Bcrypt, cookies HttpOnly JWT, jerarquía RBAC y validaciones estrictas
-                  </p>
-                </div>
-              </div>
-              <button
-                onClick={() => setShowArchModal(false)}
-                className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 text-sm font-bold px-2 py-1 cursor-pointer"
-              >
-                ✕
-              </button>
-            </div>
-
-            <div className="space-y-4 text-xs">
-              <div className="bg-slate-900 dark:bg-[#0a0a0a] text-slate-100 p-4 rounded-2xl font-mono text-[11px] overflow-x-auto border border-slate-800 dark:border-[#27272A]">
-                <p className="text-emerald-400">// Entidades Principales del Sistema EduAsist:</p>
-                <p className="mt-1">1. anos_escolares (idAno, nombreNivel, activo)</p>
-                <p>2. secciones (idSeccion, idAno, nombreSeccion)</p>
-                <p>3. materias (idMateria, idAno, nombreMateria) [Pensum MPPE 1er-5to Año]</p>
-                <p>4. docente_materias (idAsignacion, idUsuario, idMateria)</p>
-                <p>5. representantes (idRepresentante, usuario, cedula, nombres, apellidos, telefono, email, passwordHash, activo)</p>
-                <p>6. estudiantes (idEstudiante, cedula, nombres, apellidos, idAnoActual, idSeccion, idRepresentante)</p>
-                <p>7. asistencia (idAsistencia, idEstudiante, idMateria, fecha, horaEntrada, estado)</p>
-                <p>8. users (id, uid, usuario, email, passwordHash, rol [&apos;director&apos;, &apos;coordinador&apos;, &apos;coordinador_seccional&apos;, &apos;docente&apos;, &apos;docente_suplente&apos;], anosAsignados, activo)</p>
-                <p>9. suplencias_docentes (idSuplencia, idSuplente, idDocenteTitular, idMateria, idAno, idSeccion, fechaInicio, fechaFin, activo)</p>
-                <p>10. horarios (idHorario, idAno, idSeccion, idMateria, diaSemana, horaInicio, horaFin, aula)</p>
-                <p className="text-amber-400 font-bold mt-1">11. recesos_institucionales (idReceso, nombre, horaInicio, horaFin, activo)</p>
-              </div>
-
-              <div className="bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-900 p-3.5 rounded-2xl text-indigo-950 dark:text-indigo-200">
-                <h4 className="font-bold flex items-center space-x-1.5 mb-1 text-xs">
-                  <ShieldCheck className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
-                  <span>Redefinición Estricta de Permisos y Roles (RBAC)</span>
-                </h4>
-                <ul className="list-disc list-inside space-y-1 text-[11px] text-indigo-900 dark:text-indigo-300">
-                  <li>
-                    <strong>Director:</strong> Control total del sistema, configuración institucional, auditoría de asistencia y gestión de personal.
-                  </li>
-                  <li>
-                    <strong>Coordinador Académico:</strong> Pase de asistencia, justificaciones y reposos médicos, gestión académica global y representantes.
-                  </li>
-                  <li>
-                    <strong>Coordinador Seccional:</strong> Gestión administrativa, horarios, suplencias, estudiantes y justificaciones restringidas exclusivamente a sus años escolares asignados.
-                  </li>
-                  <li>
-                    <strong>Docente / Docente Suplente:</strong> Pase de lista en aula restringido a sus materias asignadas o suplencias vigentes, registrando en auditoría al docente titular sustituido.
-                  </li>
-                  <li>
-                    <strong>Representante:</strong> Portal dedicado para seguimiento en tiempo real del historial de asistencia y horarios escolares.
-                  </li>
-                </ul>
-              </div>
-
-              <div className="bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900 p-3.5 rounded-2xl text-emerald-950 dark:text-emerald-200">
-                <h4 className="font-bold flex items-center space-x-1.5 mb-1 text-xs">
-                  <Clock className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-                  <span>Módulo de Horarios & Radar "En Clase Ahora"</span>
-                </h4>
-                <p className="text-[11px] text-emerald-900 dark:text-emerald-300">
-                  Malla horaria con resolución automática de colisiones y detección de actividad escolar en tiempo real.
-                </p>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 }

@@ -14,6 +14,7 @@ import {
   History,
   ArrowDownWideNarrow,
   RefreshCw,
+  X,
 } from 'lucide-react';
 import type {
   AnoEscolar,
@@ -911,18 +912,28 @@ export const StudentPromotionManager: React.FC<StudentPromotionManagerProps> = (
 
       {feedback && (
         <div
-          className={`p-3.5 rounded-xl text-xs font-semibold flex items-center gap-2.5 border ${
+          className={`p-3.5 rounded-xl text-xs font-semibold flex items-center justify-between gap-2.5 border ${
             feedback.type === 'success'
               ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300'
               : 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-900 text-rose-800 dark:text-rose-300'
           }`}
         >
-          {feedback.type === 'success' ? (
-            <CheckCircle2 className="w-4 h-4 shrink-0" />
-          ) : (
-            <AlertCircle className="w-4 h-4 shrink-0" />
-          )}
-          <span>{feedback.text}</span>
+          <div className="flex items-center gap-2.5 min-w-0">
+            {feedback.type === 'success' ? (
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+            ) : (
+              <AlertCircle className="w-4 h-4 shrink-0" />
+            )}
+            <span>{feedback.text}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setFeedback(null)}
+            aria-label="Cerrar aviso"
+            className="p-1 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 shrink-0 cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
         </div>
       )}
 
@@ -1012,7 +1023,7 @@ export const StudentPromotionManager: React.FC<StudentPromotionManagerProps> = (
             </button>
           </div>
         ) : (
-          <div className="divide-y divide-slate-100 dark:divide-[#27272A] max-h-[420px] overflow-y-auto">
+          <div className="divide-y divide-slate-100 dark:divide-[#27272A] md:max-h-[480px] md:overflow-y-auto">
             {visibleStudents.map((st, idx) => {
               const checked = selectedSet.has(st.idEstudiante);
               const alreadyPromotedInCycle = promotedInCycleSet.has(st.idEstudiante);

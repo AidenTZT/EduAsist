@@ -22,6 +22,7 @@ import {
   ChevronLeft,
   ChevronRight,
   HardDriveDownload,
+  X,
 } from 'lucide-react';
 import type { Usuario, BackupLog, TipoBackupLog, EstadoBackupLog, PaginationMeta } from '../types.ts';
 import {
@@ -202,6 +203,26 @@ export const BackupRestoreManager: React.FC<BackupRestoreManagerProps> = ({
     }
   }, [isDirector, activeSubTab, logsPage, logsTipoFilter, logsEstadoFilter, logsSearchQuery]);
 
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (showRestoreModal && !restoring) {
+        setShowRestoreModal(false);
+        setRestoreModalError(null);
+        setSelectedFile(null);
+        setFileContent(null);
+      } else if (showResetModal && !resetting) {
+        setShowResetModal(false);
+        setResetModalError(null);
+        setResetConfirmText('');
+      }
+    };
+    if (showRestoreModal || showResetModal) {
+      document.addEventListener('keydown', onKeyDown);
+      return () => document.removeEventListener('keydown', onKeyDown);
+    }
+  }, [showRestoreModal, restoring, showResetModal, resetting]);
+
   // Si no es director, denegar acceso inmediatamente
   if (!isDirector) {
     return (
@@ -210,7 +231,7 @@ export const BackupRestoreManager: React.FC<BackupRestoreManagerProps> = ({
           <ShieldAlert className="w-8 h-8" />
         </div>
         <h3 className="text-lg font-black text-rose-900 dark:text-rose-200">
-          Acceso Restringido (403 Forbidden)
+          Acceso Restringido
         </h3>
         <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
           El módulo de <strong>Copia de Seguridad y Restauración de Base de Datos</strong> es de uso
@@ -435,7 +456,7 @@ export const BackupRestoreManager: React.FC<BackupRestoreManagerProps> = ({
           }`}
         >
           <History className="w-4 h-4" />
-          <span>Historial / Logs de Backups</span>
+          <span>Historial de Respaldos</span>
           {typeof stats?.logsBackups === 'number' && (
             <span
               className={`px-1.5 py-0.5 rounded-md font-mono text-[10px] ${
@@ -465,7 +486,7 @@ export const BackupRestoreManager: React.FC<BackupRestoreManagerProps> = ({
       {/* Status Alert Banner */}
       {statusMessage && (
         <div
-          className={`p-4 rounded-xl text-xs font-semibold flex items-center space-x-2.5 ${
+          className={`p-4 rounded-xl text-xs font-semibold flex items-center justify-between gap-2.5 ${
             statusMessage.type === 'success'
               ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800'
               : statusMessage.type === 'error'
@@ -473,108 +494,120 @@ export const BackupRestoreManager: React.FC<BackupRestoreManagerProps> = ({
               : 'bg-indigo-50 dark:bg-indigo-950/40 text-indigo-800 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800'
           }`}
         >
-          {statusMessage.type === 'success' ? (
-            <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
-          ) : (
-            <AlertCircle className="w-4 h-4 shrink-0 text-rose-600 dark:text-rose-400" />
-          )}
-          <span>{statusMessage.text}</span>
+          <div className="flex items-center space-x-2.5 min-w-0">
+            {statusMessage.type === 'success' ? (
+              <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+            ) : (
+              <AlertCircle className="w-4 h-4 shrink-0 text-rose-600 dark:text-rose-400" />
+            )}
+            <span>{statusMessage.text}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setStatusMessage(null)}
+            aria-label="Cerrar aviso"
+            className="p-1 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 shrink-0 cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
         </div>
       )}
 
-      {/* Database Statistics Card */}
-      <div className="bg-white dark:bg-[#121212] p-5 rounded-2xl border border-slate-200 dark:border-[#27272A] shadow-xs space-y-4">
-        <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-[#27272A]">
-          <div className="flex items-center space-x-2">
-            <Server className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-            <h3 className="font-bold text-xs uppercase tracking-wider text-slate-700 dark:text-[#F4F4F5]">
-              Estado y Conteos en Tiempo Real (Base de Datos Institucional)
-            </h3>
+      {/* Database Statistics Card (scoped to Respaldos tab so Historial & Mantenimiento appear above the fold) */}
+      {activeSubTab === 'respaldos' && (
+        <div className="bg-white dark:bg-[#121212] p-5 rounded-2xl border border-slate-200 dark:border-[#27272A] shadow-xs space-y-4">
+          <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-[#27272A]">
+            <div className="flex items-center space-x-2">
+              <Server className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+              <h3 className="font-bold text-xs uppercase tracking-wider text-slate-700 dark:text-[#F4F4F5]">
+                Estado y Conteos en Tiempo Real (Sistema Institucional)
+              </h3>
+            </div>
+            <span className="text-[11px] font-mono text-emerald-600 dark:text-emerald-400 font-bold bg-emerald-50 dark:bg-emerald-950/40 px-2 py-0.5 rounded border border-emerald-200 dark:border-emerald-800">
+              Conexión Activa
+            </span>
           </div>
-          <span className="text-[11px] font-mono text-emerald-600 dark:text-emerald-400 font-bold bg-emerald-50 dark:bg-emerald-950/40 px-2 py-0.5 rounded border border-emerald-200 dark:border-emerald-800">
-            Conexión Activa
-          </span>
-        </div>
 
-        {stats ? (
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-            <div className="bg-slate-50 dark:bg-[#181818] p-3 rounded-xl border border-slate-200/80 dark:border-[#27272A]">
-              <span className="text-[10px] font-bold uppercase text-slate-400">Estudiantes</span>
-              <p className="font-mono text-lg font-black text-slate-900 dark:text-[#F4F4F5] mt-0.5">
-                {stats.estudiantes}
-              </p>
+          {stats ? (
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+              <div className="bg-slate-50 dark:bg-[#181818] p-3 rounded-xl border border-slate-200/80 dark:border-[#27272A]">
+                <span className="text-[10px] font-bold uppercase text-slate-500 dark:text-zinc-400">Estudiantes</span>
+                <p className="font-mono text-lg font-black text-slate-900 dark:text-[#F4F4F5] mt-0.5">
+                  {stats.estudiantes}
+                </p>
+              </div>
+              <div className="bg-slate-50 dark:bg-[#181818] p-3 rounded-xl border border-slate-200/80 dark:border-[#27272A]">
+                <span className="text-[10px] font-bold uppercase text-slate-500 dark:text-zinc-400">Representantes</span>
+                <p className="font-mono text-lg font-black text-slate-900 dark:text-[#F4F4F5] mt-0.5">
+                  {stats.representantes}
+                </p>
+              </div>
+              <div className="bg-slate-50 dark:bg-[#181818] p-3 rounded-xl border border-slate-200/80 dark:border-[#27272A]">
+                <span className="text-[10px] font-bold uppercase text-slate-500 dark:text-zinc-400">Materias / Pensum</span>
+                <p className="font-mono text-lg font-black text-slate-900 dark:text-[#F4F4F5] mt-0.5">
+                  {stats.materias}
+                </p>
+              </div>
+              <div className="bg-slate-50 dark:bg-[#181818] p-3 rounded-xl border border-slate-200/80 dark:border-[#27272A]">
+                <span className="text-[10px] font-bold uppercase text-slate-500 dark:text-zinc-400">Asistencias</span>
+                <p className="font-mono text-lg font-black text-emerald-600 dark:text-emerald-400 mt-0.5">
+                  {stats.asistencias}
+                </p>
+              </div>
+              <div className="bg-slate-50 dark:bg-[#181818] p-3 rounded-xl border border-slate-200/80 dark:border-[#27272A]">
+                <span className="text-[10px] font-bold uppercase text-slate-500 dark:text-zinc-400">Horarios</span>
+                <p className="font-mono text-lg font-black text-slate-900 dark:text-[#F4F4F5] mt-0.5">
+                  {stats.horarios}
+                </p>
+              </div>
+              <div className="bg-slate-50 dark:bg-[#181818] p-3 rounded-xl border border-slate-200/80 dark:border-[#27272A]">
+                <span className="text-[10px] font-bold uppercase text-slate-500 dark:text-zinc-400">Personal</span>
+                <p className="font-mono text-lg font-black text-slate-900 dark:text-[#F4F4F5] mt-0.5">
+                  {stats.usuariosPersonal}
+                </p>
+              </div>
+              <div className="bg-slate-50 dark:bg-[#181818] p-3 rounded-xl border border-slate-200/80 dark:border-[#27272A]">
+                <span className="text-[10px] font-bold uppercase text-slate-500 dark:text-zinc-400">Años Escolares</span>
+                <p className="font-mono text-lg font-black text-slate-900 dark:text-[#F4F4F5] mt-0.5">
+                  {stats.anosEscolares}
+                </p>
+              </div>
+              <div className="bg-slate-50 dark:bg-[#181818] p-3 rounded-xl border border-slate-200/80 dark:border-[#27272A]">
+                <span className="text-[10px] font-bold uppercase text-slate-500 dark:text-zinc-400">Secciones</span>
+                <p className="font-mono text-lg font-black text-slate-900 dark:text-[#F4F4F5] mt-0.5">
+                  {stats.secciones}
+                </p>
+              </div>
+              <div className="bg-slate-50 dark:bg-[#181818] p-3 rounded-xl border border-slate-200/80 dark:border-[#27272A]">
+                <span className="text-[10px] font-bold uppercase text-slate-500 dark:text-zinc-400">Bitácora Auditoría</span>
+                <p className="font-mono text-lg font-black text-purple-600 dark:text-purple-400 mt-0.5">
+                  {stats.logsAuditoria}
+                </p>
+              </div>
+              <div className="bg-slate-50 dark:bg-[#181818] p-3 rounded-xl border border-slate-200/80 dark:border-[#27272A]">
+                <span className="text-[10px] font-bold uppercase text-slate-500 dark:text-zinc-400">Resúmenes Históricos</span>
+                <p className="font-mono text-lg font-black text-indigo-600 dark:text-indigo-400 mt-0.5">
+                  {stats.resumenesAsistencia ?? 0}
+                </p>
+              </div>
+              <div className="bg-slate-50 dark:bg-[#181818] p-3 rounded-xl border border-slate-200/80 dark:border-[#27272A]">
+                <span className="text-[10px] font-bold uppercase text-slate-500 dark:text-zinc-400">Suscripciones Push</span>
+                <p className="font-mono text-lg font-black text-amber-600 dark:text-amber-400 mt-0.5">
+                  {stats.suscripcionesPush ?? 0}
+                </p>
+              </div>
+              <div className="bg-slate-50 dark:bg-[#181818] p-3 rounded-xl border border-slate-200/80 dark:border-[#27272A]">
+                <span className="text-[10px] font-bold uppercase text-slate-500 dark:text-zinc-400">Respaldos Registrados</span>
+                <p className="font-mono text-lg font-black text-emerald-600 dark:text-emerald-400 mt-0.5">
+                  {stats.logsBackups ?? 0}
+                </p>
+              </div>
             </div>
-            <div className="bg-slate-50 dark:bg-[#181818] p-3 rounded-xl border border-slate-200/80 dark:border-[#27272A]">
-              <span className="text-[10px] font-bold uppercase text-slate-400">Representantes</span>
-              <p className="font-mono text-lg font-black text-slate-900 dark:text-[#F4F4F5] mt-0.5">
-                {stats.representantes}
-              </p>
-            </div>
-            <div className="bg-slate-50 dark:bg-[#181818] p-3 rounded-xl border border-slate-200/80 dark:border-[#27272A]">
-              <span className="text-[10px] font-bold uppercase text-slate-400">Materias / Pensum</span>
-              <p className="font-mono text-lg font-black text-slate-900 dark:text-[#F4F4F5] mt-0.5">
-                {stats.materias}
-              </p>
-            </div>
-            <div className="bg-slate-50 dark:bg-[#181818] p-3 rounded-xl border border-slate-200/80 dark:border-[#27272A]">
-              <span className="text-[10px] font-bold uppercase text-slate-400">Asistencias</span>
-              <p className="font-mono text-lg font-black text-emerald-600 dark:text-emerald-400 mt-0.5">
-                {stats.asistencias}
-              </p>
-            </div>
-            <div className="bg-slate-50 dark:bg-[#181818] p-3 rounded-xl border border-slate-200/80 dark:border-[#27272A]">
-              <span className="text-[10px] font-bold uppercase text-slate-400">Horarios</span>
-              <p className="font-mono text-lg font-black text-slate-900 dark:text-[#F4F4F5] mt-0.5">
-                {stats.horarios}
-              </p>
-            </div>
-            <div className="bg-slate-50 dark:bg-[#181818] p-3 rounded-xl border border-slate-200/80 dark:border-[#27272A]">
-              <span className="text-[10px] font-bold uppercase text-slate-400">Personal / Staff</span>
-              <p className="font-mono text-lg font-black text-slate-900 dark:text-[#F4F4F5] mt-0.5">
-                {stats.usuariosPersonal}
-              </p>
-            </div>
-            <div className="bg-slate-50 dark:bg-[#181818] p-3 rounded-xl border border-slate-200/80 dark:border-[#27272A]">
-              <span className="text-[10px] font-bold uppercase text-slate-400">Años Escolares</span>
-              <p className="font-mono text-lg font-black text-slate-900 dark:text-[#F4F4F5] mt-0.5">
-                {stats.anosEscolares}
-              </p>
-            </div>
-            <div className="bg-slate-50 dark:bg-[#181818] p-3 rounded-xl border border-slate-200/80 dark:border-[#27272A]">
-              <span className="text-[10px] font-bold uppercase text-slate-400">Secciones</span>
-              <p className="font-mono text-lg font-black text-slate-900 dark:text-[#F4F4F5] mt-0.5">
-                {stats.secciones}
-              </p>
-            </div>
-            <div className="bg-slate-50 dark:bg-[#181818] p-3 rounded-xl border border-slate-200/80 dark:border-[#27272A]">
-              <span className="text-[10px] font-bold uppercase text-slate-400">Logs Auditoría</span>
-              <p className="font-mono text-lg font-black text-purple-600 dark:text-purple-400 mt-0.5">
-                {stats.logsAuditoria}
-              </p>
-            </div>
-            <div className="bg-slate-50 dark:bg-[#181818] p-3 rounded-xl border border-slate-200/80 dark:border-[#27272A]">
-              <span className="text-[10px] font-bold uppercase text-slate-400">Resúmenes Históricos</span>
-              <p className="font-mono text-lg font-black text-indigo-600 dark:text-indigo-400 mt-0.5">
-                {stats.resumenesAsistencia ?? 0}
-              </p>
-            </div>
-            <div className="bg-slate-50 dark:bg-[#181818] p-3 rounded-xl border border-slate-200/80 dark:border-[#27272A]">
-              <span className="text-[10px] font-bold uppercase text-slate-400">Suscripciones Push</span>
-              <p className="font-mono text-lg font-black text-amber-600 dark:text-amber-400 mt-0.5">
-                {stats.suscripcionesPush ?? 0}
-              </p>
-            </div>
-            <div className="bg-slate-50 dark:bg-[#181818] p-3 rounded-xl border border-slate-200/80 dark:border-[#27272A]">
-              <span className="text-[10px] font-bold uppercase text-slate-400">Logs de Backups</span>
-              <p className="font-mono text-lg font-black text-emerald-600 dark:text-emerald-400 mt-0.5">
-                {stats.logsBackups ?? 0}
-              </p>
-            </div>
-          </div>
-        ) : (
-          <div className="p-4 text-center text-xs text-slate-500">Cargando conteos relacionales...</div>
-        )}
-      </div>
+          ) : (
+            <div className="p-4 text-center text-xs text-slate-500 dark:text-zinc-400">Cargando conteos institucionales...</div>
+          )}
+        </div>
+      )}
 
       {activeSubTab === 'mantenimiento' ? (
         <DataLifecycleManager
@@ -930,7 +963,7 @@ export const BackupRestoreManager: React.FC<BackupRestoreManagerProps> = ({
             <ul className="text-[11px] text-slate-600 dark:text-slate-400 space-y-1 list-disc list-inside">
               <li>Formato estándar JSON serializado y portable.</li>
               <li>Incluye metadatos de integridad y fecha oficial de generación.</li>
-              <li>Protección y trazabilidad registrada en los Logs de Auditoría.</li>
+              <li>Protección y trazabilidad registrada en la bitácora de auditoría.</li>
             </ul>
           </div>
 
@@ -1019,13 +1052,45 @@ export const BackupRestoreManager: React.FC<BackupRestoreManagerProps> = ({
 
       {/* Modal de Confirmación de Restauración */}
       {showRestoreModal && fileContent && (
-        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-[#121212] rounded-3xl max-w-lg w-full max-h-[90vh] overflow-y-auto border border-slate-200 dark:border-[#27272A] shadow-2xl p-6 space-y-5 animate-in fade-in zoom-in-95 duration-150">
-            <div className="flex items-center space-x-3 text-amber-600 dark:text-amber-400">
-              <AlertCircle className="w-6 h-6" />
-              <h3 className="font-black text-base text-slate-900 dark:text-[#F4F4F5]">
-                Confirmar Restauración de Base de Datos
-              </h3>
+        <div
+          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="restore-modal-title"
+          onClick={() => {
+            if (!restoring) {
+              setShowRestoreModal(false);
+              setRestoreModalError(null);
+              setSelectedFile(null);
+              setFileContent(null);
+            }
+          }}
+        >
+          <div
+            className="bg-white dark:bg-[#121212] rounded-3xl max-w-lg w-full max-h-[90vh] overflow-y-auto border border-slate-200 dark:border-[#27272A] shadow-2xl p-6 space-y-5 animate-in fade-in zoom-in-95 duration-150"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center space-x-3 text-amber-600 dark:text-amber-400">
+                <AlertCircle className="w-6 h-6 shrink-0" />
+                <h3 id="restore-modal-title" className="font-black text-base text-slate-900 dark:text-[#F4F4F5]">
+                  Confirmar Restauración de Base de Datos
+                </h3>
+              </div>
+              <button
+                type="button"
+                disabled={restoring}
+                onClick={() => {
+                  setShowRestoreModal(false);
+                  setRestoreModalError(null);
+                  setSelectedFile(null);
+                  setFileContent(null);
+                }}
+                aria-label="Cerrar modal"
+                className="p-2 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#181818] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
             </div>
 
             <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
@@ -1087,13 +1152,43 @@ export const BackupRestoreManager: React.FC<BackupRestoreManagerProps> = ({
 
       {/* Modal de Confirmación de Reinicio a Semilla Maestra */}
       {showResetModal && (
-        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-[#121212] rounded-3xl max-w-lg w-full max-h-[90vh] overflow-y-auto border border-rose-200 dark:border-rose-900 shadow-2xl p-6 space-y-5 animate-in fade-in zoom-in-95 duration-150">
-            <div className="flex items-center space-x-3 text-rose-600 dark:text-rose-400">
-              <ShieldAlert className="w-6 h-6" />
-              <h3 className="font-black text-base text-slate-900 dark:text-[#F4F4F5]">
-                Restablecer a Semilla Maestra Inicial
-              </h3>
+        <div
+          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="reset-modal-title"
+          onClick={() => {
+            if (!resetting) {
+              setShowResetModal(false);
+              setResetModalError(null);
+              setResetConfirmText('');
+            }
+          }}
+        >
+          <div
+            className="bg-white dark:bg-[#121212] rounded-3xl max-w-lg w-full max-h-[90vh] overflow-y-auto border border-rose-200 dark:border-rose-900 shadow-2xl p-6 space-y-5 animate-in fade-in zoom-in-95 duration-150"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center space-x-3 text-rose-600 dark:text-rose-400">
+                <ShieldAlert className="w-6 h-6 shrink-0" />
+                <h3 id="reset-modal-title" className="font-black text-base text-slate-900 dark:text-[#F4F4F5]">
+                  Restablecer a Semilla Maestra Inicial
+                </h3>
+              </div>
+              <button
+                type="button"
+                disabled={resetting}
+                onClick={() => {
+                  setShowResetModal(false);
+                  setResetModalError(null);
+                  setResetConfirmText('');
+                }}
+                aria-label="Cerrar modal"
+                className="p-2 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#181818] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
             </div>
 
             <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">

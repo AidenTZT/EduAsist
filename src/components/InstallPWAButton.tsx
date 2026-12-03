@@ -164,6 +164,15 @@ export const PWAInstallGuideModal: React.FC<PWAInstallGuideModalProps> = ({
     }
   }, [open, isIOS]);
 
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [open, onClose]);
+
   if (!open) return null;
 
   const isEmerald = accent === 'emerald';
@@ -236,7 +245,7 @@ export const PWAInstallGuideModal: React.FC<PWAInstallGuideModalProps> = ({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-md rounded-3xl bg-white dark:bg-[#000000] border border-slate-200 dark:border-[#27272A] p-5 sm:p-6 shadow-2xl space-y-4"
+        className="w-full max-w-md max-h-[90vh] overflow-y-auto rounded-3xl bg-white dark:bg-[#000000] border border-slate-200 dark:border-[#27272A] p-5 sm:p-6 shadow-2xl space-y-4"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
@@ -270,7 +279,7 @@ export const PWAInstallGuideModal: React.FC<PWAInstallGuideModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded-xl text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-[#181818] cursor-pointer transition-colors"
+            className="p-2 rounded-xl text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-[#181818] cursor-pointer transition-colors"
             aria-label="Cerrar guía de instalación"
           >
             <X className="w-4 h-4" />

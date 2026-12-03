@@ -120,6 +120,18 @@ export const SuplenciasPanel: React.FC<SuplenciasPanelProps> = ({
     loadHorariosList().catch(() => {});
   }, [docenteMaterias, loadHorariosList]);
 
+  useEffect(() => {
+    if (!modalOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setModalOpen(false);
+        setEditingSuplencia(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [modalOpen]);
+
   const getTitularSubjects = useCallback(
     (titularId: number): Materia[] => {
       if (!titularId) return [];
@@ -568,7 +580,7 @@ export const SuplenciasPanel: React.FC<SuplenciasPanelProps> = ({
                         {supUser.nombre} {supUser.apellidos}
                       </span>
                       {supUser.activo === false && (
-                        <span className="px-1.5 py-0.2 rounded text-[9px] font-bold bg-rose-100 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300">
+                        <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-rose-100 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300">
                           Inactivo
                         </span>
                       )}
@@ -701,168 +713,313 @@ export const SuplenciasPanel: React.FC<SuplenciasPanelProps> = ({
             )}
           </div>
         ) : (
-          <div className="overflow-x-auto bg-white dark:bg-[#121212]">
-            <table className="w-full text-left border-collapse text-sm">
-              <thead>
-                <tr className="border-b border-slate-200 dark:border-[#27272A] text-[11px] font-bold text-slate-500 dark:text-zinc-400 uppercase tracking-wider bg-slate-50/50 dark:bg-[#0A0A0A]">
-                  <th className="py-3.5 px-4">Docente Suplente</th>
-                  <th className="py-3.5 px-4">Reemplaza a (Titular)</th>
-                  <th className="py-3.5 px-4">Alcance / Materias</th>
-                  <th className="py-3.5 px-4">Sección</th>
-                  <th className="py-3.5 px-4">Vigencia / Motivo</th>
-                  <th className="py-3.5 px-4 text-center">Estado</th>
-                  {canManage && <th className="py-3.5 px-4 text-right w-36">Acciones</th>}
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-[#27272A]">
-                {suplenciasFiltradas.map((sup) => {
-                  const isFull = Boolean(sup.alcanceCompleto || sup.idMateria == null);
-                  const coveredList = sup.materiasTitularResumen || [];
-                  return (
-                    <tr
-                      key={sup.idSuplencia}
-                      className="hover:bg-slate-50/70 dark:hover:bg-[#181818] transition-colors"
-                    >
-                      <td className="py-3.5 px-4 align-top">
-                        <div className="font-bold text-slate-900 dark:text-[#F4F4F5]">
+          <>
+            {/* Mobile Card View */}
+            <div className="md:hidden divide-y divide-slate-100 dark:divide-[#27272A] bg-white dark:bg-[#121212]">
+              {suplenciasFiltradas.map((sup) => {
+                const isFull = Boolean(sup.alcanceCompleto || sup.idMateria == null);
+                const coveredList = sup.materiasTitularResumen || [];
+                return (
+                  <div key={`sup-card-${sup.idSuplencia}`} className="p-4 space-y-3">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="font-bold text-sm text-slate-900 dark:text-[#F4F4F5]">
                           {sup.suplenteNombre} {sup.suplenteApellidos}
-                        </div>
-                        <span className="inline-block mt-1 px-2 py-0.2 rounded-full text-[10px] font-bold bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
-                          Docente Suplente
-                        </span>
-                      </td>
-                      <td className="py-3.5 px-4 align-top">
-                        <div className="font-semibold text-slate-800 dark:text-slate-200">
-                          {sup.titularNombre} {sup.titularApellidos}
-                        </div>
-                        <span className="inline-block mt-0.5 text-[10px] font-medium text-slate-500 dark:text-zinc-400">
-                          Docente Titular
-                        </span>
-                      </td>
-                      <td className="py-3.5 px-4 align-top">
-                        {isFull ? (
-                          <div className="space-y-1">
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800">
-                              <Layers className="w-3 h-3" />
-                              Todas las materias del titular ({coveredList.length})
-                            </span>
-                            {coveredList.length > 0 && (
-                              <div className="flex flex-wrap gap-1 pt-0.5">
-                                {coveredList.slice(0, 4).map((m) => (
-                                  <span
-                                    key={m.idMateria}
-                                    className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-slate-100 dark:bg-[#181818] text-slate-700 dark:text-zinc-300 border border-slate-200 dark:border-[#27272A]"
-                                  >
-                                    {m.nombreMateria} ({formatNivelCorto(m.nombreNivel)})
-                                  </span>
-                                ))}
-                                {coveredList.length > 4 && (
-                                  <span className="text-[10px] font-semibold text-slate-500 dark:text-zinc-400">
-                                    +{coveredList.length - 4} más
-                                  </span>
-                                )}
-                              </div>
-                            )}
-                          </div>
-                        ) : (
-                          <div>
-                            <div className="font-bold text-slate-900 dark:text-[#F4F4F5]">
-                              {sup.nombreMateria}
+                        </p>
+                        <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">
+                          Suple a: <strong className="text-slate-700 dark:text-zinc-200">{sup.titularNombre} {sup.titularApellidos}</strong>
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={!canManage}
+                        onClick={() => handleToggle(sup.idSuplencia)}
+                        className={`shrink-0 px-2.5 py-1 rounded-full text-[11px] font-bold border cursor-pointer transition-colors disabled:cursor-default ${
+                          sup.activo
+                            ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                            : 'bg-slate-100 dark:bg-[#181818] text-slate-500 dark:text-slate-400 border-slate-200 dark:border-[#27272A]'
+                        }`}
+                      >
+                        {sup.activo ? 'Activa' : 'Inactiva'}
+                      </button>
+                    </div>
+
+                    <div className="space-y-1.5 bg-slate-50 dark:bg-[#181818] p-3 rounded-xl border border-slate-200/80 dark:border-[#27272A] text-xs">
+                      {isFull ? (
+                        <div className="space-y-1.5">
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800">
+                            <Layers className="w-3 h-3" />
+                            Todas las materias del titular ({coveredList.length})
+                          </span>
+                          {coveredList.length > 0 && (
+                            <div className="flex flex-wrap gap-1">
+                              {coveredList.slice(0, 4).map((m) => (
+                                <span
+                                  key={m.idMateria}
+                                  className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-white dark:bg-[#121212] text-slate-700 dark:text-zinc-300 border border-slate-200 dark:border-[#27272A]"
+                                >
+                                  {m.nombreMateria} ({formatNivelCorto(m.nombreNivel)})
+                                </span>
+                              ))}
+                              {coveredList.length > 4 && (
+                                <span className="text-[10px] font-semibold text-slate-500 dark:text-zinc-400">
+                                  +{coveredList.length - 4} más
+                                </span>
+                              )}
                             </div>
-                            <span className="inline-block mt-0.5 text-[10px] font-semibold px-2 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800">
-                              {formatNivelCorto(sup.nombreNivel)}
-                            </span>
-                          </div>
-                        )}
-                      </td>
-                      <td className="py-3.5 px-4 align-top">
-                        <span className="inline-block px-2.5 py-0.5 rounded-lg text-xs font-bold bg-slate-100 dark:bg-[#181818] text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-[#27272A]">
+                          )}
+                        </div>
+                      ) : (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-bold text-slate-900 dark:text-[#F4F4F5]">{sup.nombreMateria}</span>
+                          <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800">
+                            {formatNivelCorto(sup.nombreNivel)}
+                          </span>
+                        </div>
+                      )}
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-slate-200/70 dark:border-[#27272A]">
+                        <span className="inline-block px-2 py-0.5 rounded-lg text-[11px] font-bold bg-white dark:bg-[#121212] text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-[#27272A]">
                           {sup.nombreSeccion ? `Sección ${sup.nombreSeccion}` : 'Todas las secciones'}
                         </span>
-                      </td>
-                      <td className="py-3.5 px-4 align-top text-xs">
-                        <div className="font-mono text-[11px] text-slate-700 dark:text-slate-300 flex items-center gap-1">
+                        <span className="font-mono text-[11px] text-slate-600 dark:text-slate-300 flex items-center gap-1">
                           <Calendar className="w-3 h-3 text-slate-400 shrink-0" />
                           <span>
                             {sup.fechaInicio || sup.fechaFin
                               ? `${sup.fechaInicio || '...'} → ${sup.fechaFin || '...'}`
                               : 'Sin fecha límite'}
                           </span>
-                        </div>
-                        {sup.motivo && (
-                          <div className="text-[11px] text-slate-500 dark:text-zinc-400 italic mt-0.5 line-clamp-2">
-                            {sup.motivo}
+                        </span>
+                      </div>
+
+                      {sup.motivo && (
+                        <p className="text-[11px] text-slate-500 dark:text-zinc-400 italic">{sup.motivo}</p>
+                      )}
+                    </div>
+
+                    {canManage && (
+                      <div className="flex items-center justify-end gap-2">
+                        {confirmDeleteId === sup.idSuplencia ? (
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => handleDelete(sup.idSuplencia)}
+                              className="px-3 py-1.5 rounded-xl bg-rose-600 text-white text-xs font-bold cursor-pointer"
+                            >
+                              Borrar
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteId(null)}
+                              className="px-2.5 py-1.5 rounded-xl bg-slate-200 dark:bg-[#27272A] text-slate-700 dark:text-slate-300 text-xs font-bold cursor-pointer"
+                            >
+                              Cancelar
+                            </button>
                           </div>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => openEditModal(sup)}
+                              className="p-2 text-slate-500 dark:text-zinc-300 hover:text-indigo-600 bg-slate-100 dark:bg-[#181818] rounded-xl cursor-pointer"
+                              aria-label="Editar suplencia"
+                            >
+                              <Edit2 className="w-4 h-4" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteId(sup.idSuplencia)}
+                              className="p-2 text-slate-500 dark:text-zinc-300 hover:text-rose-600 bg-slate-100 dark:bg-[#181818] rounded-xl cursor-pointer"
+                              aria-label="Eliminar suplencia"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </>
                         )}
-                      </td>
-                      <td className="py-3.5 px-4 align-top text-center">
-                        <button
-                          type="button"
-                          disabled={!canManage}
-                          onClick={() => handleToggle(sup.idSuplencia)}
-                          className={`px-2.5 py-1 rounded-full text-[11px] font-bold border cursor-pointer transition-colors disabled:cursor-default ${
-                            sup.activo
-                              ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
-                              : 'bg-slate-100 dark:bg-[#181818] text-slate-500 dark:text-slate-400 border-slate-200 dark:border-[#27272A]'
-                          }`}
-                          title="Clic para activar o desactivar"
-                        >
-                          {sup.activo ? 'Activa' : 'Inactiva'}
-                        </button>
-                      </td>
-                      {canManage && (
-                        <td className="py-3.5 px-4 align-top text-right">
-                          {confirmDeleteId === sup.idSuplencia ? (
-                            <div className="inline-flex items-center gap-1">
-                              <button
-                                type="button"
-                                onClick={() => handleDelete(sup.idSuplencia)}
-                                className="px-2 py-1 rounded-lg bg-rose-600 text-white text-[10px] font-bold cursor-pointer"
-                              >
-                                Borrar
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setConfirmDeleteId(null)}
-                                className="px-1.5 py-1 rounded-lg bg-slate-200 dark:bg-[#27272A] text-slate-700 dark:text-slate-300 text-[10px] font-bold cursor-pointer"
-                              >
-                                ✕
-                              </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Desktop Table View */}
+            <div className="hidden md:block overflow-x-auto bg-white dark:bg-[#121212]">
+              <table className="w-full text-left border-collapse text-sm">
+                <thead>
+                  <tr className="border-b border-slate-200 dark:border-[#27272A] text-[11px] font-bold text-slate-500 dark:text-zinc-400 uppercase tracking-wider bg-slate-50/50 dark:bg-[#0A0A0A]">
+                    <th className="py-3.5 px-4">Docente Suplente</th>
+                    <th className="py-3.5 px-4">Reemplaza a (Titular)</th>
+                    <th className="py-3.5 px-4">Alcance / Materias</th>
+                    <th className="py-3.5 px-4">Sección</th>
+                    <th className="py-3.5 px-4">Vigencia / Motivo</th>
+                    <th className="py-3.5 px-4 text-center">Estado</th>
+                    {canManage && <th className="py-3.5 px-4 text-right w-36">Acciones</th>}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-[#27272A]">
+                  {suplenciasFiltradas.map((sup) => {
+                    const isFull = Boolean(sup.alcanceCompleto || sup.idMateria == null);
+                    const coveredList = sup.materiasTitularResumen || [];
+                    return (
+                      <tr
+                        key={sup.idSuplencia}
+                        className="hover:bg-slate-50/70 dark:hover:bg-[#181818] transition-colors"
+                      >
+                        <td className="py-3.5 px-4 align-top">
+                          <div className="font-bold text-slate-900 dark:text-[#F4F4F5]">
+                            {sup.suplenteNombre} {sup.suplenteApellidos}
+                          </div>
+                          <span className="inline-block mt-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
+                            Docente Suplente
+                          </span>
+                        </td>
+                        <td className="py-3.5 px-4 align-top">
+                          <div className="font-semibold text-slate-800 dark:text-slate-200">
+                            {sup.titularNombre} {sup.titularApellidos}
+                          </div>
+                          <span className="inline-block mt-0.5 text-[10px] font-medium text-slate-500 dark:text-zinc-400">
+                            Docente Titular
+                          </span>
+                        </td>
+                        <td className="py-3.5 px-4 align-top">
+                          {isFull ? (
+                            <div className="space-y-1">
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800">
+                                <Layers className="w-3 h-3" />
+                                Todas las materias del titular ({coveredList.length})
+                              </span>
+                              {coveredList.length > 0 && (
+                                <div className="flex flex-wrap gap-1 pt-0.5">
+                                  {coveredList.slice(0, 4).map((m) => (
+                                    <span
+                                      key={m.idMateria}
+                                      className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-slate-100 dark:bg-[#181818] text-slate-700 dark:text-zinc-300 border border-slate-200 dark:border-[#27272A]"
+                                    >
+                                      {m.nombreMateria} ({formatNivelCorto(m.nombreNivel)})
+                                    </span>
+                                  ))}
+                                  {coveredList.length > 4 && (
+                                    <span className="text-[10px] font-semibold text-slate-500 dark:text-zinc-400">
+                                      +{coveredList.length - 4} más
+                                    </span>
+                                  )}
+                                </div>
+                              )}
                             </div>
                           ) : (
-                            <div className="flex items-center justify-end space-x-1">
-                              <button
-                                type="button"
-                                onClick={() => openEditModal(sup)}
-                                className="p-1.5 text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 rounded-lg transition-colors cursor-pointer"
-                                title="Editar suplencia"
-                              >
-                                <Edit2 className="w-4 h-4" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setConfirmDeleteId(sup.idSuplencia)}
-                                className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-lg transition-colors cursor-pointer"
-                                title="Eliminar suplencia"
-                              >
-                                <Trash2 className="w-4 h-4" />
-                              </button>
+                            <div>
+                              <div className="font-bold text-slate-900 dark:text-[#F4F4F5]">
+                                {sup.nombreMateria}
+                              </div>
+                              <span className="inline-block mt-0.5 text-[10px] font-semibold px-2 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800">
+                                {formatNivelCorto(sup.nombreNivel)}
+                              </span>
                             </div>
                           )}
                         </td>
-                      )}
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+                        <td className="py-3.5 px-4 align-top">
+                          <span className="inline-block px-2.5 py-0.5 rounded-lg text-xs font-bold bg-slate-100 dark:bg-[#181818] text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-[#27272A]">
+                            {sup.nombreSeccion ? `Sección ${sup.nombreSeccion}` : 'Todas las secciones'}
+                          </span>
+                        </td>
+                        <td className="py-3.5 px-4 align-top text-xs">
+                          <div className="font-mono text-[11px] text-slate-700 dark:text-slate-300 flex items-center gap-1">
+                            <Calendar className="w-3 h-3 text-slate-400 shrink-0" />
+                            <span>
+                              {sup.fechaInicio || sup.fechaFin
+                                ? `${sup.fechaInicio || '...'} → ${sup.fechaFin || '...'}`
+                                : 'Sin fecha límite'}
+                            </span>
+                          </div>
+                          {sup.motivo && (
+                            <div className="text-[11px] text-slate-500 dark:text-zinc-400 italic mt-0.5 line-clamp-2">
+                              {sup.motivo}
+                            </div>
+                          )}
+                        </td>
+                        <td className="py-3.5 px-4 align-top text-center">
+                          <button
+                            type="button"
+                            disabled={!canManage}
+                            onClick={() => handleToggle(sup.idSuplencia)}
+                            className={`px-2.5 py-1 rounded-full text-[11px] font-bold border cursor-pointer transition-colors disabled:cursor-default ${
+                              sup.activo
+                                ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                                : 'bg-slate-100 dark:bg-[#181818] text-slate-500 dark:text-slate-400 border-slate-200 dark:border-[#27272A]'
+                            }`}
+                            title="Clic para activar o desactivar"
+                          >
+                            {sup.activo ? 'Activa' : 'Inactiva'}
+                          </button>
+                        </td>
+                        {canManage && (
+                          <td className="py-3.5 px-4 align-top text-right">
+                            {confirmDeleteId === sup.idSuplencia ? (
+                              <div className="inline-flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => handleDelete(sup.idSuplencia)}
+                                  className="px-2 py-1 rounded-lg bg-rose-600 text-white text-[10px] font-bold cursor-pointer"
+                                >
+                                  Borrar
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteId(null)}
+                                  className="px-1.5 py-1 rounded-lg bg-slate-200 dark:bg-[#27272A] text-slate-700 dark:text-slate-300 text-[10px] font-bold cursor-pointer"
+                                >
+                                  ✕
+                                </button>
+                              </div>
+                            ) : (
+                              <div className="flex items-center justify-end space-x-1">
+                                <button
+                                  type="button"
+                                  onClick={() => openEditModal(sup)}
+                                  className="p-2 text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 rounded-lg transition-colors cursor-pointer"
+                                  title="Editar suplencia"
+                                  aria-label="Editar suplencia"
+                                >
+                                  <Edit2 className="w-4 h-4" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteId(sup.idSuplencia)}
+                                  className="p-2 text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-lg transition-colors cursor-pointer"
+                                  title="Eliminar suplencia"
+                                  aria-label="Eliminar suplencia"
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                </button>
+                              </div>
+                            )}
+                          </td>
+                        )}
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </>
         )}
       </div>
 
       {/* Modal Crear / Editar Suplencia */}
       {modalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-xs p-4">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="suplencia-modal-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) {
+              setModalOpen(false);
+              setEditingSuplencia(null);
+            }
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-xs p-4"
+        >
           <div className="bg-white dark:bg-[#0A0A0A] rounded-3xl max-w-xl w-full max-h-[92vh] overflow-y-auto border border-slate-200 dark:border-[#27272A] p-6 shadow-2xl">
             <div className="flex items-center justify-between pb-4 border-b border-slate-100 dark:border-[#27272A] mb-4">
               <div className="flex items-center space-x-2.5">
@@ -870,7 +1027,7 @@ export const SuplenciasPanel: React.FC<SuplenciasPanelProps> = ({
                   <RefreshCw className="w-5 h-5" />
                 </div>
                 <div>
-                  <h3 className="font-bold text-base text-slate-900 dark:text-[#F4F4F5]">
+                  <h3 id="suplencia-modal-title" className="font-bold text-base text-slate-900 dark:text-[#F4F4F5]">
                     {editingSuplencia ? 'Editar Suplencia Docente' : 'Asignar Suplencia Docente'}
                   </h3>
                   <p className="text-xs text-slate-500 dark:text-zinc-400">
@@ -884,7 +1041,8 @@ export const SuplenciasPanel: React.FC<SuplenciasPanelProps> = ({
                   setModalOpen(false);
                   setEditingSuplencia(null);
                 }}
-                className="text-slate-400 hover:text-slate-600 dark:hover:text-zinc-200 p-1 cursor-pointer"
+                className="p-2 text-slate-400 hover:text-slate-600 dark:hover:text-zinc-200 cursor-pointer rounded-xl"
+                aria-label="Cerrar modal"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -1103,7 +1261,7 @@ export const SuplenciasPanel: React.FC<SuplenciasPanelProps> = ({
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-bold text-slate-700 dark:text-zinc-300 mb-1">
                     Fecha Inicio (Opcional):

@@ -117,7 +117,10 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
   const [selectedAnoId, setSelectedAnoId] = useState<number>(anos[0]?.idAno || 1);
   const [selectedSeccionId, setSelectedSeccionId] = useState<number>(0);
   const [selectedDocenteId, setSelectedDocenteId] = useState<number>(0);
-  const [selectedDayTab, setSelectedDayTab] = useState<string>('Lunes');
+  const [selectedDayTab, setSelectedDayTab] = useState<string>(() => {
+    const today = getLocalTodayDayName();
+    return DIAS_SEMANA.includes(today) ? today : 'Lunes';
+  });
 
   // Live / Simulation Clock State
   const [useSimulation, setUseSimulation] = useState<boolean>(false);
@@ -241,6 +244,19 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
     const interval = setInterval(updateTime, 1000);
     return () => clearInterval(interval);
   }, []);
+
+  useEffect(() => {
+    if (!modalOpen && !recessModalOpen && !salidaModalOpen && !horaLibreModalOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (horaLibreModalOpen && !sendingHoraLibre) setHoraLibreModalOpen(false);
+      else if (salidaModalOpen && !savingSalida) setSalidaModalOpen(false);
+      else if (recessModalOpen && !savingRecess) setRecessModalOpen(false);
+      else if (modalOpen && !formSaving) setModalOpen(false);
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [modalOpen, recessModalOpen, salidaModalOpen, horaLibreModalOpen, formSaving, savingRecess, savingSalida, sendingHoraLibre]);
 
   // Fetch all schedules, recesses & departure times
   const loadData = async (isManualRefresh = false) => {
@@ -1783,38 +1799,15 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
                     </div>
 
                     {dayBlocks.length === 0 ? (
-                      <div className="space-y-3">
-                        <div className="py-8 text-center text-slate-400 dark:text-slate-500 text-xs">
+                      <div className="space-y-2.5">
+                        <div className="py-8 text-center text-slate-500 dark:text-zinc-400 text-xs">
                           No hay materias programadas para el {dia} con los filtros actuales.
                         </div>
-                        {activeRecesos.map((rec) => (
-                          <div
-                            key={rec.idReceso}
-                            className="py-2.5 px-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/35 text-amber-900 dark:text-amber-200 border border-dashed border-amber-300 dark:border-amber-800/70 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-1"
-                          >
-                            <div className="flex items-center gap-2 font-bold">
-                              <Coffee className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
-                              <span>{rec.nombre}</span>
-                            </div>
-                            <span className="font-mono text-[11px] font-bold px-2 py-0.5 rounded bg-white dark:bg-[#121212] text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
-                              {rec.horaInicio.slice(0, 5)} - {rec.horaFin.slice(0, 5)}
-                            </span>
+                        {(activeRecesos.length > 0 || activeSalidas.length > 0) && (
+                          <div className="py-2 px-3 rounded-xl bg-white/80 dark:bg-[#121212] border border-dashed border-slate-200 dark:border-[#27272A] text-[11px] text-slate-500 dark:text-zinc-400 text-center">
+                            Aplica horario regular de recesos ({activeRecesos.length}) y salida ({activeSalidas.length}) institucional.
                           </div>
-                        ))}
-                        {activeSalidas.map((sal) => (
-                          <div
-                            key={sal.idSalida}
-                            className="py-2.5 px-3.5 rounded-xl bg-sky-50 dark:bg-sky-950/35 text-sky-900 dark:text-sky-200 border border-dashed border-sky-300 dark:border-sky-800/70 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-1"
-                          >
-                            <div className="flex items-center gap-2 font-bold">
-                              <DoorOpen className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
-                              <span>{sal.nombre}</span>
-                            </div>
-                            <span className="font-mono text-[11px] font-bold px-2 py-0.5 rounded bg-white dark:bg-[#121212] text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-800">
-                              {sal.horaSalida.slice(0, 5)}
-                            </span>
-                          </div>
-                        ))}
+                        )}
                       </div>
                     ) : (
                       <div className="space-y-3">
@@ -2058,38 +2051,15 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
                     </div>
 
                     {dayBlocks.length === 0 ? (
-                      <div className="space-y-2.5 flex-1">
-                        <div className="py-6 text-center text-slate-400 dark:text-slate-500 text-xs">
+                      <div className="space-y-2.5 flex-1 flex flex-col justify-center items-center py-6 text-center">
+                        <p className="text-slate-500 dark:text-zinc-400 text-xs">
                           Sin bloques asignados
-                        </div>
-                        {activeRecesos.map((rec) => (
-                          <div
-                            key={rec.idReceso}
-                            className="py-1.5 px-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/35 text-amber-900 dark:text-amber-200 border border-dashed border-amber-300 dark:border-amber-800/70 text-[10px] font-bold flex flex-col items-center justify-center gap-0.5 text-center"
-                          >
-                            <div className="flex items-center gap-1">
-                              <Coffee className="w-3 h-3 text-amber-600 dark:text-amber-400 shrink-0" />
-                              <span>{rec.nombre}</span>
-                            </div>
-                            <span className="font-mono text-[10px] text-amber-700 dark:text-amber-400">
-                              {rec.horaInicio.slice(0, 5)} - {rec.horaFin.slice(0, 5)}
-                            </span>
-                          </div>
-                        ))}
-                        {activeSalidas.map((sal) => (
-                          <div
-                            key={sal.idSalida}
-                            className="py-1.5 px-2.5 rounded-xl bg-sky-50 dark:bg-sky-950/35 text-sky-900 dark:text-sky-200 border border-dashed border-sky-300 dark:border-sky-800/70 text-[10px] font-bold flex flex-col items-center justify-center gap-0.5 text-center"
-                          >
-                            <div className="flex items-center gap-1">
-                              <DoorOpen className="w-3 h-3 text-sky-600 dark:text-sky-400 shrink-0" />
-                              <span>{sal.nombre}</span>
-                            </div>
-                            <span className="font-mono text-[10px] text-sky-700 dark:text-sky-400">
-                              {sal.horaSalida.slice(0, 5)}
-                            </span>
-                          </div>
-                        ))}
+                        </p>
+                        {(activeRecesos.length > 0 || activeSalidas.length > 0) && (
+                          <span className="text-[10px] text-slate-500 dark:text-zinc-400 px-2.5 py-1 rounded-lg bg-white/80 dark:bg-[#121212] border border-dashed border-slate-200 dark:border-[#27272A]">
+                            Recesos y salida vigentes
+                          </span>
+                        )}
                       </div>
                     ) : (
                       <div className="space-y-2.5 flex-1">
@@ -2292,15 +2262,26 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
 
       {/* 3. Add / Edit Block Modal with LIVE Anticonflict Validator */}
       {modalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4">
-          <div className="bg-white dark:bg-[#121212] rounded-3xl max-w-lg w-full max-h-[90vh] overflow-y-auto shadow-2xl border border-slate-200 dark:border-[#27272A] p-6 animate-in fade-in zoom-in-95 duration-150">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4"
+          onClick={() => {
+            if (!formSaving) setModalOpen(false);
+          }}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="schedule-block-modal-title"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white dark:bg-[#121212] rounded-3xl max-w-lg w-full max-h-[90vh] overflow-y-auto shadow-2xl border border-slate-200 dark:border-[#27272A] p-6 animate-in fade-in zoom-in-95 duration-150"
+          >
             <div className="flex items-center justify-between pb-4 border-b border-slate-100 dark:border-[#27272A] mb-4">
               <div className="flex items-center space-x-2.5">
                 <div className="p-2 bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 rounded-xl">
                   <Clock className="w-5 h-5" />
                 </div>
                 <div>
-                  <h3 className="font-bold text-base text-slate-900 dark:text-[#F4F4F5]">
+                  <h3 id="schedule-block-modal-title" className="font-bold text-base text-slate-900 dark:text-[#F4F4F5]">
                     {editingHorario ? 'Modificar Bloque Horario' : 'Crear Nuevo Bloque Horario'}
                   </h3>
                   <p className="text-xs text-slate-500 dark:text-[#A1A1AA]">
@@ -2311,7 +2292,8 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
               <button
                 type="button"
                 onClick={() => setModalOpen(false)}
-                className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 p-1 cursor-pointer"
+                aria-label="Cerrar ventana"
+                className="text-slate-500 dark:text-zinc-400 hover:text-slate-700 dark:hover:text-zinc-200 p-1.5 rounded-lg cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -2335,7 +2317,7 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
             )}
 
             <form onSubmit={handleSave} className="space-y-4">
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
                     Año Escolar:
@@ -2406,7 +2388,7 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
                 </select>
               </div>
 
-              <div className="grid grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
                   <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
                     Día:
@@ -2548,7 +2530,7 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
                               {s.horaInicio} - {s.horaFin}
                             </span>
                             {s.esNoLaborable && (
-                              <span className="text-[9px] uppercase tracking-wide px-1 py-0.2 rounded bg-amber-200/80 dark:bg-amber-900/70 text-amber-900 dark:text-amber-200">
+                              <span className="text-[9px] uppercase tracking-wide px-1 py-0.5 rounded bg-amber-200/80 dark:bg-amber-900/70 text-amber-900 dark:text-amber-200">
                                 Feriado sem.
                               </span>
                             )}
@@ -2662,15 +2644,26 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
 
       {/* 4. Recess Management Modal */}
       {recessModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4">
-          <div className="bg-white dark:bg-[#121212] rounded-3xl max-w-lg w-full shadow-2xl border border-slate-200 dark:border-[#27272A] p-6 animate-in fade-in zoom-in-95 duration-150">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4"
+          onClick={() => {
+            if (!savingRecess) setRecessModalOpen(false);
+          }}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="recess-modal-title"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white dark:bg-[#121212] rounded-3xl max-w-lg w-full max-h-[90vh] overflow-y-auto shadow-2xl border border-slate-200 dark:border-[#27272A] p-6 animate-in fade-in zoom-in-95 duration-150"
+          >
             <div className="flex items-center justify-between pb-4 border-b border-slate-100 dark:border-[#27272A] mb-4">
               <div className="flex items-center space-x-2.5">
                 <div className="p-2 bg-amber-50 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400 rounded-xl">
                   <Coffee className="w-5 h-5" />
                 </div>
                 <div>
-                  <h3 className="font-bold text-base text-slate-900 dark:text-[#F4F4F5]">
+                  <h3 id="recess-modal-title" className="font-bold text-base text-slate-900 dark:text-[#F4F4F5]">
                     Recesos Institucionales Oficiales
                   </h3>
                   <p className="text-xs text-slate-500 dark:text-[#A1A1AA]">
@@ -2681,7 +2674,8 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
               <button
                 type="button"
                 onClick={() => setRecessModalOpen(false)}
-                className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 p-1 cursor-pointer"
+                aria-label="Cerrar ventana de recesos"
+                className="text-slate-500 dark:text-zinc-400 hover:text-slate-700 dark:hover:text-zinc-200 p-1.5 rounded-lg cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -2806,7 +2800,7 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                     Hora Inicio:
@@ -2868,15 +2862,26 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
 
       {/* 5. Institutional Departure Time (Hora de Salida) Modal */}
       {salidaModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4">
-          <div className="bg-white dark:bg-[#121212] rounded-3xl max-w-lg w-full max-h-[90vh] overflow-y-auto shadow-2xl border border-slate-200 dark:border-[#27272A] p-6 animate-in fade-in zoom-in-95 duration-150">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4"
+          onClick={() => {
+            if (!savingSalida) setSalidaModalOpen(false);
+          }}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="salida-modal-title"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white dark:bg-[#121212] rounded-3xl max-w-lg w-full max-h-[90vh] overflow-y-auto shadow-2xl border border-slate-200 dark:border-[#27272A] p-6 animate-in fade-in zoom-in-95 duration-150"
+          >
             <div className="flex items-center justify-between pb-4 border-b border-slate-100 dark:border-[#27272A] mb-4">
               <div className="flex items-center space-x-2.5">
                 <div className="p-2 bg-sky-50 dark:bg-sky-950/60 text-sky-600 dark:text-sky-400 rounded-xl">
                   <DoorOpen className="w-5 h-5" />
                 </div>
                 <div>
-                  <h3 className="font-bold text-base text-slate-900 dark:text-[#F4F4F5]">
+                  <h3 id="salida-modal-title" className="font-bold text-base text-slate-900 dark:text-[#F4F4F5]">
                     Hora de Salida Institucional
                   </h3>
                   <p className="text-xs text-slate-500 dark:text-[#A1A1AA]">
@@ -2887,7 +2892,8 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
               <button
                 type="button"
                 onClick={() => setSalidaModalOpen(false)}
-                className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 p-1 cursor-pointer"
+                aria-label="Cerrar ventana de salidas"
+                className="text-slate-500 dark:text-zinc-400 hover:text-slate-700 dark:hover:text-zinc-200 p-1.5 rounded-lg cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -3045,7 +3051,7 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                     Hora de Salida:
@@ -3134,9 +3140,12 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
           onClick={() => {
             if (!sendingHoraLibre) setHoraLibreModalOpen(false);
           }}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="horalibre-modal-title"
         >
           <div
-            className="bg-white dark:bg-[#121212] rounded-3xl max-w-lg w-full shadow-2xl border border-slate-200 dark:border-[#27272A] p-6 animate-in fade-in zoom-in-95 duration-150"
+            className="bg-white dark:bg-[#121212] rounded-3xl max-w-lg w-full max-h-[90vh] overflow-y-auto shadow-2xl border border-slate-200 dark:border-[#27272A] p-6 animate-in fade-in zoom-in-95 duration-150"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between pb-4 border-b border-slate-100 dark:border-[#27272A] mb-4">
@@ -3145,7 +3154,7 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
                   <AlertTriangle className="w-5 h-5" />
                 </div>
                 <div>
-                  <h3 className="font-bold text-base text-slate-900 dark:text-[#F4F4F5]">
+                  <h3 id="horalibre-modal-title" className="font-bold text-base text-slate-900 dark:text-[#F4F4F5]">
                     Notificar Hora Libre
                   </h3>
                   <p className="text-xs text-slate-500 dark:text-[#A1A1AA]">
@@ -3157,7 +3166,8 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
                 type="button"
                 disabled={sendingHoraLibre}
                 onClick={() => setHoraLibreModalOpen(false)}
-                className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 p-1 cursor-pointer disabled:opacity-40"
+                aria-label="Cerrar ventana de hora libre"
+                className="text-slate-500 dark:text-zinc-400 hover:text-slate-700 dark:hover:text-zinc-200 p-1.5 rounded-lg cursor-pointer disabled:opacity-40"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -3320,8 +3330,8 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
                     ) : (
                       <p className="text-[11px] opacity-90 pt-0.5">
                         Verificado: no hay docente suplente activo. Al confirmar, se notificará por{' '}
-                        <strong>Web Push + Bandeja Interna</strong> a los representantes de esta sección y se registrará en{' '}
-                        <strong>auditLogs</strong>.
+                        <strong>Web Push y Bandeja Interna</strong> a los representantes de esta sección y quedará registrado en la{' '}
+                        <strong>bitácora institucional</strong>.
                       </p>
                     )}
                   </div>
