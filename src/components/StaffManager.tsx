@@ -420,7 +420,8 @@ export const StaffManager: React.FC<StaffManagerProps> = ({
     setMessage(null);
 
     try {
-      const scopedAnos = form.rol === 'coordinador_seccional' ? form.anosAsignados : [];
+      const scopedAnos =
+        form.rol === 'coordinador_seccional' || form.rol === 'docente' ? form.anosAsignados : [];
       const resolvedCargoPayload = cargoTrim || null;
       if (editItem) {
         await updateUser(editItem.id, {
@@ -447,7 +448,10 @@ export const StaffManager: React.FC<StaffManagerProps> = ({
           telefono: form.telefono.trim() || undefined,
           rol: form.rol,
           cargo: resolvedCargoPayload,
-          anosAsignados: form.rol === 'coordinador_seccional' ? scopedAnos : undefined,
+          anosAsignados:
+            form.rol === 'coordinador_seccional' || form.rol === 'docente'
+              ? scopedAnos
+              : undefined,
           password: form.password.trim(),
           activo: form.activo,
         });
@@ -671,8 +675,11 @@ export const StaffManager: React.FC<StaffManagerProps> = ({
                 ? suplencias.filter((s) => s.idSuplente === u.id && s.activo)
                 : [];
             const assignedAnoChips =
-              u.rol === 'coordinador_seccional' && Array.isArray(u.anosAsignados)
-                ? u.anosAsignados.map((id) => anos.find((a) => a.idAno === id)?.nombreNivel.split(' - ')[0] || `Año #${id}`)
+              (u.rol === 'coordinador_seccional' || u.rol === 'docente') &&
+              Array.isArray(u.anosAsignados)
+                ? u.anosAsignados.map(
+                    (id) => anos.find((a) => a.idAno === id)?.nombreNivel.split(' - ')[0] || `Año #${id}`
+                  )
                 : [];
             const otherDirectors = activeUsersList.filter((user) => user.rol === 'director' && user.id !== u.id);
             const isMasterAdmin =
@@ -879,7 +886,8 @@ export const StaffManager: React.FC<StaffManagerProps> = ({
                     : [];
 
                 const assignedAnoChips =
-                  u.rol === 'coordinador_seccional' && Array.isArray(u.anosAsignados)
+                  (u.rol === 'coordinador_seccional' || u.rol === 'docente') &&
+                  Array.isArray(u.anosAsignados)
                     ? u.anosAsignados
                         .map((id) => anos.find((a) => a.idAno === id)?.nombreNivel.split(' - ')[0] || `Año #${id}`)
                     : [];
@@ -1302,7 +1310,10 @@ export const StaffManager: React.FC<StaffManagerProps> = ({
                           ...prev,
                           rol: nextRol,
                           cargo: shouldSyncCargo ? getDefaultCargoForRol(nextRol) : prev.cargo,
-                          anosAsignados: nextRol === 'coordinador_seccional' ? prev.anosAsignados : [],
+                          anosAsignados:
+                            nextRol === 'coordinador_seccional' || nextRol === 'docente'
+                              ? prev.anosAsignados
+                              : [],
                         };
                       });
                       setValidationErrors((prev) => ({ ...prev, anosAsignados: '' }));
@@ -1369,14 +1380,36 @@ export const StaffManager: React.FC<StaffManagerProps> = ({
                 </div>
               </div>
 
-              {form.rol === 'coordinador_seccional' && (
-                <div className="p-3.5 rounded-2xl bg-cyan-50/70 dark:bg-cyan-950/25 border border-cyan-200 dark:border-cyan-800/60 space-y-2.5">
+              {(form.rol === 'coordinador_seccional' || form.rol === 'docente') && (
+                <div
+                  className={`p-3.5 rounded-2xl border space-y-2.5 ${
+                    form.rol === 'docente'
+                      ? 'bg-emerald-50/70 dark:bg-emerald-950/25 border-emerald-200 dark:border-emerald-800/60'
+                      : 'bg-cyan-50/70 dark:bg-cyan-950/25 border-cyan-200 dark:border-cyan-800/60'
+                  }`}
+                >
                   <div>
-                    <p className="text-xs font-bold text-cyan-900 dark:text-cyan-200">
-                      Años Escolares Asignados (Obligatorio)
+                    <p
+                      className={`text-xs font-bold ${
+                        form.rol === 'docente'
+                          ? 'text-emerald-900 dark:text-emerald-200'
+                          : 'text-cyan-900 dark:text-cyan-200'
+                      }`}
+                    >
+                      {form.rol === 'docente'
+                        ? 'Años Escolares Asignados (Opcional)'
+                        : 'Años Escolares Asignados (Obligatorio)'}
                     </p>
-                    <p className="text-[11px] text-cyan-700 dark:text-cyan-400">
-                      El Coordinador Seccional solo podrá visualizar y gestionar secciones, materias, estudiantes, horarios y asistencias de los años marcados.
+                    <p
+                      className={`text-[11px] ${
+                        form.rol === 'docente'
+                          ? 'text-emerald-700 dark:text-emerald-400'
+                          : 'text-cyan-700 dark:text-cyan-400'
+                      }`}
+                    >
+                      {form.rol === 'docente'
+                        ? 'Restringe al docente exclusivamente a estos años escolares. Si no marca ninguno, su acceso se derivará únicamente de las materias que tenga asignadas.'
+                        : 'El Coordinador Seccional solo podrá visualizar y gestionar secciones, materias, estudiantes, horarios y asistencias de los años marcados.'}
                     </p>
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
@@ -1387,7 +1420,9 @@ export const StaffManager: React.FC<StaffManagerProps> = ({
                           key={ano.idAno}
                           className={`flex items-center gap-2 p-2 rounded-xl border text-xs cursor-pointer transition-colors ${
                             checked
-                              ? 'bg-cyan-100/90 dark:bg-cyan-900/50 border-cyan-400 dark:border-cyan-700 font-bold text-cyan-950 dark:text-cyan-100'
+                              ? form.rol === 'docente'
+                                ? 'bg-emerald-100/90 dark:bg-emerald-900/50 border-emerald-400 dark:border-emerald-700 font-bold text-emerald-950 dark:text-emerald-100'
+                                : 'bg-cyan-100/90 dark:bg-cyan-900/50 border-cyan-400 dark:border-cyan-700 font-bold text-cyan-950 dark:text-cyan-100'
                               : 'bg-white dark:bg-[#121212] border-slate-200 dark:border-[#27272A] text-slate-700 dark:text-slate-300'
                           }`}
                         >
@@ -1403,7 +1438,11 @@ export const StaffManager: React.FC<StaffManagerProps> = ({
                               }));
                               setValidationErrors((prev) => ({ ...prev, anosAsignados: '' }));
                             }}
-                            className="rounded text-cyan-600 focus:ring-cyan-500 cursor-pointer"
+                            className={`rounded cursor-pointer ${
+                              form.rol === 'docente'
+                                ? 'text-emerald-600 focus:ring-emerald-500'
+                                : 'text-cyan-600 focus:ring-cyan-500'
+                            }`}
                           />
                           <span className="truncate">{ano.nombreNivel.split(' - ')[0]}</span>
                         </label>

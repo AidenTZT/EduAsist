@@ -132,6 +132,7 @@ export const TeacherTodaySubjects: React.FC<TeacherTodaySubjectsProps> = ({
         const seenMatIds = new Set<number>();
         for (const item of summary) {
           if (!item.idMateria || seenMatIds.has(item.idMateria)) continue;
+          if (anos.length > 0 && item.idAno && !anoById.has(item.idAno)) continue;
           if (seccionObj && item.idAno !== seccionObj.idAno) continue;
           seenMatIds.add(item.idMateria);
           entries.push({

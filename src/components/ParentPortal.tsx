@@ -1382,12 +1382,18 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
     (a) => a.idEstudiante === currentStudent?.idEstudiante
   );
 
+  const matchesLapsoRecord = (
+    rec: { lapsoId?: number | null; fecha: string },
+    lapso: LapsoEscolar
+  ): boolean => {
+    if (rec.lapsoId != null) {
+      return rec.lapsoId === lapso.id;
+    }
+    return rec.fecha >= lapso.fechaInicio && rec.fecha <= lapso.fechaFin;
+  };
+
   const studentAttendances = selectedLapsoObj
-    ? allStudentAttendances.filter(
-        (a) =>
-          a.lapsoId === selectedLapsoObj.id ||
-          (a.fecha >= selectedLapsoObj.fechaInicio && a.fecha <= selectedLapsoObj.fechaFin)
-      )
+    ? allStudentAttendances.filter((a) => matchesLapsoRecord(a, selectedLapsoObj))
     : allStudentAttendances;
 
   const studentResumenesHistoricos: ResumenAsistenciaConsolidado[] = (
@@ -1395,11 +1401,7 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
   ).filter((r) => r.estudianteId === currentStudent?.idEstudiante);
 
   const childLapsoBreakdown: LapsoBreakdownStats[] = portalLapsos.map((lapso) => {
-    const items = allStudentAttendances.filter(
-      (a) =>
-        a.lapsoId === lapso.id ||
-        (a.fecha >= lapso.fechaInicio && a.fecha <= lapso.fechaFin)
-    );
+    const items = allStudentAttendances.filter((a) => matchesLapsoRecord(a, lapso));
     const total = items.length;
     const presentes = items.filter((a) => a.estado === 'Presente').length;
     const tardes = items.filter((a) => a.estado === 'Tarde').length;
@@ -1930,7 +1932,7 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
           </div>
 
           {/* Quick Metrics for Active Child */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
             <div className="bg-white dark:bg-[#121212] p-4 rounded-2xl border border-slate-200 dark:border-[#27272A] shadow-2xs">
               <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
                 Índice de Asistencia
@@ -1961,6 +1963,15 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
                 Inasistencias
               </p>
               <p className="text-2xl font-black text-rose-600 dark:text-rose-400 mt-1">{countAusente}</p>
+            </div>
+
+            <div className="bg-white dark:bg-[#121212] p-4 rounded-2xl border border-slate-200 dark:border-[#27272A] shadow-2xs col-span-2 sm:col-span-1">
+              <p className="text-[11px] font-semibold text-sky-600 dark:text-sky-400 uppercase tracking-wider">
+                Justif. / Reposos
+              </p>
+              <p className="text-2xl font-black text-sky-600 dark:text-sky-400 mt-1">
+                {countJustificado}
+              </p>
             </div>
           </div>
 
@@ -2337,7 +2348,18 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
                 </div>
               </div>
 
-              {studentHorarios.length === 0 ? (
+              {currentStudent.estadoAcademico === 'EGRESADO' ||
+              currentStudent.estadoAcademico === 'RETIRADO' ? (
+                <div className="p-10 text-center text-slate-500 dark:text-slate-400">
+                  <Clock className="w-8 h-8 text-slate-400 mx-auto mb-2" />
+                  <p className="text-sm font-semibold text-slate-700 dark:text-slate-300">
+                    Estudiante {currentStudent.estadoAcademico === 'EGRESADO' ? 'Egresado' : 'Retirado'}
+                  </p>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                    El horario semanal activo aplica únicamente para estudiantes inscritos en el período académico vigente.
+                  </p>
+                </div>
+              ) : studentHorarios.length === 0 ? (
                 <div className="p-10 text-center text-slate-500 dark:text-slate-400">
                   <Clock className="w-8 h-8 text-slate-400 mx-auto mb-2" />
                   <p className="text-sm font-semibold text-slate-700 dark:text-slate-300">Sin horario asignado</p>
@@ -2389,6 +2411,28 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
                         .sort((a, b) => a.horaInicio.localeCompare(b.horaInicio));
                       const isToday = dia === todayDayName;
 
+                      const timelineItems: Array<
+                        | { kind: 'class'; sortTime: string; clase: Horario }
+                        | { kind: 'recess'; sortTime: string; rec: RecesoInstitucional }
+                      > = [
+                        ...dayClasses.map((clase) => ({
+                          kind: 'class' as const,
+                          sortTime: clase.horaInicio.slice(0, 5),
+                          clase,
+                        })),
+                        ...(dayClasses.length > 0
+                          ? activeRecesos.map((rec) => ({
+                              kind: 'recess' as const,
+                              sortTime: rec.horaInicio.slice(0, 5),
+                              rec,
+                            }))
+                          : []),
+                      ].sort((a, b) => {
+                        const cmp = a.sortTime.localeCompare(b.sortTime);
+                        if (cmp !== 0) return cmp;
+                        return a.kind === 'recess' && b.kind === 'class' ? -1 : a.kind === 'class' && b.kind === 'recess' ? 1 : 0;
+                      });
+
                       return (
                         <div className="bg-slate-50/70 dark:bg-[#181818] rounded-2xl border border-slate-200 dark:border-[#27272A] overflow-hidden flex flex-col">
                           <div className="bg-slate-200/80 dark:bg-[#202024] px-3 py-2 flex items-center justify-between border-b border-slate-200 dark:border-[#27272A]">
@@ -2408,55 +2452,44 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
                                 Sin clases programadas para este día
                               </p>
                             ) : (
-                              dayClasses.map((clase, idx) => {
-                                const nextClass = dayClasses[idx + 1];
-                                const cEnd = clase.horaFin.slice(0, 5);
-                                const nextStart = nextClass ? nextClass.horaInicio.slice(0, 5) : null;
-
-                                const recesosAfter = activeRecesos.filter((r) => {
-                                  const rStart = r.horaInicio.slice(0, 5);
-                                  const rEnd = r.horaFin.slice(0, 5);
-                                  return cEnd <= rStart && (!nextStart || nextStart >= rEnd);
-                                });
-
-                                return (
-                                  <React.Fragment key={`mob-parent-clase-${clase.idHorario}`}>
-                                    <div className="bg-white dark:bg-[#121212] p-3 rounded-xl border border-slate-200 dark:border-[#27272A] shadow-2xs">
-                                      <div className="flex items-center justify-between text-[11px] font-mono font-bold text-indigo-700 dark:text-indigo-400 mb-1">
-                                        <span className="flex items-center gap-1">
-                                          <Clock className="w-3.5 h-3.5 text-indigo-500 dark:text-indigo-400" />
-                                          {clase.horaInicio.slice(0, 5)} - {clase.horaFin.slice(0, 5)}
-                                        </span>
-                                      </div>
-                                      <p className="font-bold text-xs text-slate-900 dark:text-[#F4F4F5] leading-tight">
-                                        {clase.nombreMateria}
-                                      </p>
-                                      {clase.nombreDocente && (
-                                        <p className="text-[11px] text-slate-500 dark:text-zinc-400 mt-1 flex items-center gap-1">
-                                          <User className="w-3 h-3 text-slate-400 shrink-0" />
-                                          <span className="truncate">{clase.nombreDocente}</span>
-                                        </p>
-                                      )}
+                              timelineItems.map((item) =>
+                                item.kind === 'class' ? (
+                                  <div
+                                    key={`mob-parent-clase-${item.clase.idHorario}`}
+                                    className="bg-white dark:bg-[#121212] p-3 rounded-xl border border-slate-200 dark:border-[#27272A] shadow-2xs"
+                                  >
+                                    <div className="flex items-center justify-between text-[11px] font-mono font-bold text-indigo-700 dark:text-indigo-400 mb-1">
+                                      <span className="flex items-center gap-1">
+                                        <Clock className="w-3.5 h-3.5 text-indigo-500 dark:text-indigo-400" />
+                                        {item.clase.horaInicio.slice(0, 5)} - {item.clase.horaFin.slice(0, 5)}
+                                      </span>
                                     </div>
-
-                                    {recesosAfter.map((rec) => (
-                                      <div
-                                        key={`mob-rec-${clase.idHorario}-${rec.idReceso}`}
-                                        className="py-2 px-3 rounded-xl bg-amber-50 dark:bg-amber-950/35 text-amber-900 dark:text-amber-200 border border-dashed border-amber-300 dark:border-amber-800/70 text-[11px] font-bold flex items-center justify-between gap-2"
-                                        title={rec.descripcion || rec.nombre}
-                                      >
-                                        <div className="flex items-center gap-1.5">
-                                          <Coffee className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
-                                          <span>{rec.nombre}</span>
-                                        </div>
-                                        <span className="font-mono text-amber-700 dark:text-amber-400">
-                                          {rec.horaInicio.slice(0, 5)} - {rec.horaFin.slice(0, 5)}
-                                        </span>
-                                      </div>
-                                    ))}
-                                  </React.Fragment>
-                                );
-                              })
+                                    <p className="font-bold text-xs text-slate-900 dark:text-[#F4F4F5] leading-tight">
+                                      {item.clase.nombreMateria}
+                                    </p>
+                                    {item.clase.nombreDocente && (
+                                      <p className="text-[11px] text-slate-500 dark:text-zinc-400 mt-1 flex items-center gap-1">
+                                        <User className="w-3 h-3 text-slate-400 shrink-0" />
+                                        <span className="truncate">{item.clase.nombreDocente}</span>
+                                      </p>
+                                    )}
+                                  </div>
+                                ) : (
+                                  <div
+                                    key={`mob-rec-${dia}-${item.rec.idReceso}`}
+                                    className="py-2 px-3 rounded-xl bg-amber-50 dark:bg-amber-950/35 text-amber-900 dark:text-amber-200 border border-dashed border-amber-300 dark:border-amber-800/70 text-[11px] font-bold flex items-center justify-between gap-2"
+                                    title={item.rec.descripcion || item.rec.nombre}
+                                  >
+                                    <div className="flex items-center gap-1.5">
+                                      <Coffee className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+                                      <span>{item.rec.nombre}</span>
+                                    </div>
+                                    <span className="font-mono text-amber-700 dark:text-amber-400">
+                                      {item.rec.horaInicio.slice(0, 5)} - {item.rec.horaFin.slice(0, 5)}
+                                    </span>
+                                  </div>
+                                )
+                              )
                             )}
 
                             {dayClasses.length > 0 &&
@@ -2492,6 +2525,28 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
                         .sort((a, b) => a.horaInicio.localeCompare(b.horaInicio));
                       const isToday = dia === todayDayName;
 
+                      const timelineItems: Array<
+                        | { kind: 'class'; sortTime: string; clase: Horario }
+                        | { kind: 'recess'; sortTime: string; rec: RecesoInstitucional }
+                      > = [
+                        ...dayClasses.map((clase) => ({
+                          kind: 'class' as const,
+                          sortTime: clase.horaInicio.slice(0, 5),
+                          clase,
+                        })),
+                        ...(dayClasses.length > 0
+                          ? activeRecesos.map((rec) => ({
+                              kind: 'recess' as const,
+                              sortTime: rec.horaInicio.slice(0, 5),
+                              rec,
+                            }))
+                          : []),
+                      ].sort((a, b) => {
+                        const cmp = a.sortTime.localeCompare(b.sortTime);
+                        if (cmp !== 0) return cmp;
+                        return a.kind === 'recess' && b.kind === 'class' ? -1 : a.kind === 'class' && b.kind === 'recess' ? 1 : 0;
+                      });
+
                       return (
                         <div
                           key={dia}
@@ -2518,55 +2573,44 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
                                 Sin clases programadas
                               </p>
                             ) : (
-                              dayClasses.map((clase, idx) => {
-                                const nextClass = dayClasses[idx + 1];
-                                const cEnd = clase.horaFin.slice(0, 5);
-                                const nextStart = nextClass ? nextClass.horaInicio.slice(0, 5) : null;
-
-                                const recesosAfter = activeRecesos.filter((r) => {
-                                  const rStart = r.horaInicio.slice(0, 5);
-                                  const rEnd = r.horaFin.slice(0, 5);
-                                  return cEnd <= rStart && (!nextStart || nextStart >= rEnd);
-                                });
-
-                                return (
-                                  <React.Fragment key={clase.idHorario}>
-                                    <div className="bg-white dark:bg-[#121212] p-2.5 rounded-xl border border-slate-200 dark:border-[#27272A] shadow-2xs">
-                                      <div className="flex items-center justify-between text-[10px] font-mono font-bold text-indigo-700 dark:text-indigo-400 mb-1">
-                                        <span className="flex items-center gap-1">
-                                          <Clock className="w-3 h-3 text-indigo-500 dark:text-indigo-400" />
-                                          {clase.horaInicio.slice(0, 5)} - {clase.horaFin.slice(0, 5)}
-                                        </span>
-                                      </div>
-                                      <p className="font-bold text-xs text-slate-900 dark:text-[#F4F4F5] leading-tight">
-                                        {clase.nombreMateria}
-                                      </p>
-                                      {clase.nombreDocente && (
-                                        <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-1 flex items-center gap-1">
-                                          <User className="w-3 h-3 text-slate-400" />
-                                          <span className="truncate">{clase.nombreDocente}</span>
-                                        </p>
-                                      )}
+                              timelineItems.map((item) =>
+                                item.kind === 'class' ? (
+                                  <div
+                                    key={item.clase.idHorario}
+                                    className="bg-white dark:bg-[#121212] p-2.5 rounded-xl border border-slate-200 dark:border-[#27272A] shadow-2xs"
+                                  >
+                                    <div className="flex items-center justify-between text-[10px] font-mono font-bold text-indigo-700 dark:text-indigo-400 mb-1">
+                                      <span className="flex items-center gap-1">
+                                        <Clock className="w-3 h-3 text-indigo-500 dark:text-indigo-400" />
+                                        {item.clase.horaInicio.slice(0, 5)} - {item.clase.horaFin.slice(0, 5)}
+                                      </span>
                                     </div>
-
-                                    {recesosAfter.map((rec) => (
-                                      <div
-                                        key={`rec-${clase.idHorario}-${rec.idReceso}`}
-                                        className="py-1.5 px-2 rounded-xl bg-amber-50 dark:bg-amber-950/35 text-amber-900 dark:text-amber-200 border border-dashed border-amber-300 dark:border-amber-800/70 text-[10px] font-bold text-center flex flex-col items-center justify-center gap-0.5"
-                                        title={rec.descripcion || rec.nombre}
-                                      >
-                                        <div className="flex items-center gap-1">
-                                          <Coffee className="w-3 h-3 text-amber-600 dark:text-amber-400 shrink-0" />
-                                          <span>{rec.nombre}</span>
-                                        </div>
-                                        <span className="font-mono text-[10px] text-amber-700 dark:text-amber-400">
-                                          {rec.horaInicio.slice(0, 5)} - {rec.horaFin.slice(0, 5)}
-                                        </span>
-                                      </div>
-                                    ))}
-                                  </React.Fragment>
-                                );
-                              })
+                                    <p className="font-bold text-xs text-slate-900 dark:text-[#F4F4F5] leading-tight">
+                                      {item.clase.nombreMateria}
+                                    </p>
+                                    {item.clase.nombreDocente && (
+                                      <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-1 flex items-center gap-1">
+                                        <User className="w-3 h-3 text-slate-400" />
+                                        <span className="truncate">{item.clase.nombreDocente}</span>
+                                      </p>
+                                    )}
+                                  </div>
+                                ) : (
+                                  <div
+                                    key={`rec-${dia}-${item.rec.idReceso}`}
+                                    className="py-1.5 px-2 rounded-xl bg-amber-50 dark:bg-amber-950/35 text-amber-900 dark:text-amber-200 border border-dashed border-amber-300 dark:border-amber-800/70 text-[10px] font-bold text-center flex flex-col items-center justify-center gap-0.5"
+                                    title={item.rec.descripcion || item.rec.nombre}
+                                  >
+                                    <div className="flex items-center gap-1">
+                                      <Coffee className="w-3 h-3 text-amber-600 dark:text-amber-400 shrink-0" />
+                                      <span>{item.rec.nombre}</span>
+                                    </div>
+                                    <span className="font-mono text-[10px] text-amber-700 dark:text-amber-400">
+                                      {item.rec.horaInicio.slice(0, 5)} - {item.rec.horaFin.slice(0, 5)}
+                                    </span>
+                                  </div>
+                                )
+                              )
                             )}
 
                             {dayClasses.length > 0 &&

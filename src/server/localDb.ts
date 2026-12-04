@@ -187,7 +187,7 @@ export function sanitizeUser(u: StoredUser): Usuario {
     usuario: safe.usuario ?? null,
     cargo: resolveUserCargo(safe.cargo, safe.rol),
     activo: typeof safe.activo === 'boolean' ? safe.activo : true,
-    ...(safe.rol === 'coordinador_seccional'
+    ...(safe.rol === 'coordinador_seccional' || safe.rol === 'docente'
       ? { anosAsignados: normalizeAnosAsignados(safe.anosAsignados) }
       : { anosAsignados: undefined }),
   };
@@ -405,7 +405,7 @@ async function normalizeAndEnsureIntegrity(raw: Partial<DatabaseState>): Promise
       cargo: resolveUserCargo(u.cargo, u.rol),
       activo: typeof u.activo === 'boolean' ? u.activo : true,
       passwordHash: hash,
-      ...(u.rol === 'coordinador_seccional'
+      ...(u.rol === 'coordinador_seccional' || u.rol === 'docente'
         ? { anosAsignados: normalizeAnosAsignados(u.anosAsignados) }
         : { anosAsignados: undefined }),
     };
@@ -1029,10 +1029,14 @@ export async function createUser(data: {
 
     const validAnosSet = new Set(db.anosEscolares.map((a) => a.idAno));
     const anosAsignadosClean =
-      data.rol === 'coordinador_seccional'
+      data.rol === 'coordinador_seccional' || data.rol === 'docente'
         ? normalizeAnosAsignados(data.anosAsignados).filter((idAno) => {
             if (!validAnosSet.has(idAno)) {
-              throw new Error(`El año escolar #${idAno} asignado al coordinador seccional no existe.`);
+              throw new Error(
+                `El año escolar #${idAno} asignado al ${
+                  data.rol === 'docente' ? 'docente' : 'coordinador seccional'
+                } no existe.`
+              );
             }
             return true;
           })
@@ -1153,12 +1157,16 @@ export async function updateUser(
 
     const validAnosSet = new Set(db.anosEscolares.map((a) => a.idAno));
     let nextAnosAsignados: number[] | undefined;
-    if (nextRol === 'coordinador_seccional') {
+    if (nextRol === 'coordinador_seccional' || nextRol === 'docente') {
       const candidate =
         data.anosAsignados !== undefined ? data.anosAsignados : target.anosAsignados || [];
       nextAnosAsignados = normalizeAnosAsignados(candidate).filter((idAno) => {
         if (!validAnosSet.has(idAno)) {
-          throw new Error(`El año escolar #${idAno} asignado al coordinador seccional no existe.`);
+          throw new Error(
+            `El año escolar #${idAno} asignado al ${
+              nextRol === 'docente' ? 'docente' : 'coordinador seccional'
+            } no existe.`
+          );
         }
         return true;
       });
@@ -1193,6 +1201,22 @@ export async function updateUser(
           s.idDocenteTitular !== target.id &&
           !(s.idDocenteMateria != null && removedAsignacionIds.has(s.idDocenteMateria))
       );
+    } else if (nextRol === 'docente' && nextAnosAsignados && nextAnosAsignados.length > 0) {
+      const allowedAnoSet = new Set(nextAnosAsignados);
+      const matMap = new Map(db.materias.map((m) => [m.idMateria, m]));
+      const removedAsignacionIds = new Set<number>();
+      db.docenteMaterias = db.docenteMaterias.filter((dm) => {
+        if (dm.idUsuario !== target.id) return true;
+        const mat = matMap.get(dm.idMateria);
+        if (mat && allowedAnoSet.has(mat.idAno)) return true;
+        removedAsignacionIds.add(dm.idAsignacion);
+        return false;
+      });
+      if (removedAsignacionIds.size > 0) {
+        db.suplenciasDocentes = db.suplenciasDocentes.filter(
+          (s) => !(s.idDocenteMateria != null && removedAsignacionIds.has(s.idDocenteMateria))
+        );
+      }
     }
     if (target.rol === 'docente_suplente' && nextRol !== 'docente_suplente') {
       db.suplenciasDocentes = db.suplenciasDocentes.filter((s) => s.idSuplente !== target.id);
@@ -1986,6 +2010,70 @@ export async function deleteDiaNoLaborable(id: number): Promise<DiaNoLaborable> 
 // ---------------------------------------------------------------------------
 // 3. AÑOS ESCOLARES, SECCIONES, MATERIAS & ASIGNACIONES
 // ---------------------------------------------------------------------------
+export function resolveUserAllowedAnosInDb(
+  db: DatabaseState,
+  user?: Pick<Usuario, 'id' | 'rol' | 'anosAsignados'> | null
+): number[] | undefined {
+  if (!user) return undefined;
+  if (user.rol === 'director' || user.rol === 'coordinador') {
+    return undefined;
+  }
+
+  const validAnosSet = new Set(db.anosEscolares.map((a) => a.idAno));
+  const freshUser = db.users.find((u) => u.id === user.id);
+
+  if (user.rol === 'coordinador_seccional') {
+    const rawAnos = freshUser?.anosAsignados ?? user.anosAsignados;
+    return normalizeAnosAsignados(rawAnos).filter((id) => validAnosSet.has(id));
+  }
+
+  if (user.rol === 'docente') {
+    const rawExplicit = freshUser?.anosAsignados ?? user.anosAsignados;
+    const explicitAnos = normalizeAnosAsignados(rawExplicit).filter((id) => validAnosSet.has(id));
+    if (explicitAnos.length > 0) {
+      return explicitAnos;
+    }
+    const matMap = new Map(db.materias.map((m) => [m.idMateria, m]));
+    const derived = new Set<number>();
+    for (const dm of db.docenteMaterias) {
+      if (dm.idUsuario !== user.id) continue;
+      const mat = matMap.get(dm.idMateria);
+      if (mat && validAnosSet.has(mat.idAno)) {
+        derived.add(mat.idAno);
+      }
+    }
+    return Array.from(derived).sort((a, b) => a - b);
+  }
+
+  if (user.rol === 'docente_suplente') {
+    if (freshUser && freshUser.activo === false) {
+      return [];
+    }
+    const derived = new Set<number>();
+    for (const s of db.suplenciasDocentes) {
+      if (s.idSuplente !== user.id || s.activo === false) continue;
+      const scope = resolveSuplenciaScopeInDb(s, db);
+      for (const anoId of scope.anoIds) {
+        if (validAnosSet.has(anoId)) derived.add(anoId);
+      }
+    }
+    return Array.from(derived).sort((a, b) => a - b);
+  }
+
+  return undefined;
+}
+
+export async function getUserAllowedAnosScope(
+  user?: Pick<Usuario, 'id' | 'rol' | 'anosAsignados'> | null
+): Promise<number[] | undefined> {
+  if (!user) return undefined;
+  if (user.rol === 'director' || user.rol === 'coordinador') {
+    return undefined;
+  }
+  const db = await readDb();
+  return resolveUserAllowedAnosInDb(db, user);
+}
+
 export async function getAnosEscolares(allowedAnos?: number[]): Promise<AnoEscolar[]> {
   const db = await readDb();
   let list = [...db.anosEscolares];
@@ -2055,7 +2143,10 @@ export async function deleteAnoEscolar(idAno: number): Promise<void> {
       (s) => s.idAno !== targetId && !(s.idMateria != null && removedMateriaIds.has(s.idMateria))
     );
     for (const u of db.users) {
-      if (u.rol === 'coordinador_seccional' && Array.isArray(u.anosAsignados)) {
+      if (
+        (u.rol === 'coordinador_seccional' || u.rol === 'docente') &&
+        Array.isArray(u.anosAsignados)
+      ) {
         u.anosAsignados = u.anosAsignados.filter((id) => id !== targetId);
       }
     }
@@ -2276,6 +2367,16 @@ export async function assignDocenteMateria(
       throw new Error('La materia seleccionada no existe.');
     }
 
+    const teacherExplicitAnos = normalizeAnosAsignados(user.anosAsignados);
+    if (teacherExplicitAnos.length > 0 && !teacherExplicitAnos.includes(materia.idAno)) {
+      const anoNombre =
+        db.anosEscolares.find((a) => a.idAno === materia.idAno)?.nombreNivel ||
+        `Año #${materia.idAno}`;
+      throw new Error(
+        `No se puede asignar "${materia.nombreMateria}" (${anoNombre}) porque el docente está restringido a otros años escolares.`
+      );
+    }
+
     const existing = db.docenteMaterias.find(
       (dm) => dm.idUsuario === Number(idUsuario) && dm.idMateria === Number(idMateria)
     );
@@ -2309,13 +2410,23 @@ export async function assignDocenteMateriasBatch(
       throw new Error('Solo se pueden asignar materias de pensum a usuarios con rol Docente titular.');
     }
 
+    const teacherExplicitAnos = normalizeAnosAsignados(user.anosAsignados);
+    const teacherAnoSet = teacherExplicitAnos.length > 0 ? new Set(teacherExplicitAnos) : null;
+    const matMap = new Map(db.materias.map((m) => [m.idMateria, m]));
+
     const uniqueMateriaIds = Array.from(
       new Set(idMaterias.map(Number).filter((id) => Number.isInteger(id) && id > 0))
     );
     // Validar todas las materias antes de aplicar cualquier mutación
     for (const idMat of uniqueMateriaIds) {
-      if (!db.materias.some((m) => m.idMateria === idMat)) {
+      const mat = matMap.get(idMat);
+      if (!mat) {
         throw new Error(`La materia ID ${idMat} no existe.`);
+      }
+      if (teacherAnoSet && !teacherAnoSet.has(mat.idAno)) {
+        throw new Error(
+          `No se puede asignar "${mat.nombreMateria}" porque está fuera de los años escolares asignados al docente.`
+        );
       }
     }
 
@@ -2368,6 +2479,8 @@ export async function replaceDocenteMaterias(
 
     const matMap = new Map(db.materias.map((m) => [m.idMateria, m]));
     const allowedSet = allowedAnos !== undefined ? new Set(allowedAnos.map(Number)) : null;
+    const teacherExplicitAnos = normalizeAnosAsignados(user.anosAsignados);
+    const teacherAnoSet = teacherExplicitAnos.length > 0 ? new Set(teacherExplicitAnos) : null;
 
     const uniqueMateriaIds = Array.from(
       new Set(idMaterias.map(Number).filter((id) => Number.isInteger(id) && id > 0))
@@ -2380,6 +2493,11 @@ export async function replaceDocenteMaterias(
       if (allowedSet && !allowedSet.has(mat.idAno)) {
         throw new Error(
           `Acceso denegado: la materia "${mat.nombreMateria}" está fuera de sus años escolares asignados.`
+        );
+      }
+      if (teacherAnoSet && !teacherAnoSet.has(mat.idAno)) {
+        throw new Error(
+          `No se puede asignar "${mat.nombreMateria}" porque está fuera de los años escolares asignados al docente.`
         );
       }
     }
@@ -3160,6 +3278,8 @@ export async function getEstudiantes(
   let allowedFallbackAnos: Set<number> | null = null;
 
   if (filters?.idDocenteScope) {
+    const allowedAnosScopeSet =
+      filters.allowedAnos !== undefined ? new Set(filters.allowedAnos.map(Number)) : null;
     const assignedMateriaIds = new Set(
       db.docenteMaterias
         .filter((dm) => dm.idUsuario === Number(filters.idDocenteScope))
@@ -3174,16 +3294,18 @@ export async function getEstudiantes(
     const matMap = new Map(db.materias.map((m) => [m.idMateria, m]));
 
     for (const idMat of assignedMateriaIds) {
-      const horariosMateria = db.horarios.filter((h) => h.idMateria === idMat);
+      const mat = matMap.get(idMat);
+      if (!mat) continue;
+      if (allowedAnosScopeSet && !allowedAnosScopeSet.has(mat.idAno)) continue;
+      const horariosMateria = db.horarios.filter(
+        (h) => h.idMateria === idMat && (!allowedAnosScopeSet || allowedAnosScopeSet.has(h.idAno))
+      );
       if (horariosMateria.length > 0) {
         for (const h of horariosMateria) {
           allowedAnoSeccionPairs.add(`${h.idAno}-${h.idSeccion}`);
         }
       } else {
-        const mat = matMap.get(idMat);
-        if (mat) {
-          allowedFallbackAnos.add(mat.idAno);
-        }
+        allowedFallbackAnos.add(mat.idAno);
       }
     }
   } else if (filters?.idSuplenteScope) {
@@ -3892,6 +4014,17 @@ function resolveAttendanceLapso(
   return findLapsoByDate(lapsos, record.fecha);
 }
 
+function matchesTargetLapso(
+  resolvedLapsoId: number | null | undefined,
+  fecha: string,
+  targetLapso: LapsoEscolar
+): boolean {
+  if (resolvedLapsoId != null) {
+    return resolvedLapsoId === targetLapso.id;
+  }
+  return fecha >= targetLapso.fechaInicio && fecha <= targetLapso.fechaFin;
+}
+
 export async function getAsistenciaById(idAsistencia: number): Promise<{
   registro: RegistroAsistencia;
   idAno: number | null;
@@ -3989,11 +4122,7 @@ export async function getAsistencia(filter: {
     if (!targetLapso) {
       return [];
     }
-    list = list.filter(
-      (a) =>
-        a.lapsoId === targetLapso.id ||
-        (a.fecha >= targetLapso.fechaInicio && a.fecha <= targetLapso.fechaFin)
-    );
+    list = list.filter((a) => matchesTargetLapso(a.lapsoId, a.fecha, targetLapso));
   }
 
   if (filter.fecha) {
@@ -4131,10 +4260,7 @@ export async function getAsistenciaPaginated(filter: {
     // Aplicar filtro de lapso y/o fecha sobre matchedRaw
     if (filter.lapsoId) {
       if (!targetLapso) continue;
-      const inLapso =
-        resolvedLapso?.id === targetLapso.id ||
-        (a.fecha >= targetLapso.fechaInicio && a.fecha <= targetLapso.fechaFin);
-      if (!inLapso) continue;
+      if (!matchesTargetLapso(resolvedLapso?.id ?? a.lapsoId, a.fecha, targetLapso)) continue;
     }
 
     if (filter.fecha) {
@@ -4937,6 +5063,46 @@ function detectHorarioConflictInDb(
   return { hasConflict: conflicts.length > 0, conflicts };
 }
 
+function assertValidHorarioEntitiesInDb(
+  db: DatabaseState,
+  data: {
+    idAno: number;
+    idSeccion: number;
+    idMateria: number;
+    horaInicio: string;
+    horaFin: string;
+  }
+): void {
+  const targetAno = Number(data.idAno);
+  const targetSeccion = Number(data.idSeccion);
+  const targetMateria = Number(data.idMateria);
+
+  if (!db.anosEscolares.some((a) => a.idAno === targetAno)) {
+    throw new Error(`El año escolar #${targetAno} no existe.`);
+  }
+  const seccion = db.secciones.find((s) => s.idSeccion === targetSeccion);
+  if (!seccion) {
+    throw new Error(`La sección #${targetSeccion} no existe.`);
+  }
+  if (seccion.idAno !== targetAno) {
+    throw new Error(
+      `Inconsistencia de horario: La sección "${seccion.nombreSeccion}" no pertenece al año escolar seleccionado.`
+    );
+  }
+  const materia = db.materias.find((m) => m.idMateria === targetMateria);
+  if (!materia) {
+    throw new Error(`La materia #${targetMateria} no existe.`);
+  }
+  if (materia.idAno !== targetAno) {
+    throw new Error(
+      `Inconsistencia de horario: La materia "${materia.nombreMateria}" no pertenece al año escolar seleccionado.`
+    );
+  }
+  if (timeToMinutes(data.horaFin) <= timeToMinutes(data.horaInicio)) {
+    throw new Error('La hora de culminación debe ser posterior a la hora de inicio.');
+  }
+}
+
 export async function detectHorarioConflict(data: {
   idHorario?: number;
   idAno: number;
@@ -4948,6 +5114,7 @@ export async function detectHorarioConflict(data: {
   aula?: string | null;
 }): Promise<ConflictoHorarioResult> {
   const db = await readDb();
+  assertValidHorarioEntitiesInDb(db, data);
   return detectHorarioConflictInDb(db, data);
 }
 
@@ -4961,6 +5128,13 @@ export async function suggestConflictFreeSlots(data: {
   idHorarioExcluir?: number;
 }): Promise<SlotSuggestion[]> {
   const db = await readDb();
+  assertValidHorarioEntitiesInDb(db, {
+    idAno: data.idAno,
+    idSeccion: data.idSeccion,
+    idMateria: data.idMateria,
+    horaInicio: '07:00',
+    horaFin: '07:45',
+  });
   const DIAS = ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes'];
   const blockDuration =
     data.duracionMinutos && Number.isFinite(Number(data.duracionMinutos))
@@ -5409,6 +5583,8 @@ export async function createHorario(data: {
   forceIgnoreConflict?: boolean;
 }): Promise<Horario> {
   return withWriteLock((db) => {
+    assertValidHorarioEntitiesInDb(db, data);
+
     if (!data.forceIgnoreConflict) {
       const check = detectHorarioConflictInDb(db, {
         idAno: data.idAno,
@@ -5456,6 +5632,14 @@ export async function updateHorario(
     const targetInicio = data.horaInicio ?? curr.horaInicio;
     const targetFin = data.horaFin ?? curr.horaFin;
     const targetAula = data.aula !== undefined ? data.aula : curr.aula;
+
+    assertValidHorarioEntitiesInDb(db, {
+      idAno: targetAno,
+      idSeccion: targetSeccion,
+      idMateria: targetMateria,
+      horaInicio: targetInicio,
+      horaFin: targetFin,
+    });
 
     if (!data.forceIgnoreConflict) {
       const check = detectHorarioConflictInDb(db, {

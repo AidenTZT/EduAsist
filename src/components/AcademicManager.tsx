@@ -597,6 +597,15 @@ export const AcademicManager: React.FC<AcademicManagerProps> = ({
     });
   }, [docentesCargaAgrupada, asignacionFiltro, asignacionSearch]);
 
+  const getScopedMateriaIdsForDocente = (docenteId: number): Set<number> => {
+    const doc = staffUsers.find((u) => u.id === docenteId);
+    if (doc?.rol === 'docente' && Array.isArray(doc.anosAsignados) && doc.anosAsignados.length > 0) {
+      const allowedAnos = new Set(doc.anosAsignados);
+      return new Set(materias.filter((m) => allowedAnos.has(m.idAno)).map((m) => m.idMateria));
+    }
+    return new Set(materias.map((m) => m.idMateria));
+  };
+
   const openCreateModal = (type: 'ano' | 'seccion' | 'materia' | 'asignacion') => {
     setEditItem(null);
     setMessage(null);
@@ -609,8 +618,9 @@ export const AcademicManager: React.FC<AcademicManagerProps> = ({
       const firstDocente = staffUsers.find((u) => u.rol === 'docente');
       const targetDocenteId = firstDocente ? firstDocente.id : 0;
       setSelectedDocenteId(targetDocenteId);
+      const allowedMatIds = getScopedMateriaIdsForDocente(targetDocenteId);
       const currentlyAssigned = docenteMaterias
-        .filter((dm) => dm.idUsuario === targetDocenteId)
+        .filter((dm) => dm.idUsuario === targetDocenteId && allowedMatIds.has(dm.idMateria))
         .map((dm) => dm.idMateria);
       setSelectedMateriaIds(currentlyAssigned);
     }
@@ -621,8 +631,9 @@ export const AcademicManager: React.FC<AcademicManagerProps> = ({
     setMessage(null);
     setModalError(null);
     setSelectedDocenteId(idUsuario);
+    const allowedMatIds = getScopedMateriaIdsForDocente(idUsuario);
     const currentlyAssigned = docenteMaterias
-      .filter((dm) => dm.idUsuario === idUsuario)
+      .filter((dm) => dm.idUsuario === idUsuario && allowedMatIds.has(dm.idMateria))
       .map((dm) => dm.idMateria);
     setSelectedMateriaIds(currentlyAssigned);
     setModalType('asignacion');
@@ -651,8 +662,9 @@ export const AcademicManager: React.FC<AcademicManagerProps> = ({
 
   const handleDocenteChange = (newDocenteId: number) => {
     setSelectedDocenteId(newDocenteId);
+    const allowedMatIds = getScopedMateriaIdsForDocente(newDocenteId);
     const currentlyAssigned = docenteMaterias
-      .filter((dm) => dm.idUsuario === newDocenteId)
+      .filter((dm) => dm.idUsuario === newDocenteId && allowedMatIds.has(dm.idMateria))
       .map((dm) => dm.idMateria);
     setSelectedMateriaIds(currentlyAssigned);
   };
@@ -664,7 +676,10 @@ export const AcademicManager: React.FC<AcademicManagerProps> = ({
   };
 
   const selectAllMaterias = () => {
-    setSelectedMateriaIds(materias.map((m) => m.idMateria));
+    const allowedMatIds = getScopedMateriaIdsForDocente(selectedDocenteId);
+    setSelectedMateriaIds(
+      materias.filter((m) => allowedMatIds.has(m.idMateria)).map((m) => m.idMateria)
+    );
   };
 
   const deselectAllMaterias = () => {
@@ -818,7 +833,9 @@ export const AcademicManager: React.FC<AcademicManagerProps> = ({
     setMessage(null);
 
     try {
-      const result = await replaceDocenteMaterias(selectedDocenteId, selectedMateriaIds);
+      const allowedMatIds = getScopedMateriaIdsForDocente(selectedDocenteId);
+      const scopedSelectedIds = selectedMateriaIds.filter((id) => allowedMatIds.has(id));
+      const result = await replaceDocenteMaterias(selectedDocenteId, scopedSelectedIds);
 
       setMessage({
         type: 'success',
@@ -2921,56 +2938,87 @@ export const AcademicManager: React.FC<AcademicManagerProps> = ({
                   </div>
                 </div>
 
-                <div className="max-h-64 overflow-y-auto space-y-3 pr-1 border border-slate-200 dark:border-[#27272A] rounded-2xl p-3 bg-slate-50/50 dark:bg-[#000000]">
-                  {anos.map((ano) => {
-                    const materiasDelAno = materias.filter((m) => m.idAno === ano.idAno);
-                    if (materiasDelAno.length === 0) return null;
+                {(() => {
+                  const docSelected = staffUsers.find((u) => u.id === selectedDocenteId);
+                  const docExplicitAnos =
+                    docSelected?.rol === 'docente' &&
+                    Array.isArray(docSelected.anosAsignados) &&
+                    docSelected.anosAsignados.length > 0
+                      ? docSelected.anosAsignados
+                      : null;
+                  const visibleAnos = docExplicitAnos
+                    ? anos.filter((a) => docExplicitAnos.includes(a.idAno))
+                    : anos;
 
-                    return (
-                      <div key={ano.idAno} className="space-y-1.5">
-                        <div className="text-[11px] font-black text-slate-500 dark:text-zinc-400 uppercase tracking-wider px-1 pt-1">
-                          {ano.nombreNivel}
+                  return (
+                    <>
+                      {docExplicitAnos && (
+                        <div className="mb-2 p-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/35 border border-emerald-200 dark:border-emerald-800/60 text-[11px] text-emerald-900 dark:text-emerald-200">
+                          Docente restringido por configuración a:{' '}
+                          <strong>
+                            {visibleAnos.map((a) => a.nombreNivel.split(' - ')[0]).join(', ')}
+                          </strong>
                         </div>
-                        <div className="space-y-1">
-                          {materiasDelAno.map((materia) => {
-                            const isSelected = selectedMateriaIds.includes(materia.idMateria);
-                            const alreadyAssigned = docenteMaterias.some(
-                              (dm) =>
-                                dm.idUsuario === selectedDocenteId &&
-                                dm.idMateria === materia.idMateria
-                            );
+                      )}
+                      <div className="max-h-64 overflow-y-auto space-y-3 pr-1 border border-slate-200 dark:border-[#27272A] rounded-2xl p-3 bg-slate-50/50 dark:bg-[#000000]">
+                        {visibleAnos.length === 0 ? (
+                          <p className="text-xs text-slate-500 dark:text-zinc-400 text-center py-4">
+                            No hay materias disponibles dentro de los años escolares asignados a este docente.
+                          </p>
+                        ) : (
+                          visibleAnos.map((ano) => {
+                            const materiasDelAno = materias.filter((m) => m.idAno === ano.idAno);
+                            if (materiasDelAno.length === 0) return null;
 
                             return (
-                              <label
-                                key={materia.idMateria}
-                                className={`flex items-center justify-between p-2 rounded-xl border text-xs cursor-pointer transition-all ${
-                                  isSelected
-                                    ? 'bg-purple-50/80 dark:bg-purple-950/40 border-purple-300 dark:border-purple-700 font-bold text-purple-950 dark:text-purple-200 shadow-2xs'
-                                    : 'bg-white dark:bg-[#121212] border-slate-200 dark:border-[#27272A] hover:bg-slate-100 dark:hover:bg-[#181818] text-slate-700 dark:text-zinc-300'
-                                }`}
-                              >
-                                <div className="flex items-center space-x-2.5">
-                                  <input
-                                    type="checkbox"
-                                    checked={isSelected}
-                                    onChange={() => toggleMateriaSelection(materia.idMateria)}
-                                    className="w-4 h-4 rounded text-purple-600 focus:ring-purple-500 border-slate-300 dark:border-zinc-600 cursor-pointer"
-                                  />
-                                  <span>{materia.nombreMateria}</span>
+                              <div key={ano.idAno} className="space-y-1.5">
+                                <div className="text-[11px] font-black text-slate-500 dark:text-zinc-400 uppercase tracking-wider px-1 pt-1">
+                                  {ano.nombreNivel}
                                 </div>
-                                {alreadyAssigned && (
-                                  <span className="text-[10px] font-semibold text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/50 px-2 py-0.5 rounded border border-emerald-200 dark:border-emerald-800/60">
-                                    Asignada
-                                  </span>
-                                )}
-                              </label>
+                                <div className="space-y-1">
+                                  {materiasDelAno.map((materia) => {
+                                    const isSelected = selectedMateriaIds.includes(materia.idMateria);
+                                    const alreadyAssigned = docenteMaterias.some(
+                                      (dm) =>
+                                        dm.idUsuario === selectedDocenteId &&
+                                        dm.idMateria === materia.idMateria
+                                    );
+
+                                    return (
+                                      <label
+                                        key={materia.idMateria}
+                                        className={`flex items-center justify-between p-2 rounded-xl border text-xs cursor-pointer transition-all ${
+                                          isSelected
+                                            ? 'bg-purple-50/80 dark:bg-purple-950/40 border-purple-300 dark:border-purple-700 font-bold text-purple-950 dark:text-purple-200 shadow-2xs'
+                                            : 'bg-white dark:bg-[#121212] border-slate-200 dark:border-[#27272A] hover:bg-slate-100 dark:hover:bg-[#181818] text-slate-700 dark:text-zinc-300'
+                                        }`}
+                                      >
+                                        <div className="flex items-center space-x-2.5">
+                                          <input
+                                            type="checkbox"
+                                            checked={isSelected}
+                                            onChange={() => toggleMateriaSelection(materia.idMateria)}
+                                            className="w-4 h-4 rounded text-purple-600 focus:ring-purple-500 border-slate-300 dark:border-zinc-600 cursor-pointer"
+                                          />
+                                          <span>{materia.nombreMateria}</span>
+                                        </div>
+                                        {alreadyAssigned && (
+                                          <span className="text-[10px] font-semibold text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/50 px-2 py-0.5 rounded border border-emerald-200 dark:border-emerald-800/60">
+                                            Asignada
+                                          </span>
+                                        )}
+                                      </label>
+                                    );
+                                  })}
+                                </div>
+                              </div>
                             );
-                          })}
-                        </div>
+                          })
+                        )}
                       </div>
-                    );
-                  })}
-                </div>
+                    </>
+                  );
+                })()}
               </div>
 
               <div className="flex justify-end space-x-2 pt-3 border-t border-slate-100 dark:border-[#27272A]">

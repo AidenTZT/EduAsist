@@ -760,8 +760,12 @@ export const StudentsDirectory: React.FC<StudentsDirectoryProps> = ({
                       {ano.nombreNivel}
                     </option>
                   ))}
-                  <option value={-1}>Egresados</option>
-                  <option value={-2}>Retirados</option>
+                  {currentUser?.rol !== 'docente' && currentUser?.rol !== 'docente_suplente' && (
+                    <>
+                      <option value={-1}>Egresados</option>
+                      <option value={-2}>Retirados</option>
+                    </>
+                  )}
                 </select>
               </div>
 

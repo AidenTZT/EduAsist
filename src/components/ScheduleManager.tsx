@@ -314,6 +314,41 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
     : localActiveLapso;
   const isVacationNoLapso = effectiveLapsoLoaded && !effectiveActiveLapso;
 
+  const availableAnos = useMemo(() => {
+    if (currentUser?.rol === 'coordinador_seccional' && Array.isArray(currentUser.anosAsignados)) {
+      const allowed = new Set(currentUser.anosAsignados);
+      return anos.filter((a) => allowed.has(a.idAno));
+    }
+    if (currentUser?.rol === 'docente') {
+      if (Array.isArray(currentUser.anosAsignados) && currentUser.anosAsignados.length > 0) {
+        const allowed = new Set(currentUser.anosAsignados);
+        return anos.filter((a) => allowed.has(a.idAno));
+      }
+      const myMatIds = new Set(
+        docenteMaterias.filter((dm) => dm.idUsuario === currentUser.id).map((dm) => dm.idMateria)
+      );
+      const myAnos = new Set(
+        materias.filter((m) => myMatIds.has(m.idMateria)).map((m) => m.idAno)
+      );
+      return anos.filter((a) => myAnos.has(a.idAno));
+    }
+    if (currentUser?.rol === 'docente_suplente') {
+      const supAnos = new Set<number>();
+      for (const s of suplencias) {
+        if (s.idSuplente !== currentUser.id || s.activo === false) continue;
+        if (s.idAno != null) supAnos.add(s.idAno);
+        for (const m of s.materiasTitularResumen || []) {
+          supAnos.add(m.idAno);
+        }
+      }
+      for (const h of horariosList) {
+        supAnos.add(h.idAno);
+      }
+      return anos.filter((a) => supAnos.has(a.idAno));
+    }
+    return anos;
+  }, [anos, currentUser, docenteMaterias, materias, suplencias, horariosList]);
+
   // Filter secciones by selected year
   const availableSecciones = useMemo(() => {
     return secciones.filter((s) => s.idAno === selectedAnoId);
@@ -324,21 +359,84 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
     return materias.filter((m) => m.idAno === selectedAnoId);
   }, [materias, selectedAnoId]);
 
-  // Adjust defaults when year changes or scoped years load (e.g. coordinador_seccional)
+  // Scope teacher filter options strictly to teachers relevant to allowed years
+  const availableDocentesFilter = useMemo(() => {
+    if (currentUser?.rol === 'docente') {
+      const me = staffUsers.find((u) => u.id === currentUser.id);
+      return me ? [me] : [currentUser];
+    }
+    if (currentUser?.rol === 'docente_suplente') {
+      const titularIds = new Set(
+        horariosList.map((h) => h.idDocente).filter((id): id is number => id != null && id > 0)
+      );
+      return staffUsers.filter((u) => titularIds.has(u.id));
+    }
+    const allowedAnoSet = new Set(availableAnos.map((a) => a.idAno));
+    const matAnoMap = new Map(materias.map((m) => [m.idMateria, m.idAno]));
+    const teacherAnosMap = new Map<number, Set<number>>();
+    for (const dm of docenteMaterias) {
+      const anoId = matAnoMap.get(dm.idMateria);
+      if (anoId == null) continue;
+      if (!teacherAnosMap.has(dm.idUsuario)) teacherAnosMap.set(dm.idUsuario, new Set());
+      teacherAnosMap.get(dm.idUsuario)!.add(anoId);
+    }
+    return staffUsers.filter((u) => {
+      if (u.rol !== 'docente') return false;
+      if (Array.isArray(u.anosAsignados) && u.anosAsignados.length > 0) {
+        return u.anosAsignados.some((idAno) => allowedAnoSet.has(idAno));
+      }
+      const assignedAnos = teacherAnosMap.get(u.id);
+      if (assignedAnos && assignedAnos.size > 0) {
+        return Array.from(assignedAnos).some((idAno) => allowedAnoSet.has(idAno));
+      }
+      return currentUser?.rol === 'director' || currentUser?.rol === 'coordinador';
+    });
+  }, [currentUser, staffUsers, horariosList, availableAnos, materias, docenteMaterias]);
+
+  const initializedSeccionRef = useRef<boolean>(false);
+
+  // Adjust defaults when year changes or scoped years load (e.g. coordinador_seccional / docente)
   useEffect(() => {
-    if (anos.length > 0 && !anos.some((a) => a.idAno === selectedAnoId)) {
-      const nextAnoId = anos[0].idAno;
+    if (availableAnos.length === 0) {
+      if (selectedAnoId !== 0) setSelectedAnoId(0);
+      return;
+    }
+    if (!availableAnos.some((a) => a.idAno === selectedAnoId)) {
+      const nextAnoId = availableAnos[0].idAno;
       setSelectedAnoId(nextAnoId);
       const firstSec = secciones.find((s) => s.idAno === nextAnoId)?.idSeccion || 0;
       setSelectedSeccionId(firstSec);
     }
-  }, [anos, secciones, selectedAnoId]);
+  }, [availableAnos, secciones, selectedAnoId]);
 
   useEffect(() => {
-    if (availableSecciones.length > 0 && selectedSeccionId === 0) {
+    if (availableSecciones.length === 0) {
+      if (selectedSeccionId !== 0) setSelectedSeccionId(0);
+      return;
+    }
+    if (!initializedSeccionRef.current) {
+      initializedSeccionRef.current = true;
+      if (selectedSeccionId === 0) {
+        setSelectedSeccionId(availableSecciones[0].idSeccion);
+      }
+      return;
+    }
+    if (
+      selectedSeccionId !== 0 &&
+      !availableSecciones.some((s) => s.idSeccion === selectedSeccionId)
+    ) {
       setSelectedSeccionId(availableSecciones[0].idSeccion);
     }
   }, [availableSecciones, selectedSeccionId]);
+
+  useEffect(() => {
+    if (
+      selectedDocenteId !== 0 &&
+      !availableDocentesFilter.some((d) => d.id === selectedDocenteId)
+    ) {
+      setSelectedDocenteId(0);
+    }
+  }, [availableDocentesFilter, selectedDocenteId]);
 
   // Helper to resolve assigned teacher(s) for a materia
   const getTeachersForMateria = (idMateria: number): Usuario[] => {
@@ -565,11 +663,12 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
     } else {
       setSuggestionDuration(45);
       setEditingHorario(null);
-      const firstSec = availableSecciones[0]?.idSeccion || secciones[0]?.idSeccion || 0;
-      const firstMat = availableMaterias[0]?.idMateria || materias[0]?.idMateria || 0;
+      const targetAno = selectedAnoId || availableAnos[0]?.idAno || 0;
+      const firstSec = secciones.find((s) => s.idAno === targetAno)?.idSeccion || 0;
+      const firstMat = materias.find((m) => m.idAno === targetAno)?.idMateria || 0;
       const defaultDay = DIAS_SEMANA.includes(activeDay) ? activeDay : 'Lunes';
       setForm({
-        idAno: selectedAnoId,
+        idAno: targetAno,
         idSeccion: selectedSeccionId !== 0 ? selectedSeccionId : firstSec,
         idMateria: firstMat,
         diaSemana: defaultDay,
@@ -946,7 +1045,7 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
       });
       return;
     }
-    const fallbackAno = preset?.idAno || selectedAnoId || anos[0]?.idAno || 1;
+    const fallbackAno = preset?.idAno || selectedAnoId || availableAnos[0]?.idAno || 1;
     const secsForAno = secciones.filter((s) => s.idAno === fallbackAno);
     const matsForAno = materias.filter((m) => m.idAno === fallbackAno);
     const fallbackSeccion =
@@ -1659,11 +1758,15 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
                 }}
                 className="w-full px-3 py-2 rounded-xl text-xs font-bold border border-slate-200 dark:border-[#27272A] bg-white dark:bg-[#121212] text-slate-900 dark:text-[#F4F4F5] focus:outline-none focus:ring-2 focus:ring-indigo-500 cursor-pointer"
               >
-                {anos.map((a) => (
-                  <option key={a.idAno} value={a.idAno}>
-                    {a.nombreNivel}
-                  </option>
-                ))}
+                {availableAnos.length === 0 ? (
+                  <option value={0}>Sin años escolares asignados</option>
+                ) : (
+                  availableAnos.map((a) => (
+                    <option key={a.idAno} value={a.idAno}>
+                      {a.nombreNivel}
+                    </option>
+                  ))
+                )}
               </select>
             </div>
 
@@ -1695,13 +1798,11 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
                 className="w-full px-3 py-2 rounded-xl text-xs font-bold border border-slate-200 dark:border-[#27272A] bg-white dark:bg-[#121212] text-slate-900 dark:text-[#F4F4F5] focus:outline-none focus:ring-2 focus:ring-indigo-500 cursor-pointer"
               >
                 <option value={0}>Todos los docentes</option>
-                {staffUsers
-                  .filter((u) => u.rol === 'docente')
-                  .map((d) => (
-                    <option key={d.id} value={d.id}>
-                      {d.nombre} {d.apellidos}
-                    </option>
-                  ))}
+                {availableDocentesFilter.map((d) => (
+                  <option key={d.id} value={d.id}>
+                    {d.nombre} {d.apellidos}
+                  </option>
+                ))}
               </select>
             </div>
           </div>
@@ -1811,32 +1912,33 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
                       </div>
                     ) : (
                       <div className="space-y-3">
-                        {dayBlocks.map((block, idx) => {
-                          const teachersLabel = getTeachersLabelForMateria(
-                            block.idMateria,
-                            block.docenteTitularNombre || 'Docente asignado'
-                          );
-                          const nextBlock = dayBlocks[idx + 1];
-                          const bStart = block.horaInicio.slice(0, 5);
-                          const bEnd = block.horaFin.slice(0, 5);
-                          const nextStart = nextBlock ? nextBlock.horaInicio.slice(0, 5) : null;
-
-                          const recesosBeforeFirst =
-                            idx === 0
-                              ? activeRecesos.filter((r) => r.horaFin.slice(0, 5) <= bStart)
-                              : [];
-
-                          const recesosAfter = activeRecesos.filter((r) => {
-                            const rStart = r.horaInicio.slice(0, 5);
-                            const rEnd = r.horaFin.slice(0, 5);
-                            return bEnd <= rStart && (!nextStart || nextStart >= rEnd);
+                        {(() => {
+                          const mobileTimelineItems: Array<
+                            | { kind: 'class'; sortTime: string; block: Horario }
+                            | { kind: 'recess'; sortTime: string; rec: RecesoInstitucional }
+                          > = [
+                            ...dayBlocks.map((block) => ({
+                              kind: 'class' as const,
+                              sortTime: block.horaInicio.slice(0, 5),
+                              block,
+                            })),
+                            ...activeRecesos.map((rec) => ({
+                              kind: 'recess' as const,
+                              sortTime: rec.horaInicio.slice(0, 5),
+                              rec,
+                            })),
+                          ].sort((a, b) => {
+                            const cmp = a.sortTime.localeCompare(b.sortTime);
+                            if (cmp !== 0) return cmp;
+                            return a.kind === 'recess' && b.kind === 'class' ? -1 : a.kind === 'class' && b.kind === 'recess' ? 1 : 0;
                           });
 
-                          return (
-                            <React.Fragment key={block.idHorario}>
-                              {recesosBeforeFirst.map((rec) => (
+                          return mobileTimelineItems.map((item) => {
+                            if (item.kind === 'recess') {
+                              const rec = item.rec;
+                              return (
                                 <div
-                                  key={`before-${rec.idReceso}`}
+                                  key={`mob-rec-${dia}-${rec.idReceso}`}
                                   className="py-2.5 px-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/35 text-amber-900 dark:text-amber-200 border border-dashed border-amber-300 dark:border-amber-800/70 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-1"
                                 >
                                   <div className="flex items-center gap-2 font-bold">
@@ -1852,13 +1954,37 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
                                     {rec.horaInicio.slice(0, 5)} - {rec.horaFin.slice(0, 5)}
                                   </span>
                                 </div>
-                              ))}
+                              );
+                            }
 
-                              <div className="p-3.5 sm:p-4 rounded-xl bg-white dark:bg-[#121212] border border-slate-200/90 dark:border-[#27272A] shadow-2xs hover:shadow-sm transition-all relative">
+                            const block = item.block;
+                            const teachersLabel = getTeachersLabelForMateria(
+                              block.idMateria,
+                              block.docenteTitularNombre || 'Docente asignado'
+                            );
+                            const activeSup = getActiveSuplenciaForClass({
+                              idMateria: block.idMateria,
+                              idAno: block.idAno,
+                              idSeccion: block.idSeccion,
+                              idDocenteTitular: block.idDocente ?? null,
+                            });
+                            const showHoraLibreBtn =
+                              !activeSup && canNotifyHoraLibreForAno(block.idAno);
+
+                            return (
+                              <div
+                                key={block.idHorario}
+                                className="p-3.5 sm:p-4 rounded-xl bg-white dark:bg-[#121212] border border-slate-200/90 dark:border-[#27272A] shadow-2xs hover:shadow-sm transition-all relative"
+                              >
                                 <div className="flex items-center justify-between text-xs font-bold text-indigo-700 dark:text-indigo-400 mb-1.5">
                                   <span className="font-mono bg-indigo-50 dark:bg-indigo-950/50 px-2.5 py-1 rounded-md">
                                     {block.horaInicio.slice(0, 5)} - {block.horaFin.slice(0, 5)}
                                   </span>
+                                  {selectedSeccionId === 0 && block.nombreSeccion && (
+                                    <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-slate-100 dark:bg-[#181818] text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-[#27272A]">
+                                      Secc. {block.nombreSeccion}
+                                    </span>
+                                  )}
                                 </div>
 
                                 <p className="font-bold text-sm text-slate-900 dark:text-[#F4F4F5] leading-snug pt-0.5">
@@ -1870,125 +1996,90 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
                                   <span>{teachersLabel}</span>
                                 </p>
 
-                                {(() => {
-                                  const activeSup = getActiveSuplenciaForClass({
-                                    idMateria: block.idMateria,
-                                    idAno: block.idAno,
-                                    idSeccion: block.idSeccion,
-                                    idDocenteTitular: block.idDocente ?? null,
-                                  });
-                                  const showHoraLibreBtn =
-                                    !activeSup && canNotifyHoraLibreForAno(block.idAno);
-
-                                  return (
-                                    <>
-                                      {(block.esSuplencia || activeSup) && (
-                                        <div className="mt-1.5 inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
-                                          <span>
-                                            {activeSup
-                                              ? `Suplencia activa: ${activeSup.suplenteNombre || ''} ${activeSup.suplenteApellidos || ''}`.trim()
-                                              : `Supliendo a: ${block.docenteTitularNombre || 'Docente Titular'}`}
-                                          </span>
-                                        </div>
-                                      )}
-
-                                      {canManage && (
-                                        <div className="mt-3 pt-2.5 border-t border-slate-100 dark:border-[#27272A] flex flex-wrap items-center justify-between gap-2">
-                                          <div>
-                                            {showHoraLibreBtn && (
-                                              <button
-                                                type="button"
-                                                disabled={isVacationNoLapso}
-                                                onClick={() =>
-                                                  openHoraLibreModal({
-                                                    idAno: block.idAno,
-                                                    idSeccion: block.idSeccion,
-                                                    idMateria: block.idMateria,
-                                                    idHorario: block.idHorario,
-                                                    idDocenteTitular: block.idDocente ?? null,
-                                                    horaBloque: `${block.horaInicio.slice(0, 5)} - ${block.horaFin.slice(0, 5)}`,
-                                                    lockClassSelection: true,
-                                                  })
-                                                }
-                                                title={
-                                                  isVacationNoLapso
-                                                    ? 'Notificaciones pausadas: no hay un lapso escolar activo'
-                                                    : 'Notificar hora libre'
-                                                }
-                                                className="px-2.5 py-1.5 rounded-lg text-xs font-bold text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 hover:bg-amber-100 dark:hover:bg-amber-900/50 border border-amber-200 dark:border-amber-800 transition-colors flex items-center gap-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-                                              >
-                                                <AlertTriangle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
-                                                <span>{isVacationNoLapso ? 'En pausa' : 'Notificar hora libre'}</span>
-                                              </button>
-                                            )}
-                                          </div>
-                                          <div className="flex items-center space-x-2">
-                                            <button
-                                              type="button"
-                                              onClick={() => openModal(block)}
-                                              className="px-2.5 py-1.5 rounded-lg text-xs font-semibold text-slate-600 dark:text-slate-300 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 transition-colors flex items-center gap-1.5 cursor-pointer"
-                                            >
-                                              <Edit2 className="w-3.5 h-3.5" />
-                                              <span>Editar</span>
-                                            </button>
-                                            {confirmDeleteHorarioId === block.idHorario ? (
-                                              <div className="flex items-center gap-1.5 animate-in fade-in duration-150">
-                                                <span className="text-[11px] font-bold text-rose-600 dark:text-rose-400">¿Eliminar?</span>
-                                                <button
-                                                  type="button"
-                                                  onClick={() => handleDelete(block)}
-                                                  className="px-2.5 py-1 rounded-lg text-xs font-bold bg-rose-600 text-white hover:bg-rose-700 cursor-pointer"
-                                                >
-                                                  Sí, borrar
-                                                </button>
-                                                <button
-                                                  type="button"
-                                                  onClick={() => setConfirmDeleteHorarioId(null)}
-                                                  className="px-2 py-1 rounded-lg text-xs font-bold bg-slate-200 dark:bg-[#27272A] text-slate-700 dark:text-slate-300 hover:bg-slate-300 cursor-pointer"
-                                                >
-                                                  Cancelar
-                                                </button>
-                                              </div>
-                                            ) : (
-                                              <button
-                                                type="button"
-                                                onClick={() => setConfirmDeleteHorarioId(block.idHorario)}
-                                                className="px-2.5 py-1.5 rounded-lg text-xs font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors flex items-center gap-1.5 cursor-pointer"
-                                              >
-                                                <Trash2 className="w-3.5 h-3.5" />
-                                                <span>Eliminar</span>
-                                              </button>
-                                            )}
-                                          </div>
-                                        </div>
-                                      )}
-                                    </>
-                                  );
-                                })()}
-                              </div>
-
-                              {recesosAfter.map((rec) => (
-                                <div
-                                  key={`after-${block.idHorario}-${rec.idReceso}`}
-                                  className="py-2.5 px-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/35 text-amber-900 dark:text-amber-200 border border-dashed border-amber-300 dark:border-amber-800/70 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-1"
-                                >
-                                  <div className="flex items-center gap-2 font-bold">
-                                    <Coffee className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
-                                    <span>{rec.nombre}</span>
-                                    {rec.descripcion && (
-                                      <span className="font-normal text-[11px] text-amber-700/80 dark:text-amber-300/75">
-                                        ({rec.descripcion})
-                                      </span>
-                                    )}
+                                {(block.esSuplencia || activeSup) && (
+                                  <div className="mt-1.5 inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
+                                    <span>
+                                      {activeSup
+                                        ? `Suplencia activa: ${activeSup.suplenteNombre || ''} ${activeSup.suplenteApellidos || ''}`.trim()
+                                        : `Supliendo a: ${block.docenteTitularNombre || 'Docente Titular'}`}
+                                    </span>
                                   </div>
-                                  <span className="font-mono text-[11px] font-bold px-2 py-0.5 rounded bg-white dark:bg-[#121212] text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800 self-start sm:self-auto">
-                                    {rec.horaInicio.slice(0, 5)} - {rec.horaFin.slice(0, 5)}
-                                  </span>
-                                </div>
-                              ))}
-                            </React.Fragment>
-                          );
-                        })}
+                                )}
+
+                                {canManage && (
+                                  <div className="mt-3 pt-2.5 border-t border-slate-100 dark:border-[#27272A] flex flex-wrap items-center justify-between gap-2">
+                                    <div>
+                                      {showHoraLibreBtn && (
+                                        <button
+                                          type="button"
+                                          disabled={isVacationNoLapso}
+                                          onClick={() =>
+                                            openHoraLibreModal({
+                                              idAno: block.idAno,
+                                              idSeccion: block.idSeccion,
+                                              idMateria: block.idMateria,
+                                              idHorario: block.idHorario,
+                                              idDocenteTitular: block.idDocente ?? null,
+                                              horaBloque: `${block.horaInicio.slice(0, 5)} - ${block.horaFin.slice(0, 5)}`,
+                                              lockClassSelection: true,
+                                            })
+                                          }
+                                          title={
+                                            isVacationNoLapso
+                                              ? 'Notificaciones pausadas: no hay un lapso escolar activo'
+                                              : 'Notificar hora libre'
+                                          }
+                                          className="px-2.5 py-1.5 rounded-lg text-xs font-bold text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 hover:bg-amber-100 dark:hover:bg-amber-900/50 border border-amber-200 dark:border-amber-800 transition-colors flex items-center gap-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                                        >
+                                          <AlertTriangle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                                          <span>{isVacationNoLapso ? 'En pausa' : 'Notificar hora libre'}</span>
+                                        </button>
+                                      )}
+                                    </div>
+                                    <div className="flex items-center space-x-2">
+                                      <button
+                                        type="button"
+                                        onClick={() => openModal(block)}
+                                        className="px-2.5 py-1.5 rounded-lg text-xs font-semibold text-slate-600 dark:text-slate-300 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 transition-colors flex items-center gap-1.5 cursor-pointer"
+                                      >
+                                        <Edit2 className="w-3.5 h-3.5" />
+                                        <span>Editar</span>
+                                      </button>
+                                      {confirmDeleteHorarioId === block.idHorario ? (
+                                        <div className="flex items-center gap-1.5 animate-in fade-in duration-150">
+                                          <span className="text-[11px] font-bold text-rose-600 dark:text-rose-400">¿Eliminar?</span>
+                                          <button
+                                            type="button"
+                                            onClick={() => handleDelete(block)}
+                                            className="px-2.5 py-1 rounded-lg text-xs font-bold bg-rose-600 text-white hover:bg-rose-700 cursor-pointer"
+                                          >
+                                            Sí, borrar
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() => setConfirmDeleteHorarioId(null)}
+                                            className="px-2 py-1 rounded-lg text-xs font-bold bg-slate-200 dark:bg-[#27272A] text-slate-700 dark:text-slate-300 hover:bg-slate-300 cursor-pointer"
+                                          >
+                                            Cancelar
+                                          </button>
+                                        </div>
+                                      ) : (
+                                        <button
+                                          type="button"
+                                          onClick={() => setConfirmDeleteHorarioId(block.idHorario)}
+                                          className="px-2.5 py-1.5 rounded-lg text-xs font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors flex items-center gap-1.5 cursor-pointer"
+                                        >
+                                          <Trash2 className="w-3.5 h-3.5" />
+                                          <span>Eliminar</span>
+                                        </button>
+                                      )}
+                                    </div>
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          });
+                        })()}
 
                         {activeSalidas.map((sal) => (
                           <div
@@ -2063,33 +2154,33 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
                       </div>
                     ) : (
                       <div className="space-y-2.5 flex-1">
-                        {dayBlocks.map((block, idx) => {
-                          const teachersLabel = getTeachersLabelForMateria(
-                            block.idMateria,
-                            block.docenteTitularNombre || 'Docente asignado'
-                          );
-                          const nextBlock = dayBlocks[idx + 1];
-                          const bStart = block.horaInicio.slice(0, 5);
-                          const bEnd = block.horaFin.slice(0, 5);
-                          const nextStart = nextBlock ? nextBlock.horaInicio.slice(0, 5) : null;
-
-                          const recesosBeforeFirst =
-                            idx === 0
-                              ? activeRecesos.filter((r) => r.horaFin.slice(0, 5) <= bStart)
-                              : [];
-
-                          // Check which active recesses fall between this block and next
-                          const recesosAfter = activeRecesos.filter((r) => {
-                            const rStart = r.horaInicio.slice(0, 5);
-                            const rEnd = r.horaFin.slice(0, 5);
-                            return bEnd <= rStart && (!nextStart || nextStart >= rEnd);
+                        {(() => {
+                          const desktopTimelineItems: Array<
+                            | { kind: 'class'; sortTime: string; block: Horario }
+                            | { kind: 'recess'; sortTime: string; rec: RecesoInstitucional }
+                          > = [
+                            ...dayBlocks.map((block) => ({
+                              kind: 'class' as const,
+                              sortTime: block.horaInicio.slice(0, 5),
+                              block,
+                            })),
+                            ...activeRecesos.map((rec) => ({
+                              kind: 'recess' as const,
+                              sortTime: rec.horaInicio.slice(0, 5),
+                              rec,
+                            })),
+                          ].sort((a, b) => {
+                            const cmp = a.sortTime.localeCompare(b.sortTime);
+                            if (cmp !== 0) return cmp;
+                            return a.kind === 'recess' && b.kind === 'class' ? -1 : a.kind === 'class' && b.kind === 'recess' ? 1 : 0;
                           });
 
-                          return (
-                            <React.Fragment key={block.idHorario}>
-                              {recesosBeforeFirst.map((rec) => (
+                          return desktopTimelineItems.map((item) => {
+                            if (item.kind === 'recess') {
+                              const rec = item.rec;
+                              return (
                                 <div
-                                  key={`before-lg-${rec.idReceso}`}
+                                  key={`rec-lg-${dia}-${rec.idReceso}`}
                                   className="py-1.5 px-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/35 text-amber-900 dark:text-amber-200 border border-dashed border-amber-300 dark:border-amber-800/70 text-[10px] font-bold flex flex-col items-center justify-center gap-0.5 text-center"
                                   title={rec.descripcion || rec.nombre}
                                 >
@@ -2101,13 +2192,37 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
                                     {rec.horaInicio.slice(0, 5)} - {rec.horaFin.slice(0, 5)}
                                   </span>
                                 </div>
-                              ))}
+                              );
+                            }
 
-                              <div className="p-3 rounded-xl bg-white dark:bg-[#121212] border border-slate-200/90 dark:border-[#27272A] shadow-2xs hover:shadow-sm transition-all relative group">
+                            const block = item.block;
+                            const teachersLabel = getTeachersLabelForMateria(
+                              block.idMateria,
+                              block.docenteTitularNombre || 'Docente asignado'
+                            );
+                            const activeSup = getActiveSuplenciaForClass({
+                              idMateria: block.idMateria,
+                              idAno: block.idAno,
+                              idSeccion: block.idSeccion,
+                              idDocenteTitular: block.idDocente ?? null,
+                            });
+                            const showHoraLibreBtn =
+                              !activeSup && canNotifyHoraLibreForAno(block.idAno);
+
+                            return (
+                              <div
+                                key={block.idHorario}
+                                className="p-3 rounded-xl bg-white dark:bg-[#121212] border border-slate-200/90 dark:border-[#27272A] shadow-2xs hover:shadow-sm transition-all relative group"
+                              >
                                 <div className="flex items-center justify-between text-[11px] font-bold text-indigo-700 dark:text-indigo-400 mb-1">
                                   <span className="font-mono">
                                     {block.horaInicio.slice(0, 5)} - {block.horaFin.slice(0, 5)}
                                   </span>
+                                  {selectedSeccionId === 0 && block.nombreSeccion && (
+                                    <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-slate-100 dark:bg-[#181818] text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-[#27272A]">
+                                      Secc. {block.nombreSeccion}
+                                    </span>
+                                  )}
                                 </div>
 
                                 <p className="font-bold text-xs text-slate-900 dark:text-[#F4F4F5] leading-tight">
@@ -2119,121 +2234,89 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
                                   <span className="truncate">{teachersLabel}</span>
                                 </p>
 
-                                {(() => {
-                                  const activeSup = getActiveSuplenciaForClass({
-                                    idMateria: block.idMateria,
-                                    idAno: block.idAno,
-                                    idSeccion: block.idSeccion,
-                                    idDocenteTitular: block.idDocente ?? null,
-                                  });
-                                  const showHoraLibreBtn =
-                                    !activeSup && canNotifyHoraLibreForAno(block.idAno);
-
-                                  return (
-                                    <>
-                                      {(block.esSuplencia || activeSup) && (
-                                        <div className="mt-1.5 inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800 max-w-full">
-                                          <span className="truncate">
-                                            {activeSup
-                                              ? `Suplente: ${activeSup.suplenteNombre || ''} ${activeSup.suplenteApellidos || ''}`.trim()
-                                              : `Suplencia de: ${block.docenteTitularNombre || 'Docente Titular'}`}
-                                          </span>
-                                        </div>
-                                      )}
-
-                                      {/* Management Actions for Director / Coordinador */}
-                                      {canManage && (
-                                        <div className="mt-2.5 pt-2 border-t border-slate-100 dark:border-[#27272A] flex items-center justify-between gap-1">
-                                          <div>
-                                            {showHoraLibreBtn && (
-                                              <button
-                                                type="button"
-                                                disabled={isVacationNoLapso}
-                                                onClick={() =>
-                                                  openHoraLibreModal({
-                                                    idAno: block.idAno,
-                                                    idSeccion: block.idSeccion,
-                                                    idMateria: block.idMateria,
-                                                    idHorario: block.idHorario,
-                                                    idDocenteTitular: block.idDocente ?? null,
-                                                    horaBloque: `${block.horaInicio.slice(0, 5)} - ${block.horaFin.slice(0, 5)}`,
-                                                    lockClassSelection: true,
-                                                  })
-                                                }
-                                                className="px-1.5 py-0.5 rounded-md text-[10px] font-bold text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 hover:bg-amber-100 dark:hover:bg-amber-900/60 border border-amber-200 dark:border-amber-800 transition-colors flex items-center gap-1 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-                                                title={
-                                                  isVacationNoLapso
-                                                    ? 'Notificaciones pausadas: no hay un lapso escolar activo'
-                                                    : 'Notificar hora libre (sin suplente activo)'
-                                                }
-                                              >
-                                                <AlertTriangle className="w-3 h-3 text-amber-600 dark:text-amber-400 shrink-0" />
-                                                <span>{isVacationNoLapso ? 'Pausado' : 'Hora libre'}</span>
-                                              </button>
-                                            )}
-                                          </div>
-                                          <div className="flex items-center space-x-1">
-                                            <button
-                                              type="button"
-                                              onClick={() => openModal(block)}
-                                              className="p-1 rounded text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 transition-colors cursor-pointer"
-                                              title="Editar bloque"
-                                            >
-                                              <Edit2 className="w-3.5 h-3.5" />
-                                            </button>
-                                            {confirmDeleteHorarioId === block.idHorario ? (
-                                              <div className="flex items-center gap-1 animate-in fade-in duration-150">
-                                                <button
-                                                  type="button"
-                                                  onClick={() => handleDelete(block)}
-                                                  className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-rose-600 text-white hover:bg-rose-700 cursor-pointer"
-                                                >
-                                                  Borrar
-                                                </button>
-                                                <button
-                                                  type="button"
-                                                  onClick={() => setConfirmDeleteHorarioId(null)}
-                                                  className="px-1 py-0.5 rounded text-[10px] font-bold bg-slate-200 dark:bg-[#27272A] text-slate-700 dark:text-slate-300 hover:bg-slate-300 cursor-pointer"
-                                                >
-                                                  ✕
-                                                </button>
-                                              </div>
-                                            ) : (
-                                              <button
-                                                type="button"
-                                                onClick={() => setConfirmDeleteHorarioId(block.idHorario)}
-                                                className="p-1 rounded text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors cursor-pointer"
-                                                title="Eliminar bloque"
-                                              >
-                                                <Trash2 className="w-3.5 h-3.5" />
-                                              </button>
-                                            )}
-                                          </div>
-                                        </div>
-                                      )}
-                                    </>
-                                  );
-                                })()}
-                              </div>
-
-                              {recesosAfter.map((rec) => (
-                                <div
-                                  key={`after-lg-${block.idHorario}-${rec.idReceso}`}
-                                  className="py-1.5 px-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/35 text-amber-900 dark:text-amber-200 border border-dashed border-amber-300 dark:border-amber-800/70 text-[10px] font-bold flex flex-col items-center justify-center gap-0.5 text-center"
-                                  title={rec.descripcion || rec.nombre}
-                                >
-                                  <div className="flex items-center gap-1">
-                                    <Coffee className="w-3 h-3 text-amber-600 dark:text-amber-400 shrink-0" />
-                                    <span>{rec.nombre}</span>
+                                {(block.esSuplencia || activeSup) && (
+                                  <div className="mt-1.5 inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800 max-w-full">
+                                    <span className="truncate">
+                                      {activeSup
+                                        ? `Suplente: ${activeSup.suplenteNombre || ''} ${activeSup.suplenteApellidos || ''}`.trim()
+                                        : `Suplencia de: ${block.docenteTitularNombre || 'Docente Titular'}`}
+                                    </span>
                                   </div>
-                                  <span className="font-mono text-[10px] text-amber-700 dark:text-amber-400">
-                                    {rec.horaInicio.slice(0, 5)} - {rec.horaFin.slice(0, 5)}
-                                  </span>
-                                </div>
-                              ))}
-                            </React.Fragment>
-                          );
-                        })}
+                                )}
+
+                                {canManage && (
+                                  <div className="mt-2.5 pt-2 border-t border-slate-100 dark:border-[#27272A] flex items-center justify-between gap-1">
+                                    <div>
+                                      {showHoraLibreBtn && (
+                                        <button
+                                          type="button"
+                                          disabled={isVacationNoLapso}
+                                          onClick={() =>
+                                            openHoraLibreModal({
+                                              idAno: block.idAno,
+                                              idSeccion: block.idSeccion,
+                                              idMateria: block.idMateria,
+                                              idHorario: block.idHorario,
+                                              idDocenteTitular: block.idDocente ?? null,
+                                              horaBloque: `${block.horaInicio.slice(0, 5)} - ${block.horaFin.slice(0, 5)}`,
+                                              lockClassSelection: true,
+                                            })
+                                          }
+                                          className="px-1.5 py-0.5 rounded-md text-[10px] font-bold text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 hover:bg-amber-100 dark:hover:bg-amber-900/60 border border-amber-200 dark:border-amber-800 transition-colors flex items-center gap-1 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                                          title={
+                                            isVacationNoLapso
+                                              ? 'Notificaciones pausadas: no hay un lapso escolar activo'
+                                              : 'Notificar hora libre (sin suplente activo)'
+                                          }
+                                        >
+                                          <AlertTriangle className="w-3 h-3 text-amber-600 dark:text-amber-400 shrink-0" />
+                                          <span>{isVacationNoLapso ? 'Pausado' : 'Hora libre'}</span>
+                                        </button>
+                                      )}
+                                    </div>
+                                    <div className="flex items-center space-x-1">
+                                      <button
+                                        type="button"
+                                        onClick={() => openModal(block)}
+                                        className="p-1 rounded text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 transition-colors cursor-pointer"
+                                        title="Editar bloque"
+                                      >
+                                        <Edit2 className="w-3.5 h-3.5" />
+                                      </button>
+                                      {confirmDeleteHorarioId === block.idHorario ? (
+                                        <div className="flex items-center gap-1 animate-in fade-in duration-150">
+                                          <button
+                                            type="button"
+                                            onClick={() => handleDelete(block)}
+                                            className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-rose-600 text-white hover:bg-rose-700 cursor-pointer"
+                                          >
+                                            Borrar
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() => setConfirmDeleteHorarioId(null)}
+                                            className="px-1 py-0.5 rounded text-[10px] font-bold bg-slate-200 dark:bg-[#27272A] text-slate-700 dark:text-slate-300 hover:bg-slate-300 cursor-pointer"
+                                          >
+                                            ✕
+                                          </button>
+                                        </div>
+                                      ) : (
+                                        <button
+                                          type="button"
+                                          onClick={() => setConfirmDeleteHorarioId(block.idHorario)}
+                                          className="p-1 rounded text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors cursor-pointer"
+                                          title="Eliminar bloque"
+                                        >
+                                          <Trash2 className="w-3.5 h-3.5" />
+                                        </button>
+                                      )}
+                                    </div>
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          });
+                        })()}
 
                         {activeSalidas.map((sal) => (
                           <div
@@ -2337,7 +2420,7 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
                     }}
                     className="w-full px-3 py-2 rounded-xl text-xs font-bold border border-slate-200 dark:border-[#27272A] bg-slate-50 dark:bg-[#181818] text-slate-900 dark:text-[#F4F4F5] cursor-pointer"
                   >
-                    {anos.map((a) => (
+                    {availableAnos.map((a) => (
                       <option key={a.idAno} value={a.idAno}>
                         {a.nombreNivel}
                       </option>

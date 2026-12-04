@@ -14,6 +14,7 @@ import {
   getActiveSuplenciasForUser,
   getMateriaById,
   getEstudiantes,
+  getUserAllowedAnosScope,
   logAuditEvent,
 } from './localDb.ts';
 import type { RolUsuario, Usuario, Representante, AuthTokenPayload } from '../types.ts';
@@ -538,6 +539,53 @@ export async function assertCoordinadorSeccionalAno(
   return true;
 }
 
+export async function assertUserAnoScope(
+  req: Request,
+  res: Response,
+  idAno: number | null | undefined,
+  contextLabel: string
+): Promise<boolean> {
+  if (!req.user) {
+    return true;
+  }
+  if (req.user.rol === 'coordinador_seccional') {
+    return assertCoordinadorSeccionalAno(req, res, idAno, contextLabel);
+  }
+  if (req.user.rol !== 'docente' && req.user.rol !== 'docente_suplente') {
+    return true;
+  }
+
+  const allowedAnos = (await getUserAllowedAnosScope(req.user)) || [];
+  const targetAno = idAno != null ? Number(idAno) : NaN;
+  if (!Number.isInteger(targetAno) || !allowedAnos.includes(targetAno)) {
+    await logAuditEvent({
+      idUsuario: req.user.id,
+      emailOCedula: req.user.email,
+      rol: req.user.rol,
+      accion: 'INTENTO_ACCESO_ANO_FUERA_ALCANCE',
+      entidad: contextLabel,
+      idEntidad: Number.isInteger(targetAno) ? targetAno : req.originalUrl,
+      ipOrigen: req.ip || req.socket.remoteAddress,
+      userAgent: req.headers['user-agent'],
+      detalles: {
+        metodo: req.method,
+        endpoint: req.originalUrl,
+        idAnoSolicitado: idAno ?? null,
+        anosPermitidos: allowedAnos,
+      },
+    });
+    res.status(403).json({
+      error:
+        req.user.rol === 'docente_suplente'
+          ? 'Acceso denegado: No posee suplencias activas asignadas para el año escolar solicitado.'
+          : 'Acceso denegado: El año escolar solicitado no forma parte de los años asignados a su usuario.',
+      code: 'FORBIDDEN_YEAR_SCOPE',
+    });
+    return false;
+  }
+  return true;
+}
+
 export interface OwnershipValidationResult {
   allowed: boolean;
   reason?: string;
@@ -640,6 +688,31 @@ export async function validateDocenteOwnership(
       return {
         allowed: false,
         reason: 'La asignatura seleccionada no existe en el sistema.',
+      };
+    }
+
+    const allowedAnos = await getUserAllowedAnosScope(req.user);
+    if (allowedAnos !== undefined && !allowedAnos.includes(materia.idAno)) {
+      await logAuditEvent({
+        idUsuario: req.user.id,
+        emailOCedula: req.user.email,
+        rol: req.user.rol,
+        accion: 'INTENTO_ACCESO_ANO_FUERA_ALCANCE',
+        entidad: 'materias',
+        idEntidad: idMateria,
+        ipOrigen: req.ip || req.socket.remoteAddress,
+        userAgent: req.headers['user-agent'],
+        detalles: {
+          idDocente: req.user.id,
+          idMateria,
+          idAnoMateria: materia.idAno,
+          anosPermitidos: allowedAnos,
+        },
+      });
+      return {
+        allowed: false,
+        reason:
+          'Acceso denegado: La asignatura seleccionada pertenece a un año escolar fuera de sus años asignados.',
       };
     }
 

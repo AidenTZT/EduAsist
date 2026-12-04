@@ -274,16 +274,39 @@ export const AttendanceManager: React.FC<AttendanceManagerProps> = ({
       const supAnoIds = new Set(expandedSuplenciasOnDate.map((e) => e.idAno));
       return anos.filter((a) => supAnoIds.has(a.idAno));
     }
+    if (isDocenteTitular) {
+      if (Array.isArray(currentUser?.anosAsignados) && currentUser.anosAsignados.length > 0) {
+        const explicitAllowed = new Set(currentUser.anosAsignados);
+        return anos.filter((a) => explicitAllowed.has(a.idAno));
+      }
+      const assignedMatSet = new Set(assignedMateriaIds || []);
+      const allowedMatAnos = new Set(
+        materias.filter((m) => assignedMatSet.has(m.idMateria)).map((m) => m.idAno)
+      );
+      return anos.filter((a) => allowedMatAnos.has(a.idAno));
+    }
     if (isCoordinadorSeccional && Array.isArray(currentUser?.anosAsignados)) {
       const allowed = new Set(currentUser.anosAsignados);
       return anos.filter((a) => allowed.has(a.idAno));
     }
     return anos;
-  }, [anos, isDocenteSuplente, expandedSuplenciasOnDate, isCoordinadorSeccional, currentUser?.anosAsignados]);
+  }, [
+    anos,
+    isDocenteSuplente,
+    isDocenteTitular,
+    expandedSuplenciasOnDate,
+    assignedMateriaIds,
+    materias,
+    isCoordinadorSeccional,
+    currentUser?.anosAsignados,
+  ]);
 
   // Sincronizar año por defecto cuando el catálogo cargue desde el backend
   useEffect(() => {
-    if (availableAnos.length === 0) return;
+    if (availableAnos.length === 0) {
+      if (selectedAnoId !== 0) setSelectedAnoId(0);
+      return;
+    }
     if (!availableAnos.some((a) => a.idAno === selectedAnoId)) {
       setSelectedAnoId(availableAnos[0].idAno);
       return;
@@ -293,7 +316,11 @@ export const AttendanceManager: React.FC<AttendanceManagerProps> = ({
         (m) => m.idAno === selectedAnoId && assignedMateriaIds.includes(m.idMateria)
       );
       if (!hasMatInCurrent) {
-        const firstMatchingMat = materias.find((m) => assignedMateriaIds.includes(m.idMateria));
+        const firstMatchingMat = materias.find(
+          (m) =>
+            assignedMateriaIds.includes(m.idMateria) &&
+            availableAnos.some((a) => a.idAno === m.idAno)
+        );
         if (firstMatchingMat) {
           setSelectedAnoId(firstMatchingMat.idAno);
         }
@@ -319,31 +346,39 @@ export const AttendanceManager: React.FC<AttendanceManagerProps> = ({
   }, [preselectedTarget]);
 
   // Filter materias by selected year AND RBAC restrictions
-  const filteredMaterias = materias.filter((m) => {
-    const matchesYear = m.idAno === selectedAnoId;
-    const isAssigned = !assignedMateriaIds || assignedMateriaIds.includes(m.idMateria);
-    return matchesYear && isAssigned;
-  });
+  const filteredMaterias = React.useMemo(() => {
+    return materias.filter((m) => {
+      const matchesYear = m.idAno === selectedAnoId;
+      const isAssigned = !assignedMateriaIds || assignedMateriaIds.includes(m.idMateria);
+      return matchesYear && isAssigned;
+    });
+  }, [materias, selectedAnoId, assignedMateriaIds]);
 
   // Filter secciones by selected year (and suplencia section scope when applicable)
-  const matchingSuplenciasForSelection = isDocenteSuplente
-    ? expandedSuplenciasOnDate
-        .filter(
-          (e) =>
-            e.idAno === selectedAnoId &&
-            (!selectedMateriaId || e.idMateria === selectedMateriaId)
-        )
-        .map((e) => e.sup)
-    : [];
+  const matchingSuplenciasForSelection = React.useMemo(
+    () =>
+      isDocenteSuplente
+        ? expandedSuplenciasOnDate
+            .filter(
+              (e) =>
+                e.idAno === selectedAnoId &&
+                (!selectedMateriaId || e.idMateria === selectedMateriaId)
+            )
+            .map((e) => e.sup)
+        : [],
+    [isDocenteSuplente, expandedSuplenciasOnDate, selectedAnoId, selectedMateriaId]
+  );
 
   const suplenteAllowsAllSections =
     !isDocenteSuplente || matchingSuplenciasForSelection.some((s) => s.idSeccion == null);
 
-  const filteredSecciones = secciones.filter((s) => {
-    if (s.idAno !== selectedAnoId) return false;
-    if (!isDocenteSuplente || suplenteAllowsAllSections) return true;
-    return matchingSuplenciasForSelection.some((sup) => sup.idSeccion === s.idSeccion);
-  });
+  const filteredSecciones = React.useMemo(() => {
+    return secciones.filter((s) => {
+      if (s.idAno !== selectedAnoId) return false;
+      if (!isDocenteSuplente || suplenteAllowsAllSections) return true;
+      return matchingSuplenciasForSelection.some((sup) => sup.idSeccion === s.idSeccion);
+    });
+  }, [secciones, selectedAnoId, isDocenteSuplente, suplenteAllowsAllSections, matchingSuplenciasForSelection]);
 
   // Default selections
   useEffect(() => {
@@ -352,10 +387,10 @@ export const AttendanceManager: React.FC<AttendanceManagerProps> = ({
       if (!exists && (selectedSeccionId !== 0 || !suplenteAllowsAllSections)) {
         setSelectedSeccionId(filteredSecciones[0].idSeccion);
       }
-    } else {
+    } else if (selectedSeccionId !== 0) {
       setSelectedSeccionId(0);
     }
-  }, [selectedAnoId, filteredSecciones, suplenteAllowsAllSections]);
+  }, [selectedAnoId, filteredSecciones, suplenteAllowsAllSections, selectedSeccionId]);
 
   useEffect(() => {
     if (filteredMaterias.length > 0) {
@@ -363,10 +398,10 @@ export const AttendanceManager: React.FC<AttendanceManagerProps> = ({
       if (!exists) {
         setSelectedMateriaId(filteredMaterias[0].idMateria);
       }
-    } else {
+    } else if (selectedMateriaId !== 0) {
       setSelectedMateriaId(0);
     }
-  }, [selectedAnoId, filteredMaterias]);
+  }, [selectedAnoId, filteredMaterias, selectedMateriaId]);
 
   const currentActiveSuplencia = isDocenteSuplente
     ? expandedSuplenciasOnDate.find(
@@ -387,6 +422,7 @@ export const AttendanceManager: React.FC<AttendanceManagerProps> = ({
 
   const filteredStudents = estudiantes.filter((e) => {
     if (e.estadoAcademico === 'EGRESADO' || e.estadoAcademico === 'RETIRADO') return false;
+    if (isDocente && !selectedMateriaId) return false;
     if (isDocenteSuplente && activeSuplenciasOnDate.length === 0) return false;
     const matchesAno = e.idAnoActual === selectedAnoId;
     const matchesSeccion =

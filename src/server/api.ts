@@ -15,6 +15,7 @@ import {
   isCoordinadorSeccional,
   getCoordinadorSeccionalAnos,
   assertCoordinadorSeccionalAno,
+  assertUserAnoScope,
   REP_SESSION_MS,
   shouldRefreshTokenSliding,
 } from './auth.ts';
@@ -170,8 +171,11 @@ function getAuditAuthorFromReq(req: Request) {
   };
 }
 
-function getAllowedAnosScope(req: Request): number[] | undefined {
-  return isCoordinadorSeccional(req.user) ? getCoordinadorSeccionalAnos(req.user) : undefined;
+async function resolveAllowedAnosScope(req: Request): Promise<number[] | undefined> {
+  if (req.authType !== 'staff' || !req.user) {
+    return undefined;
+  }
+  return db.getUserAllowedAnosScope(req.user);
 }
 
 function requireStaffSession(req: Request, res: Response, next: express.NextFunction): void {
@@ -1304,7 +1308,7 @@ apiRouter.delete(
 // ---------------------------------------------------------------------------
 apiRouter.get('/anos', requireAuth, requireStaffSession, async (req: Request, res: Response) => {
   try {
-    res.json(await db.getAnosEscolares(getAllowedAnosScope(req)));
+    res.json(await db.getAnosEscolares(await resolveAllowedAnosScope(req)));
   } catch (e: any) {
     sendInternalError(res, 'GET /anos', e, 'Error al consultar los años escolares.');
   }
@@ -1387,10 +1391,10 @@ apiRouter.get(
   async (req: Request, res: Response) => {
     try {
       const { idAno } = res.locals.validatedQuery as { idAno?: number };
-      if (idAno && !(await assertCoordinadorSeccionalAno(req, res, idAno, 'secciones'))) {
+      if (idAno && !(await assertUserAnoScope(req, res, idAno, 'secciones'))) {
         return;
       }
-      res.json(await db.getSecciones(idAno, getAllowedAnosScope(req)));
+      res.json(await db.getSecciones(idAno, await resolveAllowedAnosScope(req)));
     } catch (e: any) {
       sendInternalError(res, 'GET /secciones', e, 'Error al consultar las secciones.');
     }
@@ -1502,14 +1506,14 @@ apiRouter.get(
   async (req: Request, res: Response) => {
     try {
       const { idAno } = res.locals.validatedQuery as { idAno?: number };
-      if (idAno && !(await assertCoordinadorSeccionalAno(req, res, idAno, 'materias'))) {
+      if (idAno && !(await assertUserAnoScope(req, res, idAno, 'materias'))) {
         return;
       }
       const includeTeacherEmail =
         req.authType === 'staff' &&
         req.user?.rol !== 'docente' &&
         req.user?.rol !== 'docente_suplente';
-      res.json(await db.getMaterias(idAno, includeTeacherEmail, getAllowedAnosScope(req)));
+      res.json(await db.getMaterias(idAno, includeTeacherEmail, await resolveAllowedAnosScope(req)));
     } catch (e: any) {
       sendInternalError(res, 'GET /materias', e, 'Error al consultar las asignaturas.');
     }
@@ -1625,7 +1629,36 @@ apiRouter.get(
         idUsuario?: number;
         idMateria?: number;
       };
-      res.json(await db.getDocenteMaterias(idUsuario, idMateria, getAllowedAnosScope(req)));
+      const allowedAnos = await resolveAllowedAnosScope(req);
+
+      if (req.user?.rol === 'docente') {
+        res.json(await db.getDocenteMaterias(req.user.id, idMateria, allowedAnos));
+        return;
+      }
+
+      if (req.user?.rol === 'docente_suplente') {
+        const sups = (await db.getSuplenciasDocentes({ idSuplente: req.user.id, soloVigentes: false })).filter(
+          (s) => s.activo !== false
+        );
+        const supMateriaSet = new Set<number>();
+        for (const s of sups) {
+          for (const m of s.materiasTitularResumen || []) {
+            supMateriaSet.add(m.idMateria);
+          }
+          if (s.idMateria != null) {
+            supMateriaSet.add(s.idMateria);
+          }
+        }
+        if (supMateriaSet.size === 0) {
+          res.json([]);
+          return;
+        }
+        const allScoped = await db.getDocenteMaterias(undefined, idMateria, allowedAnos);
+        res.json(allScoped.filter((dm) => supMateriaSet.has(dm.idMateria)));
+        return;
+      }
+
+      res.json(await db.getDocenteMaterias(idUsuario, idMateria, allowedAnos));
     } catch (e: any) {
       sendInternalError(res, 'GET /docente-materias', e, 'Error al consultar las asignaciones docentes.');
     }
@@ -1787,7 +1820,7 @@ apiRouter.get(
         fecha?: string;
       };
 
-      if (q.idAno && !(await assertCoordinadorSeccionalAno(req, res, q.idAno, 'suplencias_docentes'))) {
+      if (q.idAno && !(await assertUserAnoScope(req, res, q.idAno, 'suplencias_docentes'))) {
         return;
       }
 
@@ -1796,7 +1829,7 @@ apiRouter.get(
         ...q,
         idSuplente: req.user.rol === 'docente_suplente' ? req.user.id : q.idSuplente,
         idDocenteTitular: req.user.rol === 'docente' ? req.user.id : q.idDocenteTitular,
-        allowedAnos: getAllowedAnosScope(req),
+        allowedAnos: await resolveAllowedAnosScope(req),
         includeEmails,
       };
 
@@ -2050,7 +2083,7 @@ apiRouter.get('/representantes', requireAuth, async (req: Request, res: Response
     if (req.user?.rol === 'docente' || req.user?.rol === 'docente_suplente') {
       return res.json([]);
     }
-    res.json(await db.getRepresentantes(getAllowedAnosScope(req)));
+    res.json(await db.getRepresentantes(await resolveAllowedAnosScope(req)));
   } catch (e: any) {
     sendInternalError(res, 'GET /representantes', e, 'Error al consultar los representantes.');
   }
@@ -2212,7 +2245,7 @@ apiRouter.get(
         idRepresentante?: number;
       };
 
-      if (idAno && !(await assertCoordinadorSeccionalAno(req, res, idAno, 'estudiantes'))) {
+      if (idAno && !(await assertUserAnoScope(req, res, idAno, 'estudiantes'))) {
         return;
       }
 
@@ -2239,7 +2272,7 @@ apiRouter.get(
             idRepresentante,
             idDocenteScope,
             idSuplenteScope,
-            allowedAnos: getAllowedAnosScope(req),
+            allowedAnos: await resolveAllowedAnosScope(req),
           },
           canReadReps
         )
@@ -2496,9 +2529,11 @@ apiRouter.get(
         lapso_id?: number;
       };
 
-      if (q.idAno && !(await assertCoordinadorSeccionalAno(req, res, q.idAno, 'asistencia'))) {
+      if (q.idAno && !(await assertUserAnoScope(req, res, q.idAno, 'asistencia'))) {
         return;
       }
+
+      const allowedAnos = await resolveAllowedAnosScope(req);
 
       let requestedIdMaterias = q.idMaterias
         ? q.idMaterias
@@ -2507,9 +2542,9 @@ apiRouter.get(
             .filter((n) => Number.isInteger(n) && n > 0)
         : undefined;
 
-      // Restringir automáticamente consultas de docentes a sus materias asignadas (ligero y seguro)
+      // Restringir automáticamente consultas de docentes a sus materias y años asignados (ligero y seguro)
       if (req.authType === 'staff' && req.user?.rol === 'docente') {
-        const assigned = await db.getDocenteMaterias(req.user.id);
+        const assigned = await db.getDocenteMaterias(req.user.id, undefined, allowedAnos);
         const assignedSet = new Set(assigned.map((a) => a.idMateria));
         if (q.idMateria && !assignedSet.has(q.idMateria)) {
           return res.json([]);
@@ -2605,7 +2640,7 @@ apiRouter.get(
         idSeccion: q.idSeccion,
         idAno: q.idAno,
         lapsoId: q.lapsoId || q.lapso_id,
-        allowedAnos: getAllowedAnosScope(req),
+        allowedAnos,
         suplenciaRestrictions,
       };
       res.json(await db.getAsistencia(filters));
@@ -2638,7 +2673,7 @@ const handleGetAttendanceHistoryPaginated = async (req: Request, res: Response) 
     res.json(
       await db.getAsistenciaPaginated({
         ...query,
-        allowedAnos: getAllowedAnosScope(req),
+        allowedAnos: await resolveAllowedAnosScope(req),
       })
     );
   } catch (e: any) {
@@ -3073,14 +3108,14 @@ apiRouter.get(
         idMateria?: number;
         idDocente?: number;
       };
-      if (filters.idAno && !(await assertCoordinadorSeccionalAno(req, res, filters.idAno, 'horarios'))) {
+      if (filters.idAno && !(await assertUserAnoScope(req, res, filters.idAno, 'horarios'))) {
         return;
       }
       const isDocenteSuplente = req.authType === 'staff' && req.user?.rol === 'docente_suplente';
       res.json(
         await db.getHorarios({
           ...filters,
-          allowedAnos: getAllowedAnosScope(req),
+          allowedAnos: await resolveAllowedAnosScope(req),
           idSuplenteScope: isDocenteSuplente ? req.user!.id : undefined,
         })
       );
@@ -3271,7 +3306,7 @@ const handleGetAuditLogsPaginated = async (req: Request, res: Response) => {
     res.json(
       await db.getAuditLogsPaginated({
         ...query,
-        allowedAnos: getAllowedAnosScope(req),
+        allowedAnos: await resolveAllowedAnosScope(req),
         actorIdScope: isCoordinadorSeccional(req.user) ? req.user?.id : undefined,
       })
     );
