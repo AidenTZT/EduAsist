@@ -26,6 +26,10 @@ import {
   ChevronLeft,
   ChevronRight,
   RefreshCw,
+  Eye,
+  EyeOff,
+  KeyRound,
+  BellOff,
 } from 'lucide-react';
 import { LapsosManager } from './LapsosManager.tsx';
 import { SchoolScheduleStatusBanner } from './SchoolScheduleStatusBanner.tsx';
@@ -64,6 +68,8 @@ import {
   fetchHorarios,
   fetchLapsoActivo,
   fetchTelegramStatus,
+  updateTelegramConfig,
+  clearTelegramConfig,
   testTelegramChannel,
   type MilestonePushStatusResponse,
   type TelegramChannelStatus,
@@ -185,6 +191,12 @@ export const AcademicManager: React.FC<AcademicManagerProps> = ({
   const [localActiveLapso, setLocalActiveLapso] = useState<LapsoEscolar | null>(null);
   const [localLapsoLoaded, setLocalLapsoLoaded] = useState<boolean>(false);
   const [telegramStatus, setTelegramStatus] = useState<TelegramChannelStatus | null>(null);
+  const [telegramBotTokenInput, setTelegramBotTokenInput] = useState<string>('');
+  const [telegramChannelIdInput, setTelegramChannelIdInput] = useState<string>('');
+  const [telegramEnabledInput, setTelegramEnabledInput] = useState<boolean>(false);
+  const [showTelegramToken, setShowTelegramToken] = useState<boolean>(false);
+  const [savingTelegramConfig, setSavingTelegramConfig] = useState<boolean>(false);
+  const [confirmClearTelegram, setConfirmClearTelegram] = useState<boolean>(false);
   const [testingTelegram, setTestingTelegram] = useState<boolean>(false);
   const [telegramFeedback, setTelegramFeedback] = useState<{
     type: 'success' | 'error';
@@ -367,7 +379,11 @@ export const AcademicManager: React.FC<AcademicManagerProps> = ({
         .catch(() => {});
 
       fetchTelegramStatus()
-        .then((tgStatus) => setTelegramStatus(tgStatus))
+        .then((tgStatus) => {
+          setTelegramStatus(tgStatus);
+          setTelegramChannelIdInput(tgStatus.channelId || '');
+          setTelegramEnabledInput(Boolean(tgStatus.notificationsEnabled));
+        })
         .catch(() => {});
     }
   };
@@ -968,16 +984,110 @@ export const AcademicManager: React.FC<AcademicManagerProps> = ({
     }
   };
 
+  const telegramHasEffectiveToken = Boolean(
+    telegramBotTokenInput.trim() || telegramStatus?.hasBotToken
+  );
+  const telegramHasEffectiveChannel = Boolean(telegramChannelIdInput.trim());
+  const telegramFormComplete = telegramHasEffectiveToken && telegramHasEffectiveChannel;
+
+  const applyTelegramStatus = (tgStatus: TelegramChannelStatus) => {
+    setTelegramStatus(tgStatus);
+    setTelegramChannelIdInput(tgStatus.channelId || '');
+    setTelegramEnabledInput(Boolean(tgStatus.notificationsEnabled));
+  };
+
+  const handleSaveTelegramConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!canManageHorariosConfig) return;
+    setSavingTelegramConfig(true);
+    setTelegramFeedback(null);
+    setConfirmClearTelegram(false);
+    try {
+      const cleanToken = telegramBotTokenInput.trim();
+      const cleanChannel = telegramChannelIdInput.trim();
+      const willBeComplete = Boolean(
+        (cleanToken || telegramStatus?.hasBotToken) && cleanChannel
+      );
+      const res = await updateTelegramConfig({
+        enabled: willBeComplete ? telegramEnabledInput : false,
+        ...(cleanToken ? { botToken: cleanToken } : {}),
+        channelId: cleanChannel,
+      });
+      applyTelegramStatus(res.status);
+      setTelegramBotTokenInput('');
+      setShowTelegramToken(false);
+      setTelegramFeedback({
+        type: 'success',
+        text: res.message,
+      });
+    } catch (err: any) {
+      setTelegramFeedback({
+        type: 'error',
+        text: err?.message || 'No se pudo guardar la configuración de Telegram.',
+      });
+    } finally {
+      setSavingTelegramConfig(false);
+    }
+  };
+
+  const handleClearTelegramConfig = async () => {
+    if (!canManageHorariosConfig) return;
+    setSavingTelegramConfig(true);
+    setTelegramFeedback(null);
+    try {
+      const res = await clearTelegramConfig();
+      applyTelegramStatus(res.status);
+      setTelegramBotTokenInput('');
+      setShowTelegramToken(false);
+      setConfirmClearTelegram(false);
+      setTelegramFeedback({
+        type: 'success',
+        text: res.message,
+      });
+    } catch (err: any) {
+      setTelegramFeedback({
+        type: 'error',
+        text: err?.message || 'No se pudo limpiar y desactivar la configuración de Telegram.',
+      });
+    } finally {
+      setSavingTelegramConfig(false);
+    }
+  };
+
+  const handleUseEnvTelegramDefaults = async () => {
+    if (!canManageHorariosConfig) return;
+    setSavingTelegramConfig(true);
+    setTelegramFeedback(null);
+    setConfirmClearTelegram(false);
+    try {
+      const res = await updateTelegramConfig({ useEnvDefaults: true });
+      applyTelegramStatus(res.status);
+      setTelegramBotTokenInput('');
+      setShowTelegramToken(false);
+      setTelegramFeedback({
+        type: 'success',
+        text: res.message,
+      });
+    } catch (err: any) {
+      setTelegramFeedback({
+        type: 'error',
+        text: err?.message || 'No se pudieron restaurar las variables de entorno del servidor.',
+      });
+    } finally {
+      setSavingTelegramConfig(false);
+    }
+  };
+
   const handleTestTelegramChannel = async () => {
     if (!canManageHorariosConfig) return;
     setTestingTelegram(true);
     setTelegramFeedback(null);
     try {
       const res = await testTelegramChannel();
-      setTelegramStatus({
-        configured: res.configured,
-        missing: res.missing || [],
-      });
+      const latest = await fetchTelegramStatus().catch(() => null);
+      if (latest) {
+        applyTelegramStatus(latest);
+      }
       setTelegramFeedback({
         type: res.ok ? 'success' : 'error',
         text:
@@ -986,6 +1096,10 @@ export const AcademicManager: React.FC<AcademicManagerProps> = ({
           'Prueba enviada al canal institucional de Telegram.',
       });
     } catch (err: any) {
+      const latest = await fetchTelegramStatus().catch(() => null);
+      if (latest) {
+        applyTelegramStatus(latest);
+      }
       setTelegramFeedback({
         type: 'error',
         text:
@@ -1578,56 +1692,276 @@ export const AcademicManager: React.FC<AcademicManagerProps> = ({
                   </div>
                 )}
 
-                {canManageHorariosConfig && (
-                  <div className="pt-3 border-t border-slate-200 dark:border-[#27272A] space-y-2.5">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <p className="text-xs font-bold text-slate-800 dark:text-slate-200">
-                          Cartelera Institucional en Telegram (Opcional)
-                        </p>
-                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                          {telegramStatus === null
-                            ? 'Verificando configuración en el servidor...'
-                            : telegramStatus.configured
-                            ? 'Canal conectado. Difunde avisos generales sin datos personales de estudiantes.'
-                            : `Falta configurar en el servidor: ${telegramStatus.missing.join(', ')}.`}
-                        </p>
-                      </div>
-                      <button
-                        type="button"
-                        disabled={testingTelegram}
-                        onClick={handleTestTelegramChannel}
-                        className="px-3 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
-                      >
-                        {testingTelegram ? (
-                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        ) : (
-                          <Send className="w-3.5 h-3.5" />
-                        )}
-                        <span>Probar Canal Telegram</span>
-                      </button>
-                    </div>
-
-                    {telegramFeedback && (
-                      <div
-                        className={`p-2.5 rounded-xl text-xs font-semibold flex items-center gap-2 border ${
-                          telegramFeedback.type === 'success'
-                            ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-200 border-emerald-200 dark:border-emerald-800'
-                            : 'bg-rose-50 dark:bg-rose-950/40 text-rose-800 dark:text-rose-200 border-rose-200 dark:border-rose-800'
-                        }`}
-                      >
-                        {telegramFeedback.type === 'success' ? (
-                          <CheckCircle2 className="w-4 h-4 shrink-0" />
-                        ) : (
-                          <AlertCircle className="w-4 h-4 shrink-0" />
-                        )}
-                        <span>{telegramFeedback.text}</span>
-                      </div>
-                    )}
+                {canManageHorariosConfig && telegramStatus && (
+                  <div className="pt-3 border-t border-slate-200 dark:border-[#27272A] flex items-center justify-between gap-2 text-[11px]">
+                    <span className="font-semibold text-slate-600 dark:text-slate-400">
+                      Cartelera pública en Telegram:
+                    </span>
+                    <span
+                      className={`px-2 py-0.5 rounded-full font-bold border ${
+                        telegramStatus.notificationsEnabled
+                          ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                          : 'bg-slate-100 dark:bg-[#181818] text-slate-600 dark:text-slate-400 border-slate-200 dark:border-[#27272A]'
+                      }`}
+                    >
+                      {telegramStatus.notificationsEnabled
+                        ? 'Activa'
+                        : !telegramStatus.configured
+                        ? 'Desactivada (Sin configurar)'
+                        : 'Desactivada'}
+                    </span>
                   </div>
                 )}
               </div>
             </div>
+          </div>
+
+          {/* Canal Institucional de Telegram (API Key del Bot y Canal) */}
+          <div className="bg-white dark:bg-[#121212] rounded-2xl border border-slate-200 dark:border-[#27272A] overflow-hidden shadow-xs p-6 space-y-5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 dark:border-[#27272A] pb-4">
+              <div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="font-bold text-base text-slate-900 dark:text-[#F4F4F5] flex items-center gap-2">
+                    <KeyRound className="w-4 h-4 text-sky-600 dark:text-sky-400" />
+                    <span>Cartelera Institucional en Telegram (API Key y Canal)</span>
+                  </h3>
+                  {telegramStatus && (
+                    <span
+                      className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${
+                        telegramStatus.notificationsEnabled
+                          ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                          : 'bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800'
+                      }`}
+                    >
+                      {telegramStatus.notificationsEnabled
+                        ? 'Notificaciones Activas'
+                        : !telegramStatus.configured
+                        ? 'Desactivadas (Falta Bot o Canal)'
+                        : 'Notificaciones Desactivadas'}
+                    </span>
+                  )}
+                </div>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                  Configure el Token del Bot (@BotFather) y el ID o @ del canal para publicar avisos generales (sin datos personales de estudiantes). Si falta el bot o el canal, los envíos a Telegram se desactivan automáticamente.
+                </p>
+              </div>
+            </div>
+
+            {!telegramFormComplete && (
+              <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/80 text-amber-950 dark:text-amber-200 text-xs flex items-start gap-2.5">
+                <BellOff className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                <div className="space-y-0.5">
+                  <p className="font-extrabold">
+                    Notificaciones de Telegram desactivadas automáticamente
+                  </p>
+                  <p className="text-[11px] text-amber-800 dark:text-amber-300/90 leading-relaxed">
+                    No se enviará ningún aviso por Telegram mientras no estén configurados ambos campos (Token del Bot y ID del Canal). Las notificaciones Web Push y la bandeja interna para representantes siguen operando con normalidad.
+                  </p>
+                </div>
+              </div>
+            )}
+
+            <form onSubmit={handleSaveTelegramConfig} className="space-y-4 max-w-2xl">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider mb-1.5">
+                    Token del Bot (API Key Telegram):
+                  </label>
+                  <div className="relative">
+                    <input
+                      type={showTelegramToken ? 'text' : 'password'}
+                      autoComplete="new-password"
+                      disabled={!canManageHorariosConfig || savingTelegramConfig}
+                      value={telegramBotTokenInput}
+                      onChange={(e) => {
+                        const next = e.target.value;
+                        setTelegramBotTokenInput(next);
+                        if (next.trim() && telegramChannelIdInput.trim() && !telegramStatus?.configured) {
+                          setTelegramEnabledInput(true);
+                        }
+                      }}
+                      placeholder={
+                        telegramStatus?.hasBotToken && telegramStatus.maskedBotToken
+                          ? `Guardado (${telegramStatus.maskedBotToken})`
+                          : 'Ej: 1234567890:AAH...'
+                      }
+                      className="w-full bg-slate-50 dark:bg-[#181818] border border-slate-200 dark:border-[#27272A] rounded-xl pl-3 pr-10 py-2.5 text-xs font-mono text-slate-900 dark:text-[#F4F4F5] focus:outline-none focus:ring-2 focus:ring-sky-500 disabled:opacity-60"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowTelegramToken((v) => !v)}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
+                      aria-label={showTelegramToken ? 'Ocultar token' : 'Mostrar token'}
+                    >
+                      {showTelegramToken ? (
+                        <EyeOff className="w-4 h-4" />
+                      ) : (
+                        <Eye className="w-4 h-4" />
+                      )}
+                    </button>
+                  </div>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+                    {telegramStatus?.hasBotToken
+                      ? `Token activo (${telegramStatus.source === 'panel' ? 'guardado en el plantel' : 'variable del servidor'}). Deja este campo vacío para conservarlo o escribe uno nuevo para reemplazarlo.`
+                      : 'Sin token configurado. Obtén uno con @BotFather en Telegram.'}
+                  </p>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider mb-1.5">
+                    ID o @ del Canal de Telegram:
+                  </label>
+                  <input
+                    type="text"
+                    disabled={!canManageHorariosConfig || savingTelegramConfig}
+                    value={telegramChannelIdInput}
+                    onChange={(e) => {
+                      const next = e.target.value;
+                      setTelegramChannelIdInput(next);
+                      if (!next.trim()) {
+                        setTelegramEnabledInput(false);
+                      } else if ((telegramBotTokenInput.trim() || telegramStatus?.hasBotToken) && !telegramStatus?.configured) {
+                        setTelegramEnabledInput(true);
+                      }
+                    }}
+                    placeholder="Ej: -1001234567890 o @canal_plantel"
+                    className="w-full bg-slate-50 dark:bg-[#181818] border border-slate-200 dark:border-[#27272A] rounded-xl px-3 py-2.5 text-xs font-mono text-slate-900 dark:text-[#F4F4F5] focus:outline-none focus:ring-2 focus:ring-sky-500 disabled:opacity-60"
+                  />
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+                    Agrega el bot como Administrador del canal con permiso de publicación.
+                  </p>
+                </div>
+              </div>
+
+              <label
+                className={`flex items-start gap-2.5 p-3 rounded-xl border ${
+                  telegramFormComplete
+                    ? 'bg-sky-50/70 dark:bg-sky-950/20 border-sky-200/80 dark:border-sky-900/50 cursor-pointer'
+                    : 'bg-slate-50 dark:bg-[#181818] border-slate-200 dark:border-[#27272A] opacity-70 cursor-not-allowed'
+                }`}
+              >
+                <input
+                  type="checkbox"
+                  disabled={!canManageHorariosConfig || savingTelegramConfig || !telegramFormComplete}
+                  checked={telegramFormComplete ? telegramEnabledInput : false}
+                  onChange={(e) => setTelegramEnabledInput(e.target.checked)}
+                  className="mt-0.5 rounded border-sky-400 text-sky-600 focus:ring-sky-500 disabled:opacity-50"
+                />
+                <div className="text-xs">
+                  <p className="font-bold text-slate-900 dark:text-slate-100">
+                    Activar difusión automática en el canal de Telegram
+                  </p>
+                  <p className="text-[11px] text-slate-600 dark:text-slate-400">
+                    {telegramFormComplete
+                      ? 'Publica avisos generales cuando se registra asistencia, hora libre, receso, salida o feriado.'
+                      : 'Requiere Token del Bot e ID del Canal configurados para poder activarse.'}
+                  </p>
+                </div>
+              </label>
+
+              <div className="flex flex-wrap items-center gap-2.5 pt-1">
+                <button
+                  type="submit"
+                  disabled={!canManageHorariosConfig || savingTelegramConfig}
+                  className="px-4 py-2.5 rounded-xl bg-purple-600 hover:bg-purple-700 text-white text-xs font-bold shadow-sm transition-colors flex items-center gap-2 cursor-pointer disabled:opacity-50"
+                >
+                  {savingTelegramConfig ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Save className="w-3.5 h-3.5" />
+                  )}
+                  <span>
+                    {savingTelegramConfig ? 'Guardando...' : 'Guardar Configuración Telegram'}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={
+                    testingTelegram ||
+                    savingTelegramConfig ||
+                    !telegramStatus?.configured ||
+                    !telegramStatus?.notificationsEnabled
+                  }
+                  onClick={handleTestTelegramChannel}
+                  title={
+                    !telegramStatus?.configured
+                      ? 'Configura primero el Token del Bot y el ID del Canal'
+                      : !telegramStatus?.notificationsEnabled
+                      ? 'Activa las notificaciones de Telegram para probar el canal'
+                      : 'Enviar mensaje de prueba al canal de Telegram'
+                  }
+                  className="px-4 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  {testingTelegram ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Send className="w-3.5 h-3.5" />
+                  )}
+                  <span>Probar Canal Telegram</span>
+                </button>
+
+                {(telegramStatus?.hasBotToken || telegramStatus?.hasChannelId) && (
+                  confirmClearTelegram ? (
+                    <div className="inline-flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={savingTelegramConfig}
+                        onClick={handleClearTelegramConfig}
+                        className="px-3 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                      >
+                        Confirmar desactivación
+                      </button>
+                      <button
+                        type="button"
+                        disabled={savingTelegramConfig}
+                        onClick={() => setConfirmClearTelegram(false)}
+                        className="px-2.5 py-2 rounded-xl bg-slate-100 dark:bg-[#181818] text-slate-600 dark:text-slate-300 text-xs font-bold cursor-pointer"
+                      >
+                        Cancelar
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={savingTelegramConfig}
+                      onClick={() => setConfirmClearTelegram(true)}
+                      className="px-3.5 py-2.5 rounded-xl bg-slate-100 dark:bg-[#181818] hover:bg-rose-50 dark:hover:bg-rose-950/30 text-slate-700 dark:text-slate-300 hover:text-rose-700 dark:hover:text-rose-300 border border-slate-200 dark:border-[#27272A] text-xs font-bold transition-colors cursor-pointer disabled:opacity-50"
+                    >
+                      Desactivar y Limpiar
+                    </button>
+                  )
+                )}
+
+                {telegramStatus?.envFallbackAvailable && telegramStatus?.source === 'panel' && (
+                  <button
+                    type="button"
+                    disabled={savingTelegramConfig}
+                    onClick={handleUseEnvTelegramDefaults}
+                    className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-[#181818] hover:bg-slate-200 dark:hover:bg-[#27272A] text-slate-700 dark:text-slate-300 text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50"
+                  >
+                    Restaurar variables del servidor
+                  </button>
+                )}
+              </div>
+
+              {telegramFeedback && (
+                <div
+                  className={`p-3 rounded-xl text-xs font-semibold flex items-center gap-2 border ${
+                    telegramFeedback.type === 'success'
+                      ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-200 border-emerald-200 dark:border-emerald-800'
+                      : 'bg-rose-50 dark:bg-rose-950/40 text-rose-800 dark:text-rose-200 border-rose-200 dark:border-rose-800'
+                  }`}
+                >
+                  {telegramFeedback.type === 'success' ? (
+                    <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  ) : (
+                    <AlertCircle className="w-4 h-4 shrink-0" />
+                  )}
+                  <span>{telegramFeedback.text}</span>
+                </div>
+              )}
+            </form>
           </div>
 
           {/* Configuración Global del Plantel y Año Lectivo */}

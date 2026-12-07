@@ -86,6 +86,7 @@ import {
   updateSuplenciaSchema,
   suplenciasQuerySchema,
   horaLibreNotificationSchema,
+  updateTelegramConfigSchema,
 } from './validation.ts';
 import type { EstadoAsistencia, RolUsuario } from '../types.ts';
 import {
@@ -117,6 +118,7 @@ import {
 } from '../lib/utils.ts';
 import {
   getTelegramChannelConfigStatus,
+  updateTelegramChannelConfig,
   announceAttendancePassToTelegram,
   announceHoraLibreToTelegram,
   announceSalidaRuleToTelegram,
@@ -3921,12 +3923,121 @@ apiRouter.get(
   '/telegram/status',
   requireAuth,
   requireRole('director', 'coordinador'),
-  (_req: Request, res: Response) => {
-    const status = getTelegramChannelConfigStatus();
-    res.json({
-      configured: status.configured,
-      missing: status.missing,
-    });
+  async (_req: Request, res: Response) => {
+    try {
+      const status = await getTelegramChannelConfigStatus();
+      res.json(status);
+    } catch (e: any) {
+      sendInternalError(
+        res,
+        'GET /telegram/status',
+        e,
+        'No se pudo consultar el estado del canal institucional de Telegram.'
+      );
+    }
+  }
+);
+
+apiRouter.put(
+  '/telegram/config',
+  requireAuth,
+  requireRole('director', 'coordinador'),
+  validateBody(updateTelegramConfigSchema),
+  async (req: Request, res: Response) => {
+    try {
+      const { enabled, botToken, channelId, clearCredentials, useEnvDefaults } = req.body as {
+        enabled?: boolean;
+        botToken?: string;
+        channelId?: string;
+        clearCredentials?: boolean;
+        useEnvDefaults?: boolean;
+      };
+
+      const { status, tokenUpdated } = await updateTelegramChannelConfig({
+        enabled,
+        botToken,
+        channelId,
+        clearCredentials,
+        useEnvDefaults,
+      });
+
+      await db.logAuditEvent({
+        ...getAuditAuthorFromReq(req),
+        accion: status.notificationsEnabled
+          ? 'TELEGRAM_CONFIG_ACTUALIZADA'
+          : 'TELEGRAM_CONFIG_DESACTIVADA',
+        entidad: 'telegram_channel',
+        idEntidad: 'institutional_board',
+        detalles: {
+          configured: status.configured,
+          notificationsEnabled: status.notificationsEnabled,
+          hasBotToken: status.hasBotToken,
+          hasChannelId: status.hasChannelId,
+          channelId: status.channelId || null,
+          source: status.source,
+          tokenUpdated,
+          cleared: Boolean(clearCredentials),
+          useEnvDefaults: Boolean(useEnvDefaults),
+        },
+      });
+
+      const message = clearCredentials
+        ? 'Credenciales de Telegram eliminadas y notificaciones desactivadas.'
+        : !status.configured
+        ? `Configuración guardada. Las notificaciones permanecen desactivadas porque falta configurar: ${status.missing
+            .map((m) => (m === 'TELEGRAM_BOT_TOKEN' ? 'Token del Bot' : 'ID del Canal'))
+            .join(' y ')}.`
+        : status.notificationsEnabled
+        ? 'Configuración de Telegram guardada y notificaciones activadas.'
+        : 'Configuración de Telegram guardada con notificaciones desactivadas.';
+
+      res.json({
+        success: true,
+        status,
+        message,
+      });
+    } catch (e: any) {
+      sendInternalError(
+        res,
+        'PUT /telegram/config',
+        e,
+        'No se pudo actualizar la configuración del canal de Telegram.'
+      );
+    }
+  }
+);
+
+apiRouter.delete(
+  '/telegram/config',
+  requireAuth,
+  requireRole('director', 'coordinador'),
+  async (req: Request, res: Response) => {
+    try {
+      const { status } = await updateTelegramChannelConfig({ clearCredentials: true });
+      await db.logAuditEvent({
+        ...getAuditAuthorFromReq(req),
+        accion: 'TELEGRAM_CONFIG_DESACTIVADA',
+        entidad: 'telegram_channel',
+        idEntidad: 'institutional_board',
+        detalles: {
+          configured: status.configured,
+          notificationsEnabled: status.notificationsEnabled,
+          cleared: true,
+        },
+      });
+      res.json({
+        success: true,
+        status,
+        message: 'Credenciales de Telegram eliminadas y notificaciones desactivadas.',
+      });
+    } catch (e: any) {
+      sendInternalError(
+        res,
+        'DELETE /telegram/config',
+        e,
+        'No se pudo desactivar la configuración de Telegram.'
+      );
+    }
   }
 );
 
@@ -3936,13 +4047,26 @@ apiRouter.post(
   requireRole('director', 'coordinador'),
   async (req: Request, res: Response) => {
     try {
-      const status = getTelegramChannelConfigStatus();
+      const status = await getTelegramChannelConfigStatus();
       if (!status.configured) {
         return res.status(400).json({
           ok: false,
           configured: false,
+          notificationsEnabled: false,
           missing: status.missing,
-          error: `Canal de Telegram no configurado. Faltan las variables de entorno: ${status.missing.join(', ')}.`,
+          error: `Canal de Telegram desactivado: falta configurar ${status.missing
+            .map((m) => (m === 'TELEGRAM_BOT_TOKEN' ? 'Token del Bot' : 'ID del Canal'))
+            .join(' y ')}.`,
+        });
+      }
+
+      if (!status.notificationsEnabled) {
+        return res.status(400).json({
+          ok: false,
+          configured: true,
+          notificationsEnabled: false,
+          missing: [],
+          error: 'Las notificaciones por Telegram están desactivadas. Actívalas y guarda para enviar una prueba.',
         });
       }
 
@@ -3972,6 +4096,7 @@ apiRouter.post(
         return res.status(502).json({
           ok: false,
           configured: true,
+          notificationsEnabled: true,
           missing: [],
           statusCode: result.statusCode ?? null,
           error: result.error || 'Telegram no pudo entregar el mensaje de prueba.',
@@ -3981,6 +4106,7 @@ apiRouter.post(
       return res.json({
         ok: true,
         configured: true,
+        notificationsEnabled: true,
         missing: [],
         message: 'Aviso de prueba publicado correctamente en el canal institucional de Telegram.',
       });

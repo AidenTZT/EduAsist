@@ -307,6 +307,33 @@ export const configuracionEntrySchema = z.object({
   descripcion: z.string().trim().max(300).optional().nullable(),
 });
 
+const TELEGRAM_BOT_TOKEN_REGEX = /^\d{4,20}:[A-Za-z0-9_-]{15,120}$/;
+const TELEGRAM_CHANNEL_ID_REGEX = /^(?:-?\d{5,20}|@[A-Za-z0-9_]{4,64})$/;
+
+export const updateTelegramConfigSchema = z.object({
+  enabled: z.boolean().optional(),
+  botToken: z
+    .string()
+    .trim()
+    .max(200, 'El token del bot no puede exceder los 200 caracteres')
+    .refine((val) => val === '' || TELEGRAM_BOT_TOKEN_REGEX.test(val), {
+      message:
+        'Formato de Token inválido. Debe coincidir con el formato emitido por @BotFather (ej. 1234567890:AAH...).',
+    })
+    .optional(),
+  channelId: z
+    .string()
+    .trim()
+    .max(100, 'El ID del canal no puede exceder los 100 caracteres')
+    .refine((val) => val === '' || TELEGRAM_CHANNEL_ID_REGEX.test(val), {
+      message:
+        'Formato de canal inválido. Usa un ID numérico (ej. -1001234567890) o usuario público (ej. @canal_institucional).',
+    })
+    .optional(),
+  clearCredentials: z.boolean().optional(),
+  useEnvDefaults: z.boolean().optional(),
+});
+
 const recesoBaseObject = z.object({
   nombre: z.string().trim().min(2, 'El nombre del receso es obligatorio'),
   horaInicio: z.string().regex(TIME_24H_REGEX, 'Formato 24h HH:MM requerido'),

@@ -1288,12 +1288,35 @@ export async function limpiarDatosAntiguos(
 // -------------------------------------------------------------
 export interface TelegramChannelStatus {
   configured: boolean;
+  notificationsEnabled: boolean;
+  enabled: boolean;
+  hasBotToken: boolean;
+  hasChannelId: boolean;
+  maskedBotToken: string | null;
+  channelId: string;
+  source: 'panel' | 'env' | 'none';
+  envFallbackAvailable: boolean;
   missing: Array<'TELEGRAM_BOT_TOKEN' | 'TELEGRAM_CHANNEL_ID'>;
+}
+
+export interface TelegramConfigUpdatePayload {
+  enabled?: boolean;
+  botToken?: string;
+  channelId?: string;
+  clearCredentials?: boolean;
+  useEnvDefaults?: boolean;
+}
+
+export interface TelegramConfigUpdateResponse {
+  success: boolean;
+  status: TelegramChannelStatus;
+  message: string;
 }
 
 export interface TelegramTestResponse {
   ok: boolean;
   configured: boolean;
+  notificationsEnabled?: boolean;
   missing?: Array<'TELEGRAM_BOT_TOKEN' | 'TELEGRAM_CHANNEL_ID'>;
   message?: string;
   error?: string;
@@ -1301,6 +1324,21 @@ export interface TelegramTestResponse {
 
 export async function fetchTelegramStatus(): Promise<TelegramChannelStatus> {
   return apiFetch<TelegramChannelStatus>('/telegram/status');
+}
+
+export async function updateTelegramConfig(
+  payload: TelegramConfigUpdatePayload
+): Promise<TelegramConfigUpdateResponse> {
+  return apiFetch<TelegramConfigUpdateResponse>('/telegram/config', {
+    method: 'PUT',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function clearTelegramConfig(): Promise<TelegramConfigUpdateResponse> {
+  return apiFetch<TelegramConfigUpdateResponse>('/telegram/config', {
+    method: 'DELETE',
+  });
 }
 
 export async function testTelegramChannel(): Promise<TelegramTestResponse> {

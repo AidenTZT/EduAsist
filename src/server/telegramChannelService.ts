@@ -1,3 +1,6 @@
+import fs from 'fs';
+import path from 'path';
+import * as db from './localDb.ts';
 import {
   SCHOOL_TIMEZONE,
   formatDateEs,
@@ -10,6 +13,35 @@ import {
 
 const TELEGRAM_REQUEST_TIMEOUT_MS = 5000;
 const TELEGRAM_MAX_TEXT_LENGTH = 4096;
+const TELEGRAM_CONFIG_FILE = path.join(db.getDataDir(), 'telegram-config.json');
+
+interface StoredTelegramConfig {
+  enabled: boolean;
+  /** undefined = heredar de process.env; "" = limpiado explícitamente desde panel; string = configurado desde panel */
+  botToken?: string;
+  /** undefined = heredar de process.env; "" = limpiado explícitamente desde panel; string = configurado desde panel */
+  channelId?: string;
+  updatedAt: string;
+}
+
+export interface TelegramChannelConfigStatus {
+  configured: boolean;
+  notificationsEnabled: boolean;
+  enabled: boolean;
+  hasBotToken: boolean;
+  hasChannelId: boolean;
+  maskedBotToken: string | null;
+  channelId: string;
+  source: 'panel' | 'env' | 'none';
+  envFallbackAvailable: boolean;
+  missing: Array<'TELEGRAM_BOT_TOKEN' | 'TELEGRAM_CHANNEL_ID'>;
+}
+
+interface ResolvedTelegramRuntimeConfig {
+  status: TelegramChannelConfigStatus;
+  botToken: string;
+  channelId: string;
+}
 
 export interface TelegramAnnouncementResult {
   ok: boolean;
@@ -19,21 +51,225 @@ export interface TelegramAnnouncementResult {
   error?: string;
 }
 
-export function getTelegramChannelConfigStatus(): {
-  configured: boolean;
-  missing: Array<'TELEGRAM_BOT_TOKEN' | 'TELEGRAM_CHANNEL_ID'>;
-} {
+let cachedFileConfig: StoredTelegramConfig | null | undefined = undefined;
+let configWriteQueue: Promise<unknown> = Promise.resolve();
+
+function maskBotToken(token: string): string | null {
+  const clean = String(token || '').trim();
+  if (!clean) return null;
+  const colonIdx = clean.indexOf(':');
+  if (colonIdx > 0 && clean.length - colonIdx > 6) {
+    const botId = clean.slice(0, colonIdx);
+    return `${botId}:••••••••••••${clean.slice(-4)}`;
+  }
+  if (clean.length <= 8) return '••••••••';
+  return `••••••••••••${clean.slice(-4)}`;
+}
+
+async function readStoredTelegramConfig(): Promise<StoredTelegramConfig | null> {
+  if (cachedFileConfig !== undefined) {
+    return cachedFileConfig;
+  }
+
+  try {
+    const raw = await fs.promises.readFile(TELEGRAM_CONFIG_FILE, 'utf-8');
+    const parsed = JSON.parse(raw) as Partial<StoredTelegramConfig> | null;
+    if (parsed && typeof parsed === 'object') {
+      cachedFileConfig = {
+        enabled: typeof parsed.enabled === 'boolean' ? parsed.enabled : true,
+        ...(typeof parsed.botToken === 'string' ? { botToken: parsed.botToken.trim() } : {}),
+        ...(typeof parsed.channelId === 'string' ? { channelId: parsed.channelId.trim() } : {}),
+        updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : new Date().toISOString(),
+      };
+      return cachedFileConfig;
+    }
+  } catch (err: any) {
+    if (err?.code !== 'ENOENT') {
+      console.warn('[TelegramChannel] No se pudo leer telegram-config.json; usando valores por defecto.');
+    }
+  }
+
+  cachedFileConfig = null;
+  return null;
+}
+
+async function writeStoredTelegramConfig(next: StoredTelegramConfig | null): Promise<void> {
+  const dir = path.dirname(TELEGRAM_CONFIG_FILE);
+  await fs.promises.mkdir(dir, { recursive: true });
+
+  if (next === null) {
+    try {
+      await fs.promises.unlink(TELEGRAM_CONFIG_FILE);
+    } catch (err: any) {
+      if (err?.code !== 'ENOENT') throw err;
+    }
+    cachedFileConfig = null;
+    return;
+  }
+
+  const tmpPath = `${TELEGRAM_CONFIG_FILE}.${process.pid}.${Date.now()}.tmp`;
+  const payload = JSON.stringify(next, null, 2);
+  let fh: fs.promises.FileHandle | null = null;
+  try {
+    fh = await fs.promises.open(tmpPath, 'w', 0o600);
+    await fh.writeFile(payload, 'utf8');
+    await fh.sync();
+  } finally {
+    if (fh) await fh.close();
+  }
+
+  await fs.promises.rename(tmpPath, TELEGRAM_CONFIG_FILE);
+  try {
+    await fs.promises.chmod(TELEGRAM_CONFIG_FILE, 0o600);
+  } catch {
+    // Algunos sistemas de archivos no soportan chmod estricto
+  }
+  cachedFileConfig = next;
+}
+
+function buildEffectiveConfig(fileCfg: StoredTelegramConfig | null): ResolvedTelegramRuntimeConfig {
+  const envToken = process.env.TELEGRAM_BOT_TOKEN?.trim() || '';
+  const envChannelId = process.env.TELEGRAM_CHANNEL_ID?.trim() || '';
+  const envFallbackAvailable = Boolean(envToken && envChannelId);
+
+  const botToken =
+    fileCfg && fileCfg.botToken !== undefined ? fileCfg.botToken.trim() : envToken;
+  const channelId =
+    fileCfg && fileCfg.channelId !== undefined ? fileCfg.channelId.trim() : envChannelId;
+
+  const hasBotToken = Boolean(botToken);
+  const hasChannelId = Boolean(channelId);
   const missing: Array<'TELEGRAM_BOT_TOKEN' | 'TELEGRAM_CHANNEL_ID'> = [];
-  if (!process.env.TELEGRAM_BOT_TOKEN?.trim()) {
-    missing.push('TELEGRAM_BOT_TOKEN');
-  }
-  if (!process.env.TELEGRAM_CHANNEL_ID?.trim()) {
-    missing.push('TELEGRAM_CHANNEL_ID');
-  }
+  if (!hasBotToken) missing.push('TELEGRAM_BOT_TOKEN');
+  if (!hasChannelId) missing.push('TELEGRAM_CHANNEL_ID');
+
+  const configured = hasBotToken && hasChannelId;
+
+  // Regla obligatoria: si falta el bot o el canal de Telegram, las notificaciones quedan desactivadas
+  const enabled = configured ? (fileCfg ? fileCfg.enabled !== false : true) : false;
+  const notificationsEnabled = configured && enabled;
+
+  const hasPanelOverrides = Boolean(
+    fileCfg &&
+      ((fileCfg.botToken !== undefined && fileCfg.botToken !== '') ||
+        (fileCfg.channelId !== undefined && fileCfg.channelId !== ''))
+  );
+  const source: TelegramChannelConfigStatus['source'] = !configured
+    ? 'none'
+    : hasPanelOverrides
+    ? 'panel'
+    : 'env';
+
   return {
-    configured: missing.length === 0,
-    missing,
+    botToken,
+    channelId,
+    status: {
+      configured,
+      notificationsEnabled,
+      enabled,
+      hasBotToken,
+      hasChannelId,
+      maskedBotToken: hasBotToken ? maskBotToken(botToken) : null,
+      channelId,
+      source,
+      envFallbackAvailable,
+      missing,
+    },
   };
+}
+
+async function resolveEffectiveTelegramConfig(): Promise<ResolvedTelegramRuntimeConfig> {
+  const fileCfg = await readStoredTelegramConfig();
+  return buildEffectiveConfig(fileCfg);
+}
+
+export async function getTelegramChannelConfigStatus(): Promise<TelegramChannelConfigStatus> {
+  const resolved = await resolveEffectiveTelegramConfig();
+  return resolved.status;
+}
+
+export async function updateTelegramChannelConfig(input: {
+  enabled?: boolean;
+  botToken?: string;
+  channelId?: string;
+  clearCredentials?: boolean;
+  useEnvDefaults?: boolean;
+}): Promise<{
+  status: TelegramChannelConfigStatus;
+  tokenUpdated: boolean;
+}> {
+  const run = async () => {
+    const current = await readStoredTelegramConfig();
+
+    if (input.useEnvDefaults) {
+      await writeStoredTelegramConfig(null);
+      const resolved = await resolveEffectiveTelegramConfig();
+      return {
+        status: resolved.status,
+        tokenUpdated: false,
+      };
+    }
+
+    if (input.clearCredentials) {
+      const cleared: StoredTelegramConfig = {
+        enabled: false,
+        botToken: '',
+        channelId: '',
+        updatedAt: new Date().toISOString(),
+      };
+      await writeStoredTelegramConfig(cleared);
+      return {
+        status: buildEffectiveConfig(cleared).status,
+        tokenUpdated: true,
+      };
+    }
+
+    const cleanTokenInput =
+      typeof input.botToken === 'string' ? input.botToken.trim() : undefined;
+    const cleanChannelInput =
+      typeof input.channelId === 'string' ? input.channelId.trim() : undefined;
+
+    let nextBotToken = current?.botToken;
+    let tokenUpdated = false;
+    if (cleanTokenInput && cleanTokenInput.length > 0) {
+      nextBotToken = cleanTokenInput;
+      tokenUpdated = true;
+    }
+
+    let nextChannelId = current?.channelId;
+    if (cleanChannelInput !== undefined) {
+      // Si el usuario envía vacío explícitamente, desactiva/limpia el canal
+      nextChannelId = cleanChannelInput;
+    }
+
+    const tentative: StoredTelegramConfig = {
+      enabled:
+        input.enabled !== undefined
+          ? Boolean(input.enabled)
+          : current
+          ? current.enabled
+          : true,
+      ...(nextBotToken !== undefined ? { botToken: nextBotToken } : {}),
+      ...(nextChannelId !== undefined ? { channelId: nextChannelId } : {}),
+      updatedAt: new Date().toISOString(),
+    };
+
+    // Si no tiene ambos (bot + canal), desactivar automáticamente las notificaciones
+    const preview = buildEffectiveConfig(tentative);
+    if (!preview.status.configured) {
+      tentative.enabled = false;
+    }
+
+    await writeStoredTelegramConfig(tentative);
+    return {
+      status: buildEffectiveConfig(tentative).status,
+      tokenUpdated,
+    };
+  };
+
+  const task = configWriteQueue.then(run, run);
+  configWriteQueue = task.catch(() => {});
+  return task;
 }
 
 function getNowCaracasDisplay(): string {
@@ -43,19 +279,27 @@ function getNowCaracasDisplay(): string {
 /**
  * Envía un aviso general a un único canal institucional de Telegram.
  * Nunca lanza excepciones ni bloquea el flujo principal del sistema.
+ * Si falta el bot o el canal, o las notificaciones están desactivadas, omite el envío.
  * Nota: Nunca ejecutar dentro de `withWriteLock`.
  */
 export async function sendTelegramChannelAnnouncement(
   message: string
 ): Promise<TelegramAnnouncementResult> {
-  const token = process.env.TELEGRAM_BOT_TOKEN?.trim();
-  const channelId = process.env.TELEGRAM_CHANNEL_ID?.trim();
+  const { status, botToken, channelId } = await resolveEffectiveTelegramConfig();
 
-  if (!token || !channelId) {
+  if (!status.configured) {
     return {
       ok: false,
       skipped: true,
       reason: 'TELEGRAM_NOT_CONFIGURED',
+    };
+  }
+
+  if (!status.notificationsEnabled) {
+    return {
+      ok: false,
+      skipped: true,
+      reason: 'TELEGRAM_DISABLED',
     };
   }
 
@@ -77,7 +321,7 @@ export async function sendTelegramChannelAnnouncement(
   }
 
   try {
-    const response = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+    const response = await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -114,17 +358,37 @@ export async function sendTelegramChannelAnnouncement(
     };
   } catch (err: any) {
     const isAbort = err?.name === 'AbortError';
-    const errMsg = isAbort
+    const rawMsg = isAbort
       ? `Timeout tras ${TELEGRAM_REQUEST_TIMEOUT_MS} ms al conectar con Telegram.`
       : err?.message || 'Error de red comunicando con Telegram.';
-    console.error(`[TelegramChannel] Error enviando aviso al canal: ${errMsg}`);
+    const safeMsg = botToken ? String(rawMsg).split(botToken).join('[REDACTED]') : String(rawMsg);
+    console.error(`[TelegramChannel] Error enviando aviso al canal: ${safeMsg}`);
     return {
       ok: false,
-      error: errMsg,
+      error: safeMsg,
     };
   } finally {
     clearTimeout(timeoutId);
   }
+}
+
+async function canBroadcastTelegramNow(): Promise<TelegramAnnouncementResult | null> {
+  const status = await getTelegramChannelConfigStatus();
+  if (!status.configured) {
+    return {
+      ok: false,
+      skipped: true,
+      reason: 'TELEGRAM_NOT_CONFIGURED',
+    };
+  }
+  if (!status.notificationsEnabled) {
+    return {
+      ok: false,
+      skipped: true,
+      reason: 'TELEGRAM_DISABLED',
+    };
+  }
+  return null;
 }
 
 export async function announceAttendancePassToTelegram(params: {
@@ -136,6 +400,9 @@ export async function announceAttendancePassToTelegram(params: {
   esSuplencia?: boolean;
   fecha: string;
 }): Promise<TelegramAnnouncementResult> {
+  const skip = await canBroadcastTelegramNow();
+  if (skip) return skip;
+
   const seccionesLabel =
     params.secciones.length > 0
       ? params.secciones.map((s) => `Sec. ${s}`).join(', ')
@@ -168,6 +435,9 @@ export async function announceHoraLibreToTelegram(params: {
   fecha: string;
   horaEvento: string;
 }): Promise<TelegramAnnouncementResult> {
+  const skip = await canBroadcastTelegramNow();
+  if (skip) return skip;
+
   const institucion = params.nombreInstitucion?.trim() || 'EduAsist';
   const fechaVe = formatDateEs(params.fecha);
   const horaVe = formatSchoolWallTime12h(params.horaEvento || getLocalNowTimeHHMM());
@@ -195,6 +465,9 @@ export async function announceMilestoneToTelegram(params: {
   horaSalida: string;
   mensajePersonalizado?: string;
 }): Promise<TelegramAnnouncementResult> {
+  const skip = await canBroadcastTelegramNow();
+  if (skip) return skip;
+
   const institucion = params.nombreInstitucion?.trim() || 'la institución';
   const isReceso = params.tipo === 'receso';
   const fechaVe = formatDateEs(getLocalTodayDateString());
@@ -230,6 +503,9 @@ export async function announceSalidaRuleToTelegram(params: {
   fecha: string;
   motivo: 'auto' | 'manual';
 }): Promise<TelegramAnnouncementResult> {
+  const skip = await canBroadcastTelegramNow();
+  if (skip) return skip;
+
   const institucion = params.nombreInstitucion?.trim() || 'la institución';
   const horaSalidaVe = formatSchoolWallTime12h(params.horaSalida);
   const horaActualVe = formatSchoolWallTime12h(getLocalNowTimeHHMM());
@@ -255,6 +531,9 @@ export async function announceNonWorkingDayToTelegram(params: {
   motivo: string;
   lapsoNombre?: string | null;
 }): Promise<TelegramAnnouncementResult> {
+  const skip = await canBroadcastTelegramNow();
+  if (skip) return skip;
+
   const institucion = params.nombreInstitucion?.trim() || 'EduAsist';
   const inicioVe = formatDateEs(params.fechaInicio);
   const finVe = formatDateEs(params.fechaFin);
