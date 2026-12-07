@@ -7,6 +7,15 @@ import * as webPushModule from 'web-push';
 import type { PushSubscription as WebPushSubscription } from 'web-push';
 import * as db from './localDb.ts';
 import { assertSafePushEndpointAndResolve } from './validation.ts';
+import {
+  SCHOOL_TIMEZONE,
+  formatDateEs,
+  formatDateTimeCaracas,
+  formatSchoolTimeRange12h,
+  formatSchoolWallTime12h,
+  getLocalNowTimeHHMM,
+  getLocalTodayDateString,
+} from '../lib/utils.ts';
 
 const webPush = ((webPushModule as any).default || webPushModule) as typeof webPushModule;
 
@@ -805,32 +814,33 @@ export function buildAttendanceNotificationDetails(params: {
     motivoJustificacion,
   } = params;
 
-  const horaCorta = horaEntrada ? horaEntrada.slice(0, 5) : '';
+  const horaFormateada = horaEntrada ? formatSchoolWallTime12h(horaEntrada) : '';
+  const fechaFormateada = formatDateEs(fecha);
   let title = `Asistencia Escolar • ${nombreMateria}`;
   let body = `${estudianteNombreCompleto} registró estado "${estado}" en ${nombreMateria}.`;
 
   switch (estado) {
     case 'Presente':
       title = `Ingreso a Clases • ${nombreMateria}`;
-      body = `${estudianteNombreCompleto} ingresó a clases de ${nombreMateria}${horaCorta ? ` a las ${horaCorta}` : ''}.`;
+      body = `${estudianteNombreCompleto} ingresó a clases de ${nombreMateria}${horaFormateada ? ` a las ${horaFormateada}` : ''}.`;
       break;
     case 'Tarde':
       title = `Aviso de Retardo • ${nombreMateria}`;
-      body = `${estudianteNombreCompleto} llegó tarde a ${nombreMateria}${horaCorta ? ` (${horaCorta})` : ''}.`;
+      body = `${estudianteNombreCompleto} llegó tarde a ${nombreMateria}${horaFormateada ? ` (${horaFormateada})` : ''}.`;
       break;
     case 'Ausente':
       title = `Alerta de Inasistencia • ${nombreMateria}`;
-      body = `${estudianteNombreCompleto} no asistió a clases de ${nombreMateria} (${fecha}).`;
+      body = `${estudianteNombreCompleto} no asistió a clases de ${nombreMateria} (${fechaFormateada}).`;
       break;
     case 'Justificado':
       title = `Inasistencia Justificada • ${nombreMateria}`;
-      body = `Se validó justificante para ${estudianteNombreCompleto} en ${nombreMateria} (${fecha})${
+      body = `Se validó justificante para ${estudianteNombreCompleto} en ${nombreMateria} (${fechaFormateada})${
         motivoJustificacion ? `: ${motivoJustificacion}` : '.'
       }`;
       break;
     case 'Reposo Médico':
       title = `Reposo Médico Validado • ${nombreMateria}`;
-      body = `Se registró reposo médico para ${estudianteNombreCompleto} en ${nombreMateria} (${fecha})${
+      body = `Se registró reposo médico para ${estudianteNombreCompleto} en ${nombreMateria} (${fechaFormateada})${
         motivoJustificacion ? `: ${motivoJustificacion}` : '.'
       }`;
       break;
@@ -851,6 +861,11 @@ function buildAttendanceNotificationPayload(params: {
   motivoJustificacion?: string | null;
 }) {
   const { title, body } = buildAttendanceNotificationDetails(params);
+  const nowMs = Date.now();
+  const sentAt = new Date(nowMs).toISOString();
+  const horaCaracas = params.horaEntrada
+    ? formatSchoolWallTime12h(params.horaEntrada)
+    : formatSchoolWallTime12h(getLocalNowTimeHHMM());
 
   return JSON.stringify({
     title,
@@ -860,6 +875,7 @@ function buildAttendanceNotificationPayload(params: {
     tag: `asistencia-${params.idEstudiante}-${params.idMateria}-${params.fecha}`,
     renotify: true,
     requireInteraction: params.estado === 'Ausente',
+    timestamp: nowMs,
     data: {
       url: '/#portal-representante',
       tipo: 'asistencia',
@@ -867,7 +883,12 @@ function buildAttendanceNotificationPayload(params: {
       idEstudiante: params.idEstudiante,
       idMateria: params.idMateria,
       fecha: params.fecha,
+      fechaCaracas: formatDateEs(params.fecha),
+      horaEntrada: params.horaEntrada || '',
+      horaCaracas,
       estado: params.estado,
+      sentAt,
+      timezone: SCHOOL_TIMEZONE,
     },
   });
 }
@@ -992,17 +1013,28 @@ export async function sendTestPushToSubscriptions(
     };
   }
 
+  const nowMs = Date.now();
+  const sentAt = new Date(nowMs).toISOString();
+  const fechaVe = formatDateEs(getLocalTodayDateString());
+  const horaVe = formatSchoolWallTime12h(getLocalNowTimeHHMM());
+  const fechaHoraVe = formatDateTimeCaracas(sentAt);
+
   const payload = JSON.stringify({
     title: 'EduAsist • Alertas Push Activas',
-    body: `Hola ${representanteNombre}, las notificaciones de asistencia en tiempo real funcionan correctamente en este dispositivo.`,
+    body: `Hola ${representanteNombre}, las notificaciones de asistencia en tiempo real funcionan correctamente (${fechaHoraVe}).`,
     icon: '/pwa-192x192.png',
     badge: '/pwa-192x192.png',
-    tag: `eduasist-test-${Date.now()}`,
+    tag: `eduasist-test-${nowMs}`,
     renotify: true,
     requireInteraction: false,
+    timestamp: nowMs,
     data: {
       url: '/#portal-representante',
       test: true,
+      fechaCaracas: fechaVe,
+      horaCaracas: horaVe,
+      sentAt,
+      timezone: SCHOOL_TIMEZONE,
     },
   });
 
@@ -1059,7 +1091,7 @@ export function buildDepartureNotificationDetails(params: {
   nombreInstitucion?: string;
   studentNames: string[];
 }): { title: string; body: string } {
-  const horaCorta = params.horaSalida ? params.horaSalida.slice(0, 5) : '';
+  const horaFormateada = params.horaSalida ? formatSchoolWallTime12h(params.horaSalida) : '';
   const studentNamesText = formatStudentListForNotification(params.studentNames);
   const scopeSuffix =
     params.alcanceNombre && params.alcanceNombre !== 'Toda la institución'
@@ -1067,7 +1099,7 @@ export function buildDepartureNotificationDetails(params: {
       : '';
   return {
     title: `Hora de Salida Escolar • ${params.nombreSalida}${scopeSuffix}`,
-    body: `La jornada escolar de ${studentNamesText} ha finalizado (${horaCorta}). Hora oficial de salida en ${
+    body: `La jornada escolar de ${studentNamesText} ha finalizado${horaFormateada ? ` (${horaFormateada})` : ''}. Hora oficial de salida en ${
       params.nombreInstitucion || 'la institución'
     }.`,
   };
@@ -1097,6 +1129,9 @@ export async function dispatchDeparturePushNotificationsDirect(
   }
 
   const horaCorta = params.horaSalida ? params.horaSalida.slice(0, 5) : '';
+  const horaCaracas = formatSchoolWallTime12h(horaCorta);
+  const nowMs = Date.now();
+  const sentAt = new Date(nowMs).toISOString();
   const tasks: ResilientPushTask[] = [];
 
   for (const target of params.targets) {
@@ -1119,14 +1154,19 @@ export async function dispatchDeparturePushNotificationsDirect(
       tag: `salida-${params.idSalida}-${target.idRepresentante}-${params.fecha}`,
       renotify: true,
       requireInteraction: false,
+      timestamp: nowMs,
       data: {
         url: '/#portal-representante',
         tipo: 'salida',
         idRepresentante: target.idRepresentante,
         idSalida: params.idSalida,
         horaSalida: horaCorta,
+        horaCaracas,
         fecha: params.fecha,
+        fechaCaracas: formatDateEs(params.fecha),
         motivo: params.motivo || 'auto',
+        sentAt,
+        timezone: SCHOOL_TIMEZONE,
       },
     });
 
@@ -1196,7 +1236,8 @@ export function buildHoraLibreNotificationDetails(params: {
 }): { title: string; body: string } {
   const alcance = `${params.nombreNivel} - Sec. ${params.nombreSeccion}`;
   const studentNamesText = formatStudentListForNotification(params.studentNames);
-  const bloqueSuffix = params.horaBloque ? ` (${params.horaBloque})` : '';
+  const bloqueFormateado = params.horaBloque ? formatSchoolTimeRange12h(params.horaBloque) : '';
+  const bloqueSuffix = bloqueFormateado ? ` (${bloqueFormateado})` : '';
   return {
     title: `Hora Libre • ${alcance}`,
     body: `${studentNamesText} en hora libre de ${params.nombreMateria}${bloqueSuffix}: ${params.docenteTitularNombre} no está impartiendo la clase programada.`,
@@ -1226,6 +1267,9 @@ export async function dispatchHoraLibrePushNotificationsDirect(
     bucket.push(sub);
   }
 
+  const nowMs = Date.now();
+  const sentAt = new Date(nowMs).toISOString();
+  const horaCaracas = formatSchoolWallTime12h(params.horaEvento);
   const tasks: ResilientPushTask[] = [];
   for (const target of params.targets) {
     const matchingSubs = subsByRep.get(target.idRepresentante);
@@ -1248,6 +1292,7 @@ export async function dispatchHoraLibrePushNotificationsDirect(
       tag: `hora-libre-${params.idAno}-${params.idSeccion}-${params.idMateria}-${target.idRepresentante}-${params.fecha}`,
       renotify: true,
       requireInteraction: false,
+      timestamp: nowMs,
       data: {
         url: '/#portal-representante',
         tipo: 'hora_libre',
@@ -1256,7 +1301,11 @@ export async function dispatchHoraLibrePushNotificationsDirect(
         idSeccion: params.idSeccion,
         idMateria: params.idMateria,
         fecha: params.fecha,
+        fechaCaracas: formatDateEs(params.fecha),
         horaEvento: params.horaEvento,
+        horaCaracas,
+        sentAt,
+        timezone: SCHOOL_TIMEZONE,
       },
     });
 
@@ -1321,6 +1370,9 @@ export function buildMilestoneNotificationDetails(params: {
   const recInicio = (params.horaRecesoInicio || '09:15').slice(0, 5);
   const recFin = (params.horaRecesoFin || '09:45').slice(0, 5);
   const salidaHora = (params.horaSalida || '13:00').slice(0, 5);
+  const recInicioVe = formatSchoolWallTime12h(recInicio);
+  const recFinVe = formatSchoolWallTime12h(recFin);
+  const salidaHoraVe = formatSchoolWallTime12h(salidaHora);
   const customMsg = params.mensajePersonalizado?.trim();
 
   const isReceso = params.tipo === 'receso';
@@ -1328,8 +1380,8 @@ export function buildMilestoneNotificationDetails(params: {
     ? `Receso Escolar • ${institucion}`
     : `Hora de Salida Escolar • ${institucion}`;
   const defaultBody = isReceso
-    ? `Inicia el receso escolar (${recInicio} - ${recFin}) en ${institucion}.`
-    : `Ha culminado la jornada escolar (${salidaHora}) en ${institucion}. Los estudiantes se encuentran en hora de salida.`;
+    ? `Inicia el receso escolar (${recInicioVe} - ${recFinVe}) en ${institucion}.`
+    : `Ha culminado la jornada escolar (${salidaHoraVe}) en ${institucion}. Los estudiantes se encuentran en hora de salida.`;
 
   return {
     title,
@@ -1361,20 +1413,32 @@ export async function dispatchMilestonePushNotifications(
   const { title, body, recInicio, recFin, salidaHora } =
     buildMilestoneNotificationDetails(params);
 
+  const nowMs = Date.now();
+  const sentAt = new Date(nowMs).toISOString();
+  const fechaCaracas = formatDateEs(getLocalTodayDateString());
+  const horaCaracas = formatSchoolWallTime12h(
+    params.tipo === 'receso' ? recInicio : salidaHora
+  );
+
   const payload = JSON.stringify({
     title,
     body,
     icon: '/pwa-192x192.png',
     badge: '/pwa-192x192.png',
-    tag: `milestone-${params.tipo}-${Date.now()}`,
+    tag: `milestone-${params.tipo}-${nowMs}`,
     renotify: true,
     requireInteraction: false,
+    timestamp: nowMs,
     data: {
       url: '/#portal-representante',
       tipo: params.tipo,
       horaRecesoInicio: recInicio,
       horaRecesoFin: recFin,
       horaSalida: salidaHora,
+      fechaCaracas,
+      horaCaracas,
+      sentAt,
+      timezone: SCHOOL_TIMEZONE,
     },
   });
 

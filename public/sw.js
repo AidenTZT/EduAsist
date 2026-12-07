@@ -1,6 +1,6 @@
 // Service Worker oficial de EduAsist: Instalabilidad PWA (App Shell + Fetch) y Notificaciones Web Push en Tiempo Real
 
-const CACHE_NAME = 'eduasist-pwa-v2';
+const CACHE_NAME = 'eduasist-pwa-v3';
 const APP_SHELL_ASSETS = [
   '/',
   '/manifest.webmanifest',
@@ -82,6 +82,32 @@ self.addEventListener('fetch', (event) => {
   );
 });
 
+function normalizeNotificationTimestamp(rawTimestamp, fallbackDataTimestamp) {
+  const candidate = rawTimestamp !== undefined && rawTimestamp !== null
+    ? rawTimestamp
+    : fallbackDataTimestamp;
+
+  if (typeof candidate === 'number' && Number.isFinite(candidate) && candidate > 0) {
+    return candidate < 1e12 ? Math.trunc(candidate * 1000) : Math.trunc(candidate);
+  }
+
+  if (typeof candidate === 'string') {
+    const trimmed = candidate.trim();
+    if (trimmed) {
+      const numeric = Number(trimmed);
+      if (Number.isFinite(numeric) && numeric > 0) {
+        return numeric < 1e12 ? Math.trunc(numeric * 1000) : Math.trunc(numeric);
+      }
+      const parsedMs = Date.parse(trimmed);
+      if (Number.isFinite(parsedMs) && parsedMs > 0) {
+        return Math.trunc(parsedMs);
+      }
+    }
+  }
+
+  return Date.now();
+}
+
 self.addEventListener('push', (event) => {
   let payload = {
     title: 'EduAsist • Asistencia Escolar',
@@ -91,6 +117,7 @@ self.addEventListener('push', (event) => {
     tag: 'eduasist-asistencia',
     renotify: true,
     requireInteraction: false,
+    timestamp: Date.now(),
     data: {
       url: '/#portal-representante',
     },
@@ -115,6 +142,15 @@ self.addEventListener('push', (event) => {
     }
   }
 
+  const notificationTimestamp = normalizeNotificationTimestamp(
+    payload.timestamp,
+    (payload.data && (payload.data.timestamp ?? payload.data.sentAt)) || null
+  );
+  const notificationData = {
+    ...(payload.data || {}),
+    timestamp: notificationTimestamp,
+  };
+
   event.waitUntil(
     Promise.all([
       self.registration.showNotification(payload.title, {
@@ -124,7 +160,8 @@ self.addEventListener('push', (event) => {
         tag: payload.tag || 'eduasist-asistencia',
         renotify: Boolean(payload.renotify),
         requireInteraction: Boolean(payload.requireInteraction),
-        data: payload.data,
+        timestamp: notificationTimestamp,
+        data: notificationData,
       }),
       self.clients
         .matchAll({ type: 'window', includeUncontrolled: true })
@@ -132,7 +169,7 @@ self.addEventListener('push', (event) => {
           for (const client of windowClients) {
             client.postMessage({
               type: 'EDUASIST_PUSH_RECEIVED',
-              data: payload.data || {},
+              data: notificationData,
             });
           }
         })

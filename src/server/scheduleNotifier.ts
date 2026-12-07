@@ -31,6 +31,7 @@ export function getSchoolClockInTimezone(date: Date = new Date()): SchoolClock {
       minute: '2-digit',
       weekday: 'short',
       hour12: false,
+      hourCycle: 'h23',
     }).formatToParts(date);
 
     const getPart = (type: string) => parts.find((p) => p.type === type)?.value || '';
@@ -65,19 +66,20 @@ export function getSchoolClockInTimezone(date: Date = new Date()): SchoolClock {
       isWeekend,
     };
   } catch {
-    // Fallback si Intl no soporta la zona horaria especificada
-    const year = date.getFullYear();
-    const month = String(date.getMonth() + 1).padStart(2, '0');
-    const day = String(date.getDate()).padStart(2, '0');
-    const hour = String(date.getHours()).padStart(2, '0');
-    const minute = String(date.getMinutes()).padStart(2, '0');
-    const dow = date.getDay();
+    // Fallback determinístico en UTC-4 (America/Caracas sin DST) si Intl falla en el runtime
+    const ve = new Date(date.getTime() - 4 * 60 * 60 * 1000);
+    const year = ve.getUTCFullYear();
+    const month = String(ve.getUTCMonth() + 1).padStart(2, '0');
+    const day = String(ve.getUTCDate()).padStart(2, '0');
+    const hour = String(ve.getUTCHours()).padStart(2, '0');
+    const minute = String(ve.getUTCMinutes()).padStart(2, '0');
+    const dow = ve.getUTCDay();
     const dayNames = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado'];
     return {
-      timezone: 'local',
+      timezone: 'America/Caracas',
       dateYmd: `${year}-${month}-${day}`,
       timeHHMM: `${hour}:${minute}`,
-      minutesOfDay: date.getHours() * 60 + date.getMinutes(),
+      minutesOfDay: ve.getUTCHours() * 60 + ve.getUTCMinutes(),
       dayName: dayNames[dow] || 'Lunes',
       isWeekend: dow === 0 || dow === 6,
     };

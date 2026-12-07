@@ -70,8 +70,12 @@ import {
 } from '../lib/api.ts';
 import {
   formatCedula,
+  formatDateCaracas,
   formatDateEs,
+  formatDateTimeCaracas,
+  formatSchoolWallTime12h,
   formatTime,
+  formatTime12hCaracas,
   getLocalNowTimeHHMMSS,
   getLocalTodayDayName,
 } from '../lib/utils.ts';
@@ -2264,7 +2268,7 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
                             <span className="text-slate-500 dark:text-slate-400">Hora de Registro:</span>
                             <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-slate-100 dark:bg-[#27272A] font-mono font-bold text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-[#3F3F46]">
                               <Clock className="w-3 h-3 mr-1 text-slate-500 dark:text-slate-400" />
-                              {formatTime(rec.horaEntrada)}
+                              {formatSchoolWallTime12h(rec.horaEntrada) || formatTime(rec.horaEntrada)}
                             </span>
                           </div>
                         </div>
@@ -2319,7 +2323,7 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
                               <td className="px-4 py-3.5 font-mono text-xs font-bold text-slate-700 dark:text-slate-300">
                                 <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-slate-100 dark:bg-[#27272A] border border-slate-200 dark:border-[#3F3F46]">
                                   <Clock className="w-3 h-3 mr-1 text-slate-500 dark:text-slate-400" />
-                                  {formatTime(rec.horaEntrada)}
+                                  {formatSchoolWallTime12h(rec.horaEntrada) || formatTime(rec.horaEntrada)}
                                 </span>
                               </td>
                               <td className="px-4 py-3.5 text-slate-800 dark:text-slate-200 font-semibold">
@@ -2440,7 +2444,7 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
                         </div>
 
                         <p className="text-[11px] text-slate-400 dark:text-slate-500">
-                          Compactado el {formatDateEs(resumen.fechaCompactacion.slice(0, 10))}
+                          Compactado el {formatDateCaracas(resumen.fechaCompactacion)}
                         </p>
                       </div>
                     );
@@ -3256,16 +3260,21 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
                         <p className="text-xs text-slate-600 dark:text-slate-300 mt-1 leading-relaxed">
                           {notif.mensaje}
                         </p>
-                        <div className="flex flex-wrap items-center gap-2 mt-2 text-[11px] text-slate-500 dark:text-slate-400">
-                          {notif.fechaEvento && (
+                        <div
+                          className="flex flex-wrap items-center gap-2 mt-2 text-[11px] text-slate-500 dark:text-slate-400"
+                          title={notif.createdAt ? `Registrada (Venezuela): ${formatDateTimeCaracas(notif.createdAt)}` : undefined}
+                        >
+                          {(notif.fechaEvento || notif.createdAt) && (
                             <span className="inline-flex items-center gap-1">
                               <Calendar className="w-3 h-3" />
-                              {formatDateEs(notif.fechaEvento)}
+                              {notif.fechaEvento ? formatDateEs(notif.fechaEvento) : formatDateCaracas(notif.createdAt)}
                             </span>
                           )}
-                          {notif.horaEvento && (
+                          {(notif.horaEvento || notif.createdAt) && (
                             <span className="font-mono font-semibold text-slate-600 dark:text-slate-300">
-                              • {formatTime(notif.horaEvento)}
+                              • {notif.horaEvento
+                                ? formatSchoolWallTime12h(notif.horaEvento)
+                                : formatTime12hCaracas(notif.createdAt)}
                             </span>
                           )}
                           {notif.metadata?.alcance && (

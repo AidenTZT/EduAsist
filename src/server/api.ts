@@ -108,6 +108,13 @@ import {
   recordSalidaInboxNotifications,
   executeSalidaPushNotification,
 } from './scheduleNotifier.ts';
+import {
+  SCHOOL_TIMEZONE,
+  formatDateTimeCaracas,
+  formatSchoolWallTime12h,
+  getLocalNowTimeHHMMSS,
+  getLocalTodayDateString,
+} from '../lib/utils.ts';
 
 export { startInstitutionalMilestoneScheduler, warnProductionPushPersistenceConfig };
 
@@ -253,9 +260,14 @@ const loadTestRateLimiter = rateLimit({
 // 0. HEALTH & AUTENTICACIÓN LOCAL POR BASE DE DATOS
 // ---------------------------------------------------------------------------
 apiRouter.get('/health', (_req: Request, res: Response) => {
+  const nowIso = new Date().toISOString();
   res.json({
     status: 'ok',
-    timestamp: new Date().toISOString(),
+    timestamp: nowIso,
+    timezone: SCHOOL_TIMEZONE,
+    schoolDate: getLocalTodayDateString(),
+    schoolTime: getLocalNowTimeHHMMSS(),
+    caracasTime: formatDateTimeCaracas(nowIso),
     service: 'EduAsist - Autenticación Local BD (Bcrypt + JWT) & Web Push',
     security: {
       localDatabaseAuth: true,
@@ -836,7 +848,7 @@ apiRouter.post(
           totalDispositivos: 0,
           totalRepresentantes: payload.targets.length,
           expiredRemoved: 0,
-          mensaje: `Hora de salida (${payload.salida.horaSalida}) registrada en el portal de representantes. No hay dispositivos suscritos a push para este alcance.`,
+          mensaje: `Hora de salida (${formatSchoolWallTime12h(payload.salida.horaSalida)}) registrada en el portal de representantes. No hay dispositivos suscritos a push para este alcance.`,
         });
       }
 

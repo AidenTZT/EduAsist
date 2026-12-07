@@ -51,6 +51,7 @@ import {
 } from '../lib/api.ts';
 import {
   formatCedula,
+  formatDateCaracas,
   formatDateEs,
   formatDateTimeCaracas,
   formatTime,
@@ -1713,7 +1714,7 @@ export const AttendanceAudit: React.FC<AttendanceAuditProps> = ({
                             </div>
                           </div>
                           <div className="text-[10px] text-slate-500 dark:text-zinc-400">
-                            Compactado: {formatDateEs(r.fechaCompactacion.slice(0, 10))}
+                            Compactado: {formatDateCaracas(r.fechaCompactacion)}
                           </div>
                         </div>
                       ))}
@@ -1785,7 +1786,7 @@ export const AttendanceAudit: React.FC<AttendanceAuditProps> = ({
                                 </span>
                               </td>
                               <td className="py-2.5 px-4 text-[11px] text-slate-500 dark:text-slate-400 whitespace-nowrap">
-                                {formatDateEs(r.fechaCompactacion.slice(0, 10))}
+                                {formatDateCaracas(r.fechaCompactacion)}
                               </td>
                             </tr>
                           ))}

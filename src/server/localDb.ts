@@ -5,10 +5,12 @@ import bcrypt from 'bcryptjs';
 import { assertNoNumbersInName } from '../lib/validation.ts';
 import {
   compareAcademicYears,
+  formatIsoToCaracasYmd,
   getDefaultCargoForRol,
   getLocalNowTimeHHMM,
   getLocalNowTimeHHMMSS,
   getLocalTodayDateString,
+  normalizeIsoWithTimezone,
   resolveUserCargo,
 } from '../lib/utils.ts';
 import type {
@@ -348,8 +350,8 @@ async function normalizeAndEnsureIntegrity(raw: Partial<DatabaseState>): Promise
           fechaEvento: String(n.fechaEvento || ''),
           horaEvento: String(n.horaEvento || ''),
           leida: Boolean(n.leida),
-          leidaAt: n.leidaAt ?? null,
-          createdAt: n.createdAt || new Date().toISOString(),
+          leidaAt: n.leidaAt ? normalizeIsoWithTimezone(n.leidaAt) : null,
+          createdAt: normalizeIsoWithTimezone(n.createdAt),
           metadata: n.metadata,
         }))
       : [],
@@ -372,13 +374,13 @@ async function normalizeAndEnsureIntegrity(raw: Partial<DatabaseState>): Promise
           justificados: Math.max(0, Number(r.justificados) || 0),
           reposoMedico: Math.max(0, Number(r.reposoMedico) || 0),
           porcentajeAsistencia: Math.min(100, Math.max(0, Number(r.porcentajeAsistencia) || 0)),
-          fechaCompactacion: String(r.fechaCompactacion || new Date().toISOString()),
+          fechaCompactacion: normalizeIsoWithTimezone(String(r.fechaCompactacion || '')),
         }))
       : [],
     backupLogs: Array.isArray(raw.backupLogs)
       ? raw.backupLogs.map((b, idx) => ({
           id: Number(b.id) || idx + 1,
-          fechaHora: String(b.fechaHora || new Date().toISOString()),
+          fechaHora: normalizeIsoWithTimezone(String(b.fechaHora || '')),
           usuarioId: b.usuarioId != null && Number(b.usuarioId) > 0 ? Number(b.usuarioId) : null,
           usuarioNombre: String(b.usuarioNombre || 'Dirección General'),
           usuarioEmail: b.usuarioEmail ? String(b.usuarioEmail) : null,
@@ -4513,7 +4515,12 @@ export async function registrarAsistenciaBatch(
     let nextAsistenciaId = nextNumericId(db.asistencia, (a) => a.idAsistencia);
 
     for (const r of records) {
-      const hora = r.horaEntrada || serverTime;
+      const rawHora = String(r.horaEntrada || '').trim();
+      const hora = /^(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$/.test(rawHora)
+        ? rawHora.length === 5
+          ? `${rawHora}:00`
+          : rawHora
+        : serverTime;
       const existingIdx = db.asistencia.findIndex(
         (a) =>
           a.idEstudiante === Number(r.idEstudiante) &&
@@ -4696,7 +4703,7 @@ export async function registrarAsistenciaBatch(
           titulo: title,
           mensaje: body,
           fechaEvento: fecha,
-          horaEvento: (rec.horaEntrada || '').slice(0, 5),
+          horaEvento: (rec.horaEntrada || '').slice(0, 5) || getLocalNowTimeHHMM(),
           metadata: {
             idEstudiante: est.idEstudiante,
             estudianteNombre,
@@ -4838,7 +4845,7 @@ export async function updateAsistenciaJustificacion(
             titulo: title,
             mensaje: body,
             fechaEvento: updatedRecord.fecha,
-            horaEvento: (updatedRecord.horaEntrada || '').slice(0, 5),
+            horaEvento: (updatedRecord.horaEntrada || '').slice(0, 5) || getLocalNowTimeHHMM(),
             metadata: {
               idEstudiante: est.idEstudiante,
               estudianteNombre,
@@ -6014,7 +6021,7 @@ export async function getAuditLogsPaginated(params: {
     if (entidadFilter && log.entidad.toLowerCase() !== entidadFilter) continue;
 
     if (params.startDate || params.endDate) {
-      const logDay = String(log.createdAt || '').slice(0, 10);
+      const logDay = formatIsoToCaracasYmd(String(log.createdAt || ''));
       if (params.startDate && logDay < params.startDate) continue;
       if (params.endDate && logDay > params.endDate) continue;
     }
@@ -6342,7 +6349,7 @@ export async function createFullDatabaseBackup(authorInfo?: {
 }) {
   return withWriteLock(async (db) => {
     const nowIso = new Date().toISOString();
-    const archivoSugerido = `backup_eduasist_${nowIso.slice(0, 10)}_${Date.now()}.json`;
+    const archivoSugerido = `backup_eduasist_${getLocalTodayDateString()}_${Date.now()}.json`;
 
     const data = structuredClone({
       configuracionInstitucional: db.configuracionInstitucional,
@@ -7662,6 +7669,11 @@ function compareNotificacionesNewestFirst(
   a: NotificacionRepresentante,
   b: NotificacionRepresentante
 ): number {
+  const aMs = Date.parse(a.createdAt || '');
+  const bMs = Date.parse(b.createdAt || '');
+  if (Number.isFinite(aMs) && Number.isFinite(bMs) && bMs !== aMs) {
+    return bMs - aMs;
+  }
   return b.createdAt.localeCompare(a.createdAt) || b.idNotificacion - a.idNotificacion;
 }
 
@@ -7815,7 +7827,7 @@ export async function getNotificacionesRepresentante(
   const repId = Number(idRepresentante);
   const allForRep = db.notificacionesRepresentante
     .filter((n) => n.idRepresentante === repId)
-    .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.idNotificacion - a.idNotificacion);
+    .sort(compareNotificacionesNewestFirst);
 
   const unreadCount = allForRep.reduce((acc, n) => acc + (n.leida ? 0 : 1), 0);
   const filtered = options?.onlyUnread ? allForRep.filter((n) => !n.leida) : allForRep;

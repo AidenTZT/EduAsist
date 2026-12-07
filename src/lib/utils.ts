@@ -79,19 +79,78 @@ export function formatDateEs(dateStr: string): string {
   return dateStr;
 }
 
+export const SCHOOL_TIMEZONE = 'America/Caracas';
+const CARACAS_FIXED_OFFSET_MS = -4 * 60 * 60 * 1000;
+
+function getCaracasOffsetFallbackDate(date: Date = new Date()): Date {
+  return new Date(date.getTime() + CARACAS_FIXED_OFFSET_MS);
+}
+
+export function normalizeIsoWithTimezone(raw?: string | null): string {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return new Date().toISOString();
+
+  // Si ya incluye zona horaria explícita (Z o ±HH:MM / ±HHMM), validar y preservar
+  if (/(?:Z|[+-]\d{2}:?\d{2})$/i.test(trimmed)) {
+    const parsed = new Date(trimmed);
+    if (!Number.isNaN(parsed.getTime())) {
+      return trimmed;
+    }
+  }
+
+  // Si viene como YYYY-MM-DD HH:mm:ss o YYYY-MM-DDTHH:mm:ss sin sufijo TZ, asumir UTC explícito
+  const normalizedNoTz = trimmed.includes(' ') && !trimmed.includes('T')
+    ? trimmed.replace(' ', 'T')
+    : trimmed;
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,6})?)?$/.test(normalizedNoTz)) {
+    const withZ = `${normalizedNoTz}Z`;
+    const parsed = new Date(withZ);
+    if (!Number.isNaN(parsed.getTime())) {
+      return parsed.toISOString();
+    }
+  }
+
+  const parsedFallback = new Date(trimmed);
+  if (!Number.isNaN(parsedFallback.getTime())) {
+    return parsedFallback.toISOString();
+  }
+
+  return new Date().toISOString();
+}
+
+export function formatIsoToCaracasYmd(isoDate: string): string {
+  const normalized = normalizeIsoWithTimezone(isoDate);
+  const date = new Date(normalized);
+  if (Number.isNaN(date.getTime())) return getLocalTodayDateString();
+  try {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: SCHOOL_TIMEZONE,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(date);
+  } catch {
+    const ve = getCaracasOffsetFallbackDate(date);
+    const y = ve.getUTCFullYear();
+    const m = String(ve.getUTCMonth() + 1).padStart(2, '0');
+    const d = String(ve.getUTCDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  }
+}
+
 export function getLocalTodayDateString(): string {
   try {
     return new Intl.DateTimeFormat('en-CA', {
-      timeZone: 'America/Caracas',
+      timeZone: SCHOOL_TIMEZONE,
       year: 'numeric',
       month: '2-digit',
       day: '2-digit',
     }).format(new Date());
   } catch (_) {
-    const now = new Date();
-    const year = now.getFullYear();
-    const month = String(now.getMonth() + 1).padStart(2, '0');
-    const day = String(now.getDate()).padStart(2, '0');
+    const ve = getCaracasOffsetFallbackDate();
+    const year = ve.getUTCFullYear();
+    const month = String(ve.getUTCMonth() + 1).padStart(2, '0');
+    const day = String(ve.getUTCDate()).padStart(2, '0');
     return `${year}-${month}-${day}`;
   }
 }
@@ -114,27 +173,32 @@ export function getLocalTodayDayName(dateStr?: string): string {
 }
 
 export function getLocalNowTimeHHMM(): string {
+  const now = new Date();
   try {
-    const formatted = new Intl.DateTimeFormat('en-GB', {
-      timeZone: 'America/Caracas',
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: SCHOOL_TIMEZONE,
       hour: '2-digit',
       minute: '2-digit',
       hour12: false,
-    }).format(new Date());
-    return formatted.slice(0, 5);
+      hourCycle: 'h23',
+    }).formatToParts(now);
+    let hour = parts.find((p) => p.type === 'hour')?.value || '00';
+    if (hour === '24') hour = '00';
+    const minute = parts.find((p) => p.type === 'minute')?.value || '00';
+    return `${hour.padStart(2, '0')}:${minute.padStart(2, '0')}`;
   } catch (_) {
-    const now = new Date();
-    return `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+    const ve = getCaracasOffsetFallbackDate(now);
+    return `${String(ve.getUTCHours()).padStart(2, '0')}:${String(ve.getUTCMinutes()).padStart(2, '0')}`;
   }
 }
 
 export function formatDateTimeCaracas(isoDate: string): string {
   if (!isoDate) return '';
-  const date = new Date(isoDate);
+  const date = new Date(normalizeIsoWithTimezone(isoDate));
   if (Number.isNaN(date.getTime())) return isoDate;
   try {
     return date.toLocaleString('es-VE', {
-      timeZone: 'America/Caracas',
+      timeZone: SCHOOL_TIMEZONE,
       year: 'numeric',
       month: '2-digit',
       day: '2-digit',
@@ -144,38 +208,117 @@ export function formatDateTimeCaracas(isoDate: string): string {
       hour12: true,
     });
   } catch {
-    return isoDate;
+    const ve = getCaracasOffsetFallbackDate(date);
+    const d = String(ve.getUTCDate()).padStart(2, '0');
+    const m = String(ve.getUTCMonth() + 1).padStart(2, '0');
+    const y = ve.getUTCFullYear();
+    const h24 = ve.getUTCHours();
+    const min = String(ve.getUTCMinutes()).padStart(2, '0');
+    const sec = String(ve.getUTCSeconds()).padStart(2, '0');
+    const suffix = h24 >= 12 ? 'p. m.' : 'a. m.';
+    const h12 = String(h24 % 12 || 12).padStart(2, '0');
+    return `${d}/${m}/${y}, ${h12}:${min}:${sec} ${suffix}`;
   }
 }
 
-export function getLocalNowTimeHHMMSS(): string {
+export function formatTime12hCaracas(isoDate: string): string {
+  if (!isoDate) return '';
+  const date = new Date(normalizeIsoWithTimezone(isoDate));
+  if (Number.isNaN(date.getTime())) return '';
   try {
-    const formatted = new Intl.DateTimeFormat('en-GB', {
-      timeZone: 'America/Caracas',
+    return date.toLocaleTimeString('es-VE', {
+      timeZone: SCHOOL_TIMEZONE,
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: true,
+    });
+  } catch {
+    const ve = getCaracasOffsetFallbackDate(date);
+    const h24 = ve.getUTCHours();
+    const min = String(ve.getUTCMinutes()).padStart(2, '0');
+    const suffix = h24 >= 12 ? 'p. m.' : 'a. m.';
+    const h12 = String(h24 % 12 || 12).padStart(2, '0');
+    return `${h12}:${min} ${suffix}`;
+  }
+}
+
+export function formatSchoolWallTime12h(timeStr?: string | null): string {
+  const raw = String(timeStr || '').trim();
+  const match = raw.match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?/);
+  if (!match) return raw;
+  const h24 = Number(match[1]);
+  const m = Number(match[2]);
+  if (!Number.isFinite(h24) || !Number.isFinite(m) || h24 < 0 || h24 > 23 || m < 0 || m > 59) {
+    return raw;
+  }
+  const hh = String(h24).padStart(2, '0');
+  const mm = String(m).padStart(2, '0');
+  const anchored = new Date(`2026-01-01T${hh}:${mm}:00-04:00`);
+  if (!Number.isNaN(anchored.getTime())) {
+    try {
+      return anchored.toLocaleTimeString('es-VE', {
+        timeZone: SCHOOL_TIMEZONE,
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: true,
+      });
+    } catch {
+      // Fallback abajo
+    }
+  }
+  const suffix = h24 >= 12 ? 'p. m.' : 'a. m.';
+  const h12 = String(h24 % 12 || 12).padStart(2, '0');
+  return `${h12}:${mm} ${suffix}`;
+}
+
+export function formatSchoolTimeRange12h(rangeStr?: string | null): string {
+  const raw = String(rangeStr || '').trim();
+  if (!raw) return '';
+  const parts = raw.split(/\s*[-–—]\s*/);
+  if (parts.length === 2) {
+    return `${formatSchoolWallTime12h(parts[0])} - ${formatSchoolWallTime12h(parts[1])}`;
+  }
+  return formatSchoolWallTime12h(raw);
+}
+
+export function getLocalNowTimeHHMMSS(): string {
+  const now = new Date();
+  try {
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: SCHOOL_TIMEZONE,
       hour: '2-digit',
       minute: '2-digit',
       second: '2-digit',
       hour12: false,
-    }).format(new Date());
-    return formatted.slice(0, 8);
+      hourCycle: 'h23',
+    }).formatToParts(now);
+    let hour = parts.find((p) => p.type === 'hour')?.value || '00';
+    if (hour === '24') hour = '00';
+    const minute = parts.find((p) => p.type === 'minute')?.value || '00';
+    const second = parts.find((p) => p.type === 'second')?.value || '00';
+    return `${hour.padStart(2, '0')}:${minute.padStart(2, '0')}:${second.padStart(2, '0')}`;
   } catch (_) {
-    const now = new Date();
-    return `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}:${String(now.getSeconds()).padStart(2, '0')}`;
+    const ve = getCaracasOffsetFallbackDate(now);
+    return `${String(ve.getUTCHours()).padStart(2, '0')}:${String(ve.getUTCMinutes()).padStart(2, '0')}:${String(ve.getUTCSeconds()).padStart(2, '0')}`;
   }
 }
 
 export function formatDateCaracas(isoDate: string): string {
   if (!isoDate) return '';
-  const date = new Date(isoDate);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(isoDate.trim())) {
+    return formatDateEs(isoDate.trim());
+  }
+  const date = new Date(normalizeIsoWithTimezone(isoDate));
   if (Number.isNaN(date.getTime())) return isoDate;
   try {
     return date.toLocaleDateString('es-VE', {
-      timeZone: 'America/Caracas',
+      timeZone: SCHOOL_TIMEZONE,
       year: 'numeric',
       month: '2-digit',
       day: '2-digit',
     });
   } catch {
-    return isoDate;
+    return formatDateEs(formatIsoToCaracasYmd(isoDate));
   }
 }
+

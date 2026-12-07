@@ -7,7 +7,7 @@ import type {
   LapsoBreakdownStats,
   ResumenAsistenciaConsolidado,
 } from '../types.ts';
-import { formatCedula, formatDateEs, formatTime, getLocalTodayDateString } from './utils.ts';
+import { formatCedula, formatDateCaracas, formatDateEs, formatTime, getLocalTodayDateString } from './utils.ts';
 
 interface InstitutionHeaderConfig {
   nombrePlantel?: string;
@@ -775,7 +775,7 @@ export function generateConsolidatedSummariesPDF(
     const anioNivel = r.nombreNivel ? `${r.anioLectivo} • ${r.nombreNivel}` : r.anioLectivo;
     const justifRep = (r.justificados || 0) + (r.reposoMedico || 0);
     const fechaComp = r.fechaCompactacion
-      ? formatDateEs(r.fechaCompactacion.slice(0, 10))
+      ? formatDateCaracas(r.fechaCompactacion)
       : '--';
 
     return [
