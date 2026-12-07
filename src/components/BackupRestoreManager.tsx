@@ -23,6 +23,7 @@ import {
   ChevronRight,
   HardDriveDownload,
   X,
+  Building2,
 } from 'lucide-react';
 import type { Usuario, BackupLog, TipoBackupLog, EstadoBackupLog, PaginationMeta } from '../types.ts';
 import {
@@ -62,6 +63,8 @@ export const BackupRestoreManager: React.FC<BackupRestoreManagerProps> = ({
     usuariosPersonal: number;
     logsAuditoria: number;
     logsBackups?: number;
+    nombreInstitucion?: string;
+    anoLectivo?: string;
   } | null>(null);
 
   const [loadingStats, setLoadingStats] = useState<boolean>(false);
@@ -266,9 +269,13 @@ export const BackupRestoreManager: React.FC<BackupRestoreManagerProps> = ({
         URL.revokeObjectURL(blobUrl);
       }
 
+      const instName =
+        backupData?.metadata?.nombreInstitucion || stats?.nombreInstitucion || '';
       setStatusMessage({
         type: 'success',
-        text: `Copia de seguridad oficial descargada con éxito (${filename}) y registrada en el historial.`,
+        text: `Copia de seguridad oficial descargada con éxito (${filename})${
+          instName ? ` para "${instName}"` : ''
+        } y registrada en el historial.`,
       });
       loadStats();
       if (activeSubTab === 'historial') {
@@ -354,7 +361,9 @@ export const BackupRestoreManager: React.FC<BackupRestoreManagerProps> = ({
       const result = await restoreDatabaseBackup(fileContent);
       setStatusMessage({
         type: 'success',
-        text: `Restauración exitosa: ${result.mensaje} (${result.tablasRestauradas} tablas sincronizadas).`,
+        text: `Restauración exitosa${
+          result.nombreInstitucion ? ` (${result.nombreInstitucion})` : ''
+        }: ${result.mensaje} (${result.tablasRestauradas} tablas sincronizadas).`,
       });
       setShowRestoreModal(false);
       setRestoreModalError(null);
@@ -529,7 +538,26 @@ export const BackupRestoreManager: React.FC<BackupRestoreManagerProps> = ({
           </div>
 
           {stats ? (
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+            <div className="space-y-3">
+              {(stats.nombreInstitucion || stats.anoLectivo) && (
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-indigo-50/70 dark:bg-indigo-950/30 border border-indigo-200/80 dark:border-indigo-900/60">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Building2 className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
+                    <span className="text-[11px] font-bold text-slate-600 dark:text-slate-300 shrink-0">
+                      Institución a respaldar:
+                    </span>
+                    <span className="text-xs font-black text-indigo-950 dark:text-indigo-200 truncate">
+                      {stats.nombreInstitucion || 'Sin nombre configurado'}
+                    </span>
+                  </div>
+                  {stats.anoLectivo && (
+                    <span className="text-[11px] font-mono font-bold text-indigo-700 dark:text-indigo-300 bg-white dark:bg-[#121212] px-2.5 py-0.5 rounded-md border border-indigo-200/70 dark:border-indigo-900 self-start sm:self-auto shrink-0">
+                      Año Lectivo: {stats.anoLectivo}
+                    </span>
+                  )}
+                </div>
+              )}
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
               <div className="bg-slate-50 dark:bg-[#181818] p-3 rounded-xl border border-slate-200/80 dark:border-[#27272A]">
                 <span className="text-[10px] font-bold uppercase text-slate-500 dark:text-zinc-400">Estudiantes</span>
                 <p className="font-mono text-lg font-black text-slate-900 dark:text-[#F4F4F5] mt-0.5">
@@ -601,6 +629,7 @@ export const BackupRestoreManager: React.FC<BackupRestoreManagerProps> = ({
                 <p className="font-mono text-lg font-black text-emerald-600 dark:text-emerald-400 mt-0.5">
                   {stats.logsBackups ?? 0}
                 </p>
+              </div>
               </div>
             </div>
           ) : (
@@ -781,6 +810,11 @@ export const BackupRestoreManager: React.FC<BackupRestoreManagerProps> = ({
                           </div>
                         </td>
                         <td className="py-3 px-3.5">
+                          {log.nombreInstitucion && (
+                            <div className="text-[11px] font-semibold text-indigo-700 dark:text-indigo-300 truncate max-w-[220px]" title={log.nombreInstitucion}>
+                              {log.nombreInstitucion}
+                            </div>
+                          )}
                           <div className="font-mono text-[11px] text-slate-700 dark:text-slate-300 truncate max-w-[220px]" title={log.archivoNombre || ''}>
                             {log.archivoNombre || '—'}
                           </div>
@@ -865,8 +899,13 @@ export const BackupRestoreManager: React.FC<BackupRestoreManagerProps> = ({
                       </span>
                     </div>
 
-                    {log.archivoNombre && (
+                    {(log.archivoNombre || log.nombreInstitucion) && (
                       <div className="text-[11px] font-mono text-slate-600 dark:text-slate-400 break-all bg-white dark:bg-[#121212] px-2.5 py-1.5 rounded-lg border border-slate-200/70 dark:border-[#27272A]">
+                        {log.nombreInstitucion && (
+                          <span className="block font-sans font-bold text-indigo-700 dark:text-indigo-300 mb-0.5">
+                            {log.nombreInstitucion}
+                          </span>
+                        )}
                         {log.archivoNombre}
                         {log.checksum && (
                           <span className="block text-[10px] text-emerald-600 dark:text-emerald-400 mt-0.5">
@@ -1100,6 +1139,22 @@ export const BackupRestoreManager: React.FC<BackupRestoreManagerProps> = ({
             </p>
 
             <div className="bg-slate-50 dark:bg-[#181818] p-3.5 rounded-2xl border border-slate-200 dark:border-[#27272A] font-mono text-[11px] space-y-1 text-slate-700 dark:text-slate-300">
+              <p className="font-sans font-bold text-indigo-700 dark:text-indigo-300">
+                • Institución:{' '}
+                {fileContent.metadata?.nombreInstitucion ||
+                  fileContent.data?.configuracionInstitucional?.find(
+                    (c: any) => c?.clave === 'nombre_institucion',
+                  )?.valor ||
+                  'Sin nombre configurado'}
+              </p>
+              <p>
+                • Año Lectivo:{' '}
+                {fileContent.metadata?.anoLectivo ||
+                  fileContent.data?.configuracionInstitucional?.find(
+                    (c: any) => c?.clave === 'ano_lectivo',
+                  )?.valor ||
+                  'No especificado'}
+              </p>
               <p>• Estudiantes: {fileContent.data?.estudiantes?.length || 0}</p>
               <p>• Asistencias: {fileContent.data?.asistencia?.length || 0}</p>
               <p>• Materias / Pensum: {fileContent.data?.materias?.length || 0}</p>

@@ -1228,6 +1228,8 @@ export const restoreBackupSchema = z.object({
       sistema: z.string().max(200).optional(),
       version: z.string().max(50).optional(),
       fechaGeneracion: z.string().max(100).optional(),
+      nombreInstitucion: z.string().max(300).optional(),
+      anoLectivo: z.string().max(100).optional(),
       checksumSha256: z
         .string()
         .trim()

@@ -646,6 +646,7 @@ export interface BackupLog {
   totalRegistros: number;
   checksum?: string | null;
   archivoNombre?: string | null;
+  nombreInstitucion?: string | null;
   descargableEnServidor?: boolean;
   detalleError?: string | null;
 }

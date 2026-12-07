@@ -232,11 +232,50 @@ function isMasterAdminUser(u: Pick<Usuario, 'nombre' | 'email' | 'cedula' | 'usu
   );
 }
 
+function deduplicateConfigEntries(rawList: unknown): ConfiguracionInstitucional[] {
+  if (!Array.isArray(rawList)) return [];
+  const byKey = new Map<string, ConfiguracionInstitucional>();
+  for (let idx = 0; idx < rawList.length; idx++) {
+    const item = rawList[idx] as Partial<ConfiguracionInstitucional> | null;
+    if (!item || typeof item !== 'object') continue;
+    const clave = String(item.clave || '').trim();
+    if (!clave || clave === 'lapso_activo') continue;
+    const candidate: ConfiguracionInstitucional = {
+      idConfig: Number(item.idConfig) || idx + 1,
+      clave,
+      valor: String(item.valor ?? '').trim(),
+      descripcion: item.descripcion != null ? String(item.descripcion) : null,
+      updatedAt:
+        item.updatedAt instanceof Date
+          ? item.updatedAt.toISOString()
+          : item.updatedAt
+          ? String(item.updatedAt)
+          : new Date().toISOString(),
+    };
+    const prev = byKey.get(clave);
+    if (!prev) {
+      byKey.set(clave, candidate);
+      continue;
+    }
+    const prevTime =
+      prev.updatedAt instanceof Date
+        ? prev.updatedAt.getTime()
+        : Date.parse(String(prev.updatedAt || '')) || 0;
+    const nextTime =
+      candidate.updatedAt instanceof Date
+        ? candidate.updatedAt.getTime()
+        : Date.parse(String(candidate.updatedAt || '')) || 0;
+    // Conservar la entrada más reciente (o de mayor idConfig en empate)
+    if (nextTime > prevTime || (nextTime === prevTime && candidate.idConfig >= prev.idConfig)) {
+      byKey.set(clave, candidate);
+    }
+  }
+  return Array.from(byKey.values()).sort((a, b) => a.idConfig - b.idConfig);
+}
+
 async function normalizeAndEnsureIntegrity(raw: Partial<DatabaseState>): Promise<DatabaseState> {
   const state: DatabaseState = {
-    configuracionInstitucional: Array.isArray(raw.configuracionInstitucional)
-      ? raw.configuracionInstitucional.filter((c) => c.clave !== 'lapso_activo')
-      : [],
+    configuracionInstitucional: deduplicateConfigEntries(raw.configuracionInstitucional),
     recesosInstitucionales: Array.isArray(raw.recesosInstitucionales) ? raw.recesosInstitucionales : [],
     salidasInstitucionales: Array.isArray(raw.salidasInstitucionales)
       ? raw.salidasInstitucionales.map((s, idx) => ({
@@ -391,6 +430,7 @@ async function normalizeAndEnsureIntegrity(raw: Partial<DatabaseState>): Promise
           totalRegistros: Math.max(0, Number(b.totalRegistros) || 0),
           checksum: b.checksum ? String(b.checksum) : null,
           archivoNombre: b.archivoNombre ? String(b.archivoNombre) : null,
+          nombreInstitucion: b.nombreInstitucion ? String(b.nombreInstitucion) : null,
           detalleError: b.detalleError ? String(b.detalleError) : null,
         }))
       : [],
@@ -489,14 +529,26 @@ async function normalizeAndEnsureIntegrity(raw: Partial<DatabaseState>): Promise
     };
   }
 
-  // Garantizar configuración institucional básica si está vacía
-  if (state.configuracionInstitucional.length === 0) {
+  // Garantizar configuración institucional básica (año lectivo, nombre oficial y código DEA)
+  {
     const nowIso = new Date().toISOString();
-    state.configuracionInstitucional = [
-      { idConfig: 1, clave: 'ano_lectivo', valor: '2025 - 2026', descripcion: 'Año lectivo escolar', updatedAt: nowIso },
-      { idConfig: 2, clave: 'nombre_institucion', valor: 'Liceo Nacional Bolivariano Gran Mariscal de Ayacucho', descripcion: 'Nombre oficial del plantel', updatedAt: nowIso },
-      { idConfig: 3, clave: 'codigo_plantel', valor: 'S0424D0101', descripcion: 'Código DEA oficial', updatedAt: nowIso },
-    ];
+    const hasKey = (clave: string) =>
+      state.configuracionInstitucional.some((c) => c.clave === clave && String(c.valor || '').trim().length > 0);
+    if (!hasKey('ano_lectivo')) {
+      upsertConfigEntry(state, 'ano_lectivo', '2025 - 2026', 'Año lectivo escolar', nowIso);
+    }
+    if (!hasKey('nombre_institucion')) {
+      upsertConfigEntry(
+        state,
+        'nombre_institucion',
+        'Liceo Nacional Bolivariano Gran Mariscal de Ayacucho',
+        'Nombre oficial del plantel',
+        nowIso
+      );
+    }
+    if (!hasKey('codigo_plantel') && state.configuracionInstitucional.length <= 2) {
+      upsertConfigEntry(state, 'codigo_plantel', 'S0424D0101', 'Código DEA oficial', nowIso);
+    }
   }
 
   // Garantizar configuración inicial de los 3 lapsos escolares oficiales si está vacía
@@ -1328,19 +1380,30 @@ function upsertConfigEntry(
   db: DatabaseState,
   clave: string,
   valor: string,
-  descripcion?: string
+  descripcion?: string,
+  timestampIso?: string
 ): ConfiguracionInstitucional {
   const cleanKey = clave.trim();
-  const nowIso = new Date().toISOString();
-  const idx = db.configuracionInstitucional.findIndex((c) => c.clave === cleanKey);
-  if (idx !== -1) {
-    db.configuracionInstitucional[idx] = {
-      ...db.configuracionInstitucional[idx],
+  const nowIso = timestampIso || new Date().toISOString();
+  const matchingIndices: number[] = [];
+  db.configuracionInstitucional.forEach((c, idx) => {
+    if (c.clave === cleanKey) matchingIndices.push(idx);
+  });
+
+  if (matchingIndices.length > 0) {
+    const primaryIdx = matchingIndices[0];
+    const updated: ConfiguracionInstitucional = {
+      ...db.configuracionInstitucional[primaryIdx],
       valor: String(valor).trim(),
       ...(descripcion !== undefined ? { descripcion } : {}),
       updatedAt: nowIso,
     };
-    return db.configuracionInstitucional[idx];
+    db.configuracionInstitucional[primaryIdx] = updated;
+    if (matchingIndices.length > 1) {
+      const dropSet = new Set(matchingIndices.slice(1));
+      db.configuracionInstitucional = db.configuracionInstitucional.filter((_, idx) => !dropSet.has(idx));
+    }
+    return updated;
   }
   const created: ConfiguracionInstitucional = {
     idConfig: nextNumericId(db.configuracionInstitucional, (c) => c.idConfig),
@@ -6096,7 +6159,10 @@ export async function getAuditLogsPaginated(params: {
 
 export async function getDatabaseStats() {
   const db = await readDb();
+  const config = buildConfiguracionSummary(db);
   return {
+    nombreInstitucion: config.nombreInstitucion,
+    anoLectivo: config.anoLectivo,
     anosEscolares: db.anosEscolares.length,
     lapsosEscolares: db.lapsosEscolares.length,
     secciones: db.secciones.length,
@@ -6165,6 +6231,7 @@ interface BackupLogInput {
   totalRegistros: number;
   checksum?: string | null;
   archivoNombre?: string | null;
+  nombreInstitucion?: string | null;
   detalleError?: string | null;
 }
 
@@ -6186,6 +6253,7 @@ function appendBackupLogInMemory(db: DatabaseState, entry: BackupLogInput): Back
     totalRegistros: Math.max(0, Number(entry.totalRegistros) || 0),
     checksum: entry.checksum ?? null,
     archivoNombre: entry.archivoNombre ?? null,
+    nombreInstitucion: entry.nombreInstitucion ?? null,
     detalleError: entry.detalleError ?? null,
   };
   db.backupLogs.unshift(newLog);
@@ -6384,8 +6452,29 @@ export async function createFullDatabaseBackup(authorInfo?: {
     const nowIso = new Date().toISOString();
     const archivoSugerido = `backup_eduasist_${getLocalTodayDateString()}_${Date.now()}.json`;
 
+    const configSummary = buildConfiguracionSummary(db);
+    const cleanConfiguracion = deduplicateConfigEntries(db.configuracionInstitucional);
+    if (!cleanConfiguracion.some((c) => c.clave === 'ano_lectivo' && String(c.valor || '').trim())) {
+      cleanConfiguracion.push({
+        idConfig: nextNumericId(cleanConfiguracion, (c) => c.idConfig),
+        clave: 'ano_lectivo',
+        valor: configSummary.anoLectivo,
+        descripcion: 'Año lectivo escolar vigente',
+        updatedAt: nowIso,
+      });
+    }
+    if (!cleanConfiguracion.some((c) => c.clave === 'nombre_institucion' && String(c.valor || '').trim())) {
+      cleanConfiguracion.push({
+        idConfig: nextNumericId(cleanConfiguracion, (c) => c.idConfig),
+        clave: 'nombre_institucion',
+        valor: configSummary.nombreInstitucion,
+        descripcion: 'Nombre oficial del plantel',
+        updatedAt: nowIso,
+      });
+    }
+
     const data = structuredClone({
-      configuracionInstitucional: db.configuracionInstitucional,
+      configuracionInstitucional: cleanConfiguracion,
       recesosInstitucionales: db.recesosInstitucionales,
       salidasInstitucionales: db.salidasInstitucionales,
       lapsosEscolares: db.lapsosEscolares,
@@ -6441,6 +6530,8 @@ export async function createFullDatabaseBackup(authorInfo?: {
         version: '1.1.0',
         fechaGeneracion: nowIso,
         archivoSugerido,
+        nombreInstitucion: configSummary.nombreInstitucion,
+        anoLectivo: configSummary.anoLectivo,
         generadoPor: {
           id: authorInfo?.id,
           email: authorInfo?.email || 'director@eduasist.edu',
@@ -6502,6 +6593,7 @@ export async function createFullDatabaseBackup(authorInfo?: {
       totalRegistros,
       checksum: checksumSha256,
       archivoNombre: archivoSugerido,
+      nombreInstitucion: configSummary.nombreInstitucion,
     });
 
     appendAuditLogInMemory(db, {
@@ -6516,6 +6608,8 @@ export async function createFullDatabaseBackup(authorInfo?: {
       detalles: {
         backupLogId: backupLogEntry.id,
         archivoNombre: archivoSugerido,
+        nombreInstitucion: configSummary.nombreInstitucion,
+        anoLectivo: configSummary.anoLectivo,
         tamanoBytes,
         totalRegistros,
         checksumSha256,
@@ -6585,8 +6679,44 @@ export async function restoreFullDatabaseBackup(
       }
     }
 
+    const rawBackupConfigList = deduplicateConfigEntries(backupData.configuracionInstitucional);
+    const hasBackupNombre = rawBackupConfigList.some(
+      (c) => c.clave === 'nombre_institucion' && String(c.valor || '').trim().length > 0
+    );
+    const hasBackupAno = rawBackupConfigList.some(
+      (c) => c.clave === 'ano_lectivo' && String(c.valor || '').trim().length > 0
+    );
+    const metadataNombreInstitucion =
+      typeof backupPayload.metadata?.nombreInstitucion === 'string'
+        ? backupPayload.metadata.nombreInstitucion.trim()
+        : '';
+    const metadataAnoLectivo =
+      typeof backupPayload.metadata?.anoLectivo === 'string'
+        ? backupPayload.metadata.anoLectivo.trim()
+        : '';
+
+    if (!hasBackupNombre && metadataNombreInstitucion) {
+      rawBackupConfigList.push({
+        idConfig: nextNumericId(rawBackupConfigList, (c) => c.idConfig),
+        clave: 'nombre_institucion',
+        valor: metadataNombreInstitucion,
+        descripcion: 'Nombre oficial del plantel',
+        updatedAt: new Date().toISOString(),
+      });
+    }
+    if (!hasBackupAno && metadataAnoLectivo) {
+      rawBackupConfigList.push({
+        idConfig: nextNumericId(rawBackupConfigList, (c) => c.idConfig),
+        clave: 'ano_lectivo',
+        valor: metadataAnoLectivo,
+        descripcion: 'Año lectivo escolar vigente',
+        updatedAt: new Date().toISOString(),
+      });
+    }
+
     const normalized = await normalizeAndEnsureIntegrity({
       ...backupData,
+      configuracionInstitucional: rawBackupConfigList,
       auditLogs: Array.isArray(backupData.auditLogs) ? backupData.auditLogs : db.auditLogs,
       backupLogs: Array.from(mergedBackupLogsMap.values()).slice(0, 500),
       pushSubscriptions: Array.isArray(backupData.pushSubscriptions)
@@ -6658,6 +6788,7 @@ export async function restoreFullDatabaseBackup(
 
     Object.assign(db, normalized);
 
+    const restoredConfig = buildConfiguracionSummary(db);
     const tablasRestauradas = Object.keys(backupPayload.data).length;
     appendAuditLogInMemory(db, {
       idUsuario: operatorContext?.id ?? operatingDirector?.id ?? null,
@@ -6670,6 +6801,8 @@ export async function restoreFullDatabaseBackup(
       idEntidad: 'full_restore',
       detalles: {
         tablasRestauradas,
+        nombreInstitucion: restoredConfig.nombreInstitucion,
+        anoLectivo: restoredConfig.anoLectivo,
         checksumSha256: expectedChecksum,
         directorPreservado: operatingDirector?.email || null,
       },
@@ -6679,6 +6812,8 @@ export async function restoreFullDatabaseBackup(
       success: true,
       mensaje: 'Base de datos restaurada correctamente desde la copia de seguridad verificada.',
       tablasRestauradas,
+      nombreInstitucion: restoredConfig.nombreInstitucion,
+      anoLectivo: restoredConfig.anoLectivo,
     };
   });
 }

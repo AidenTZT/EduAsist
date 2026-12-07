@@ -948,6 +948,8 @@ export async function fetchSuggestedSlots(data: {
 // -------------------------------------------------------------
 export async function fetchBackupStats() {
   return apiFetch<{
+    nombreInstitucion?: string;
+    anoLectivo?: string;
     anosEscolares: number;
     secciones: number;
     materias: number;
@@ -1039,6 +1041,8 @@ export async function restoreDatabaseBackup(backupData: any): Promise<{
   success: boolean;
   mensaje: string;
   tablasRestauradas: number;
+  nombreInstitucion?: string;
+  anoLectivo?: string;
 }> {
   return apiFetch('/backup/restore', {
     method: 'POST',
