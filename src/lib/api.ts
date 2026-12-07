@@ -1059,7 +1059,7 @@ export async function resetDatabaseToMaster(): Promise<{
 // -------------------------------------------------------------
 // 8. NOTIFICACIONES WEB PUSH EN TIEMPO REAL
 // -------------------------------------------------------------
-export async function fetchVapidPublicKey(): Promise<{ publicKey: string }> {
+export async function fetchVapidPublicKey(): Promise<{ publicKey: string; fingerprint?: string }> {
   return apiFetch('/push/vapid-public-key');
 }
 
@@ -1067,6 +1067,9 @@ export async function fetchPushStatus(endpoint?: string): Promise<{
   activeDevices: number;
   currentEndpointActive?: boolean;
   otherAccountsOnEndpoint?: number;
+  vapidMismatchDetected?: boolean;
+  vapidKeyHash?: string | null;
+  lastAuthFailureAt?: string | null;
 }> {
   return apiFetch(`/push/status${buildQuery({ endpoint })}`);
 }
@@ -1078,6 +1081,21 @@ export async function subscribeToPushNotifications(subscription: {
   return apiFetch('/push/subscribe', {
     method: 'POST',
     body: JSON.stringify(subscription),
+  });
+}
+
+export async function rotatePushSubscription(payload: {
+  oldEndpoint: string;
+  oldKeys: { p256dh: string; auth: string };
+  newSubscription: {
+    endpoint: string;
+    keys: { p256dh: string; auth: string };
+  };
+}): Promise<{ success: boolean; idSubscription?: number }> {
+  return apiFetch('/push/rotate', {
+    method: 'POST',
+    headers: { 'X-Requested-With': 'EduAsist-Client' },
+    body: JSON.stringify(payload),
   });
 }
 

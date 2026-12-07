@@ -90,6 +90,8 @@ import {
 import type { EstadoAsistencia, RolUsuario } from '../types.ts';
 import {
   getVapidPublicKey,
+  getVapidPublicKeyFingerprint,
+  warnProductionPushPersistenceConfig,
   dispatchAttendancePushNotificationsDirect,
   buildAttendanceNotificationDetails,
   dispatchHoraLibrePushNotificationsDirect,
@@ -102,11 +104,12 @@ import {
   triggerMilestonePush,
   enqueueManualMilestonePush,
   startInstitutionalMilestoneScheduler,
+  maybeTriggerMilestoneCheckFromTraffic,
   recordSalidaInboxNotifications,
   executeSalidaPushNotification,
 } from './scheduleNotifier.ts';
 
-export { startInstitutionalMilestoneScheduler };
+export { startInstitutionalMilestoneScheduler, warnProductionPushPersistenceConfig };
 
 export const apiRouter = express.Router();
 export const schoolApp = express();
@@ -140,6 +143,10 @@ schoolApp.use((err: any, _req: Request, res: Response, next: express.NextFunctio
     return;
   }
   next(err);
+});
+schoolApp.use((_req, _res, next) => {
+  maybeTriggerMilestoneCheckFromTraffic();
+  next();
 });
 schoolApp.use(apiRouter);
 
@@ -3559,8 +3566,11 @@ apiRouter.post(
 // ---------------------------------------------------------------------------
 apiRouter.get('/push/vapid-public-key', async (_req: Request, res: Response) => {
   try {
-    const publicKey = await getVapidPublicKey();
-    res.json({ publicKey });
+    const [publicKey, fingerprint] = await Promise.all([
+      getVapidPublicKey(),
+      getVapidPublicKeyFingerprint(),
+    ]);
+    res.json({ publicKey, fingerprint });
   } catch (error: any) {
     console.error('Error getting VAPID public key:', error);
     res.status(500).json({ error: 'No se pudo obtener la clave pública VAPID.' });
@@ -3573,12 +3583,17 @@ apiRouter.get('/push/status', requireAuth, async (req: Request, res: Response) =
       activeDevices: 0,
       currentEndpointActive: false,
       otherAccountsOnEndpoint: 0,
+      vapidMismatchDetected: false,
+      vapidKeyHash: null,
+      lastAuthFailureAt: null,
     });
   }
   const rawEndpoint = typeof req.query.endpoint === 'string' ? req.query.endpoint.trim() : '';
+  const activeVapidHash = await getVapidPublicKeyFingerprint().catch(() => null);
   const status = await db.getPushSubscriptionStatusForRep(
     req.representante.idRepresentante,
-    rawEndpoint || undefined
+    rawEndpoint || undefined,
+    activeVapidHash
   );
   res.json(status);
 });
@@ -3594,12 +3609,14 @@ apiRouter.post(
       });
     }
     try {
+      const vapidKeyHash = await getVapidPublicKeyFingerprint().catch(() => null);
       const sub = await db.upsertPushSubscription({
         idRepresentante: req.representante.idRepresentante,
         endpoint: req.body.endpoint,
         p256dh: req.body.keys.p256dh,
         auth: req.body.keys.auth,
         userAgent: req.headers['user-agent'] || null,
+        vapidKeyHash,
       });
       await db.logAuditEvent({
         ...getAuditAuthorFromReq(req),
@@ -3630,6 +3647,7 @@ apiRouter.post(
         }
       }
 
+      const vapidKeyHash = await getVapidPublicKeyFingerprint().catch(() => null);
       const { oldEndpoint, oldKeys, newSubscription } = req.body;
       const result = await db.rotatePushSubscriptionByPreviousKeys({
         oldEndpoint,
@@ -3640,6 +3658,7 @@ apiRouter.post(
         newAuth: newSubscription.keys.auth,
         userAgent: req.headers['user-agent'] || null,
         expectedRepId,
+        vapidKeyHash,
       });
 
       if (!result.rotated) {

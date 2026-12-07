@@ -94,6 +94,18 @@ export interface PushSubscriptionRecord {
   activa: boolean;
   createdAt: string;
   lastUsed?: string | null;
+  vapidKeyHash?: string | null;
+  lastAuthFailureAt?: string | null;
+}
+
+export interface PushRotationHistoryRecord {
+  endpoint: string;
+  p256dhHash: string;
+  authHash: string;
+  idRepresentante: number;
+  userAgent?: string | null;
+  reason: 'expired_410' | 'rotated';
+  recordedAt: string;
 }
 
 export interface DatabaseState {
@@ -113,6 +125,7 @@ export interface DatabaseState {
   users: StoredUser[];
   auditLogs: AuditLog[];
   pushSubscriptions: PushSubscriptionRecord[];
+  pushRotationHistory?: PushRotationHistoryRecord[];
   milestoneDispatches: MilestoneDispatchRecord[];
   diasNoLaborables: DiaNoLaborable[];
   notificacionesRepresentante: NotificacionRepresentante[];
@@ -296,7 +309,22 @@ async function normalizeAndEnsureIntegrity(raw: Partial<DatabaseState>): Promise
     horarios: Array.isArray(raw.horarios) ? raw.horarios : [],
     users: Array.isArray(raw.users) ? (raw.users as StoredUser[]) : [],
     auditLogs: Array.isArray(raw.auditLogs) ? raw.auditLogs : [],
-    pushSubscriptions: Array.isArray(raw.pushSubscriptions) ? raw.pushSubscriptions : [],
+    pushSubscriptions: Array.isArray(raw.pushSubscriptions)
+      ? raw.pushSubscriptions.map((p) => ({
+          ...p,
+          vapidKeyHash: p.vapidKeyHash ?? null,
+          lastAuthFailureAt: p.lastAuthFailureAt ?? null,
+        }))
+      : [],
+    pushRotationHistory: Array.isArray(raw.pushRotationHistory)
+      ? raw.pushRotationHistory
+          .filter((h) => {
+            if (!h || typeof h.endpoint !== 'string' || !h.p256dhHash || !h.authHash) return false;
+            const recordedMs = Date.parse(h.recordedAt || '');
+            return !Number.isNaN(recordedMs) && Date.now() - recordedMs <= 30 * 86_400_000;
+          })
+          .slice(0, 500)
+      : [],
     milestoneDispatches: Array.isArray(raw.milestoneDispatches) ? raw.milestoneDispatches : [],
     diasNoLaborables: Array.isArray(raw.diasNoLaborables)
       ? raw.diasNoLaborables.map((d, idx) => ({
@@ -6524,6 +6552,9 @@ export async function restoreFullDatabaseBackup(
       pushSubscriptions: Array.isArray(backupData.pushSubscriptions)
         ? backupData.pushSubscriptions.filter((p: any) => restoredRepIds.has(Number(p.idRepresentante)))
         : db.pushSubscriptions.filter((p) => restoredRepIds.has(p.idRepresentante)),
+      pushRotationHistory: Array.isArray(backupData.pushRotationHistory)
+        ? backupData.pushRotationHistory.filter((h: any) => restoredRepIds.has(Number(h.idRepresentante)))
+        : [],
       milestoneDispatches: Array.isArray(backupData.milestoneDispatches)
         ? backupData.milestoneDispatches
         : db.milestoneDispatches,
@@ -6628,6 +6659,7 @@ export async function resetDatabaseToMasterSeed() {
     db.estudiantes = [];
     db.representantes = [];
     db.pushSubscriptions = [];
+    db.pushRotationHistory = [];
     db.notificacionesRepresentante = [];
     db.users = [
       {
@@ -6657,26 +6689,81 @@ export async function resetDatabaseToMasterSeed() {
 // ---------------------------------------------------------------------------
 // 9. SUSCRIPCIONES WEB PUSH
 // ---------------------------------------------------------------------------
+const MAX_PUSH_ROTATION_HISTORY = 500;
+const PUSH_ROTATION_HISTORY_TTL_MS = 30 * 86_400_000;
+
+function sha256Hex(val: string): string {
+  return crypto.createHash('sha256').update(String(val || ''), 'utf8').digest('hex');
+}
+
+function recordPushRotationHistoryInMemory(
+  db: DatabaseState,
+  records: PushSubscriptionRecord[],
+  reason: 'expired_410' | 'rotated'
+): void {
+  if (!records.length) return;
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  const cutoffMs = nowMs - PUSH_ROTATION_HISTORY_TTL_MS;
+
+  const existing = (db.pushRotationHistory || []).filter((h) => {
+    const t = Date.parse(h.recordedAt || '');
+    return !Number.isNaN(t) && t >= cutoffMs;
+  });
+
+  const existingMap = new Map<string, PushRotationHistoryRecord>();
+  for (const item of existing) {
+    existingMap.set(`${item.idRepresentante}::${item.endpoint}`, item);
+  }
+
+  for (const sub of records) {
+    if (!sub.endpoint || !sub.p256dh || !sub.auth) continue;
+    const key = `${sub.idRepresentante}::${sub.endpoint}`;
+    existingMap.delete(key);
+    existingMap.set(key, {
+      endpoint: sub.endpoint,
+      p256dhHash: sha256Hex(sub.p256dh),
+      authHash: sha256Hex(sub.auth),
+      idRepresentante: Number(sub.idRepresentante),
+      userAgent: sub.userAgent || null,
+      reason,
+      recordedAt: nowIso,
+    });
+  }
+
+  const ordered = Array.from(existingMap.values()).sort((a, b) =>
+    b.recordedAt.localeCompare(a.recordedAt)
+  );
+  db.pushRotationHistory = ordered.slice(0, MAX_PUSH_ROTATION_HISTORY);
+}
+
 export async function upsertPushSubscription(params: {
   idRepresentante: number;
   endpoint: string;
   p256dh: string;
   auth: string;
   userAgent?: string | null;
+  vapidKeyHash?: string | null;
 }): Promise<PushSubscriptionRecord> {
   return withWriteLock((db) => {
     const repId = Number(params.idRepresentante);
     const nowIso = new Date().toISOString();
+    const resolvedVapidHash = params.vapidKeyHash ?? null;
+
     // Si existen otras cuentas compartiendo el mismo endpoint físico, sincronizar llaves vigentes sin robar su idRepresentante
     for (let i = 0; i < db.pushSubscriptions.length; i++) {
       const existing = db.pushSubscriptions[i];
       if (existing.endpoint === params.endpoint && existing.idRepresentante !== repId) {
-        if (existing.p256dh !== params.p256dh || existing.auth !== params.auth) {
+        const keysChanged = existing.p256dh !== params.p256dh || existing.auth !== params.auth;
+        const hashChanged = resolvedVapidHash && existing.vapidKeyHash !== resolvedVapidHash;
+        if (keysChanged || hashChanged || existing.lastAuthFailureAt) {
           db.pushSubscriptions[i] = {
             ...existing,
             p256dh: params.p256dh,
             auth: params.auth,
             userAgent: params.userAgent || existing.userAgent || null,
+            vapidKeyHash: resolvedVapidHash ?? existing.vapidKeyHash ?? null,
+            lastAuthFailureAt: null,
           };
         }
       }
@@ -6693,6 +6780,8 @@ export async function upsertPushSubscription(params: {
         userAgent: params.userAgent || null,
         activa: true,
         lastUsed: nowIso,
+        vapidKeyHash: resolvedVapidHash ?? db.pushSubscriptions[idx].vapidKeyHash ?? null,
+        lastAuthFailureAt: null,
       };
       return db.pushSubscriptions[idx];
     }
@@ -6706,6 +6795,8 @@ export async function upsertPushSubscription(params: {
       activa: true,
       createdAt: nowIso,
       lastUsed: nowIso,
+      vapidKeyHash: resolvedVapidHash,
+      lastAuthFailureAt: null,
     };
     db.pushSubscriptions.push(created);
     return created;
@@ -6740,11 +6831,15 @@ export async function countActiveSubscriptionsForEndpoint(
 
 export async function getPushSubscriptionStatusForRep(
   idRepresentante: number,
-  endpoint?: string | null
+  endpoint?: string | null,
+  activeVapidKeyHash?: string | null
 ): Promise<{
   activeDevices: number;
   currentEndpointActive: boolean;
   otherAccountsOnEndpoint: number;
+  vapidMismatchDetected: boolean;
+  vapidKeyHash: string | null;
+  lastAuthFailureAt: string | null;
 }> {
   const db = await readDb();
   const repId = Number(idRepresentante);
@@ -6763,6 +6858,15 @@ export async function getPushSubscriptionStatusForRep(
           .map((s) => s.idRepresentante)
       ).size
     : 0;
+
+  const hasAuthFailure = Boolean(matchingActiveSub?.lastAuthFailureAt);
+  const hasKeyHashMismatch = Boolean(
+    matchingActiveSub &&
+      activeVapidKeyHash &&
+      matchingActiveSub.vapidKeyHash &&
+      matchingActiveSub.vapidKeyHash !== activeVapidKeyHash
+  );
+  const vapidMismatchDetected = Boolean(hasAuthFailure || hasKeyHashMismatch);
 
   // Refresco ligero de lastUsed (como máximo una escritura cada 24h por dispositivo activo)
   if (matchingActiveSub) {
@@ -6785,6 +6889,9 @@ export async function getPushSubscriptionStatusForRep(
     activeDevices: activeForRep.length,
     currentEndpointActive,
     otherAccountsOnEndpoint,
+    vapidMismatchDetected,
+    vapidKeyHash: activeVapidKeyHash || null,
+    lastAuthFailureAt: matchingActiveSub?.lastAuthFailureAt ?? null,
   };
 }
 
@@ -6811,6 +6918,7 @@ export async function rotatePushSubscriptionByPreviousKeys(params: {
   newAuth: string;
   userAgent?: string | null;
   expectedRepId?: number;
+  vapidKeyHash?: string | null;
 }): Promise<{ rotated: boolean; idRepresentante?: number; idSubscription?: number; rotatedCount?: number }> {
   return withWriteLock((db) => {
     const activeRepIds = new Set(
@@ -6825,53 +6933,137 @@ export async function rotatePushSubscriptionByPreviousKeys(params: {
         timingSafeEqualStr(s.auth, params.oldAuth)
     );
 
-    if (matchingRecords.length === 0) {
+    const nowIso = new Date().toISOString();
+
+    if (matchingRecords.length > 0) {
+      // Guardar el endpoint anterior en el historial de rotación por si otros clientes/pestañas reintentan
+      recordPushRotationHistoryInMemory(db, matchingRecords, 'rotated');
+
+      // Si hay sesión de representante autenticada y existen registros que coinciden en llaves previas,
+      // priorizamos el registro del representante autenticado pero mantenemos actualizados los demás del mismo dispositivo físico.
+      const primaryRecord =
+        params.expectedRepId !== undefined
+          ? matchingRecords.find((r) => r.idRepresentante === Number(params.expectedRepId)) ||
+            matchingRecords[0]
+          : matchingRecords[0];
+
+      const rotatedIds = new Set(matchingRecords.map((r) => r.idSubscription));
+      const rotatedRepIds = new Set(matchingRecords.map((r) => r.idRepresentante));
+
+      // Evitar duplicados (idRepresentante, newEndpoint) si ya existía otra entrada para ese nuevo endpoint
+      db.pushSubscriptions = db.pushSubscriptions.filter(
+        (s) =>
+          rotatedIds.has(s.idSubscription) ||
+          !(s.endpoint === params.newEndpoint && rotatedRepIds.has(s.idRepresentante))
+      );
+
+      let rotatedCount = 0;
+      for (let i = 0; i < db.pushSubscriptions.length; i++) {
+        const s = db.pushSubscriptions[i];
+        if (!rotatedIds.has(s.idSubscription)) continue;
+        db.pushSubscriptions[i] = {
+          ...s,
+          endpoint: params.newEndpoint,
+          p256dh: params.newP256dh,
+          auth: params.newAuth,
+          userAgent: params.userAgent || s.userAgent || null,
+          activa: true,
+          lastUsed: nowIso,
+          vapidKeyHash: params.vapidKeyHash ?? s.vapidKeyHash ?? null,
+          lastAuthFailureAt: null,
+        };
+        rotatedCount += 1;
+      }
+
+      if (rotatedCount === 0) {
+        return { rotated: false };
+      }
+
+      return {
+        rotated: true,
+        idRepresentante: primaryRecord.idRepresentante,
+        idSubscription: primaryRecord.idSubscription,
+        rotatedCount,
+      };
+    }
+
+    // Respaldo ante condición de carrera 410 Gone: validar contra historial reciente de endpoints expirados/rotados
+    const cutoffMs = Date.now() - PUSH_ROTATION_HISTORY_TTL_MS;
+    const oldP256dhHash = sha256Hex(params.oldP256dh);
+    const oldAuthHash = sha256Hex(params.oldAuth);
+
+    const historyMatches = (db.pushRotationHistory || []).filter((h) => {
+      if (h.endpoint !== params.oldEndpoint) return false;
+      if (!activeRepIds.has(h.idRepresentante)) return false;
+      const recordedMs = Date.parse(h.recordedAt || '');
+      if (Number.isNaN(recordedMs) || recordedMs < cutoffMs) return false;
+      return (
+        timingSafeEqualStr(h.p256dhHash, oldP256dhHash) &&
+        timingSafeEqualStr(h.authHash, oldAuthHash)
+      );
+    });
+
+    if (historyMatches.length === 0) {
       return { rotated: false };
     }
 
-    // Si hay sesión de representante autenticada y existen registros que coinciden en llaves previas,
-    // priorizamos el registro del representante autenticado pero mantenemos actualizados los demás del mismo dispositivo físico.
-    const primaryRecord =
+    const primaryHistory =
       params.expectedRepId !== undefined
-        ? matchingRecords.find((r) => r.idRepresentante === Number(params.expectedRepId)) ||
-          matchingRecords[0]
-        : matchingRecords[0];
+        ? historyMatches.find((h) => h.idRepresentante === Number(params.expectedRepId)) ||
+          historyMatches[0]
+        : historyMatches[0];
 
-    const rotatedIds = new Set(matchingRecords.map((r) => r.idSubscription));
-    const rotatedRepIds = new Set(matchingRecords.map((r) => r.idRepresentante));
-    const nowIso = new Date().toISOString();
-
-    // Evitar duplicados (idRepresentante, newEndpoint) si ya existía otra entrada para ese nuevo endpoint
-    db.pushSubscriptions = db.pushSubscriptions.filter(
-      (s) =>
-        rotatedIds.has(s.idSubscription) ||
-        !(s.endpoint === params.newEndpoint && rotatedRepIds.has(s.idRepresentante))
-    );
-
+    let primaryIdSubscription: number | undefined;
     let rotatedCount = 0;
-    for (let i = 0; i < db.pushSubscriptions.length; i++) {
-      const s = db.pushSubscriptions[i];
-      if (!rotatedIds.has(s.idSubscription)) continue;
-      db.pushSubscriptions[i] = {
-        ...s,
-        endpoint: params.newEndpoint,
-        p256dh: params.newP256dh,
-        auth: params.newAuth,
-        userAgent: params.userAgent || s.userAgent || null,
-        activa: true,
-        lastUsed: nowIso,
-      };
+    const seenReps = new Set<number>();
+
+    for (const h of historyMatches) {
+      if (seenReps.has(h.idRepresentante)) continue;
+      seenReps.add(h.idRepresentante);
+
+      const existingIdx = db.pushSubscriptions.findIndex(
+        (s) => s.endpoint === params.newEndpoint && s.idRepresentante === h.idRepresentante
+      );
+      if (existingIdx !== -1) {
+        db.pushSubscriptions[existingIdx] = {
+          ...db.pushSubscriptions[existingIdx],
+          p256dh: params.newP256dh,
+          auth: params.newAuth,
+          userAgent: params.userAgent || db.pushSubscriptions[existingIdx].userAgent || h.userAgent || null,
+          activa: true,
+          lastUsed: nowIso,
+          vapidKeyHash: params.vapidKeyHash ?? db.pushSubscriptions[existingIdx].vapidKeyHash ?? null,
+          lastAuthFailureAt: null,
+        };
+        if (h.idRepresentante === primaryHistory.idRepresentante) {
+          primaryIdSubscription = db.pushSubscriptions[existingIdx].idSubscription;
+        }
+      } else {
+        const created: PushSubscriptionRecord = {
+          idSubscription: nextNumericId(db.pushSubscriptions, (s) => s.idSubscription),
+          idRepresentante: h.idRepresentante,
+          endpoint: params.newEndpoint,
+          p256dh: params.newP256dh,
+          auth: params.newAuth,
+          userAgent: params.userAgent || h.userAgent || null,
+          activa: true,
+          createdAt: nowIso,
+          lastUsed: nowIso,
+          vapidKeyHash: params.vapidKeyHash ?? null,
+          lastAuthFailureAt: null,
+        };
+        db.pushSubscriptions.push(created);
+        if (h.idRepresentante === primaryHistory.idRepresentante) {
+          primaryIdSubscription = created.idSubscription;
+        }
+      }
       rotatedCount += 1;
     }
 
-    if (rotatedCount === 0) {
-      return { rotated: false };
-    }
-
     return {
-      rotated: true,
-      idRepresentante: primaryRecord.idRepresentante,
-      idSubscription: primaryRecord.idSubscription,
+      rotated: rotatedCount > 0,
+      idRepresentante: primaryHistory.idRepresentante,
+      idSubscription: primaryIdSubscription,
       rotatedCount,
     };
   });
@@ -6896,27 +7088,41 @@ export async function markPushSubscriptionsUsed(endpoints: string[]): Promise<vo
 export async function finalizePushDispatchBatch(params: {
   expiredEndpoints?: string[];
   succeededEndpoints?: string[];
+  authFailedEndpoints?: string[];
+  vapidKeyHash?: string | null;
   auditEntry?: AuditLogInput | null;
 }): Promise<void> {
   const expiredSet = new Set(params.expiredEndpoints || []);
   const succeededSet = new Set(params.succeededEndpoints || []);
+  const authFailedSet = new Set(params.authFailedEndpoints || []);
   const hasExpired = expiredSet.size > 0;
   const hasSucceeded = succeededSet.size > 0;
+  const hasAuthFailed = authFailedSet.size > 0;
   const hasAudit = Boolean(params.auditEntry);
 
-  if (!hasExpired && !hasSucceeded && !hasAudit) return;
+  if (!hasExpired && !hasSucceeded && !hasAuthFailed && !hasAudit) return;
 
   const nowIso = new Date().toISOString();
   await withWriteLock((db) => {
     if (hasExpired) {
+      const removedSubs = db.pushSubscriptions.filter((s) => expiredSet.has(s.endpoint));
+      recordPushRotationHistoryInMemory(db, removedSubs, 'expired_410');
       db.pushSubscriptions = db.pushSubscriptions.filter((s) => !expiredSet.has(s.endpoint));
     }
-    if (hasSucceeded) {
+    if (hasSucceeded || hasAuthFailed) {
       for (let i = 0; i < db.pushSubscriptions.length; i++) {
-        if (succeededSet.has(db.pushSubscriptions[i].endpoint)) {
+        const current = db.pushSubscriptions[i];
+        if (succeededSet.has(current.endpoint)) {
           db.pushSubscriptions[i] = {
-            ...db.pushSubscriptions[i],
+            ...current,
             lastUsed: nowIso,
+            lastAuthFailureAt: null,
+            ...(params.vapidKeyHash ? { vapidKeyHash: params.vapidKeyHash } : {}),
+          };
+        } else if (authFailedSet.has(current.endpoint)) {
+          db.pushSubscriptions[i] = {
+            ...current,
+            lastAuthFailureAt: nowIso,
           };
         }
       }
@@ -7439,7 +7645,8 @@ export async function getMilestoneDispatches(
 // 10. BANDEJA DE NOTIFICACIONES PERSISTENTES PARA REPRESENTANTES
 // ---------------------------------------------------------------------------
 const MAX_NOTIFICATIONS_PER_REP = 100;
-const MAX_NOTIFICATIONS_GLOBAL = 6000;
+const MAX_NOTIFICATIONS_GLOBAL = 12000;
+const PROTECTED_RECENT_NOTIFS_PER_REP = 15;
 
 export interface NotificacionRepresentanteInput {
   idRepresentante: number;
@@ -7449,6 +7656,13 @@ export interface NotificacionRepresentanteInput {
   fechaEvento: string;
   horaEvento: string;
   metadata?: NotificacionRepresentante['metadata'];
+}
+
+function compareNotificacionesNewestFirst(
+  a: NotificacionRepresentante,
+  b: NotificacionRepresentante
+): number {
+  return b.createdAt.localeCompare(a.createdAt) || b.idNotificacion - a.idNotificacion;
 }
 
 function appendNotificacionesBatchInMemory(
@@ -7485,43 +7699,100 @@ function appendNotificacionesBatchInMemory(
   }
 
   if (createdList.length > 0) {
-    // Conservar máximo MAX_NOTIFICATIONS_PER_REP por representante y límite global acotado,
-    // priorizando siempre las notificaciones no leídas sobre las ya leídas.
+    // Conservar máximo MAX_NOTIFICATIONS_PER_REP por representante (ordenando más recientes primero)
+    // y garantizar un piso protegido de notificaciones recientes por cada representante activo antes de podar globalmente.
     const byRep = new Map<number, NotificacionRepresentante[]>();
     for (const n of db.notificacionesRepresentante) {
       const list = byRep.get(n.idRepresentante) || [];
       list.push(n);
       byRep.set(n.idRepresentante, list);
     }
-    const perRepTrimmed: NotificacionRepresentante[] = [];
-    for (const itemsForRep of byRep.values()) {
-      if (itemsForRep.length <= MAX_NOTIFICATIONS_PER_REP) {
-        perRepTrimmed.push(...itemsForRep);
-        continue;
+
+    const perRepTrimmedByRep = new Map<number, NotificacionRepresentante[]>();
+    let perRepTotal = 0;
+
+    for (const [repId, itemsForRep] of byRep.entries()) {
+      const sortedRep = [...itemsForRep].sort(compareNotificacionesNewestFirst);
+      let keptForRep: NotificacionRepresentante[];
+      if (sortedRep.length <= MAX_NOTIFICATIONS_PER_REP) {
+        keptForRep = sortedRep;
+      } else {
+        const unread = sortedRep.filter((n) => !n.leida);
+        const read = sortedRep.filter((n) => n.leida);
+        const keptUnread = unread.slice(0, MAX_NOTIFICATIONS_PER_REP);
+        const remaining = Math.max(0, MAX_NOTIFICATIONS_PER_REP - keptUnread.length);
+        keptForRep = [...keptUnread, ...read.slice(0, remaining)].sort(
+          compareNotificacionesNewestFirst
+        );
       }
-      const unread = itemsForRep.filter((n) => !n.leida);
-      const read = itemsForRep.filter((n) => n.leida);
-      const keptUnread = unread.slice(0, MAX_NOTIFICATIONS_PER_REP);
-      const remaining = Math.max(0, MAX_NOTIFICATIONS_PER_REP - keptUnread.length);
-      perRepTrimmed.push(...keptUnread, ...read.slice(0, remaining));
+      perRepTrimmedByRep.set(repId, keptForRep);
+      perRepTotal += keptForRep.length;
     }
 
-    if (perRepTrimmed.length > MAX_NOTIFICATIONS_GLOBAL) {
-      const allUnread = perRepTrimmed
-        .filter((n) => !n.leida)
-        .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.idNotificacion - a.idNotificacion);
-      const allRead = perRepTrimmed
-        .filter((n) => n.leida)
-        .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.idNotificacion - a.idNotificacion);
-      const keptUnread = allUnread.slice(0, MAX_NOTIFICATIONS_GLOBAL);
-      const remainingGlobal = Math.max(0, MAX_NOTIFICATIONS_GLOBAL - keptUnread.length);
-      db.notificacionesRepresentante = [...keptUnread, ...allRead.slice(0, remainingGlobal)].sort(
-        (a, b) => b.createdAt.localeCompare(a.createdAt) || b.idNotificacion - a.idNotificacion
-      );
+    if (perRepTotal > MAX_NOTIFICATIONS_GLOBAL) {
+      const protectedIds = new Set<number>();
+      const protectedList: NotificacionRepresentante[] = [];
+      const overflowUnread: NotificacionRepresentante[] = [];
+      const overflowRead: NotificacionRepresentante[] = [];
+
+      // Paso 1: Proteger las más recientes (priorizando no leídas) por cada representante activo
+      for (const [repId, repItems] of perRepTrimmedByRep.entries()) {
+        if (!activeRepIds.has(repId)) {
+          for (const item of repItems) {
+            if (item.leida) overflowRead.push(item);
+            else overflowUnread.push(item);
+          }
+          continue;
+        }
+        const unread = repItems.filter((n) => !n.leida);
+        const read = repItems.filter((n) => n.leida);
+        const floorItems = [
+          ...unread.slice(0, PROTECTED_RECENT_NOTIFS_PER_REP),
+          ...read.slice(0, Math.max(0, PROTECTED_RECENT_NOTIFS_PER_REP - unread.length)),
+        ];
+        for (const item of floorItems) {
+          protectedIds.add(item.idNotificacion);
+          protectedList.push(item);
+        }
+        for (const item of repItems) {
+          if (protectedIds.has(item.idNotificacion)) continue;
+          if (item.leida) overflowRead.push(item);
+          else overflowUnread.push(item);
+        }
+      }
+
+      if (protectedList.length >= MAX_NOTIFICATIONS_GLOBAL) {
+        const pUnread = protectedList.filter((n) => !n.leida).sort(compareNotificacionesNewestFirst);
+        const pRead = protectedList.filter((n) => n.leida).sort(compareNotificacionesNewestFirst);
+        const keptUnread = pUnread.slice(0, MAX_NOTIFICATIONS_GLOBAL);
+        const rem = Math.max(0, MAX_NOTIFICATIONS_GLOBAL - keptUnread.length);
+        db.notificacionesRepresentante = [...keptUnread, ...pRead.slice(0, rem)].sort(
+          compareNotificacionesNewestFirst
+        );
+      } else {
+        const remainingBudget = MAX_NOTIFICATIONS_GLOBAL - protectedList.length;
+        overflowUnread.sort(compareNotificacionesNewestFirst);
+        // Eviccionar primero las notificaciones leídas más antiguas
+        overflowRead.sort((a, b) => {
+          const aRef = a.leidaAt || a.createdAt;
+          const bRef = b.leidaAt || b.createdAt;
+          return bRef.localeCompare(aRef) || b.idNotificacion - a.idNotificacion;
+        });
+        const keptOverflowUnread = overflowUnread.slice(0, remainingBudget);
+        const remainingForRead = Math.max(0, remainingBudget - keptOverflowUnread.length);
+        const keptOverflowRead = overflowRead.slice(0, remainingForRead);
+        db.notificacionesRepresentante = [
+          ...protectedList,
+          ...keptOverflowUnread,
+          ...keptOverflowRead,
+        ].sort(compareNotificacionesNewestFirst);
+      }
     } else {
-      db.notificacionesRepresentante = perRepTrimmed.sort(
-        (a, b) => b.createdAt.localeCompare(a.createdAt) || b.idNotificacion - a.idNotificacion
-      );
+      const merged: NotificacionRepresentante[] = [];
+      for (const repItems of perRepTrimmedByRep.values()) {
+        merged.push(...repItems);
+      }
+      db.notificacionesRepresentante = merged.sort(compareNotificacionesNewestFirst);
     }
   }
 

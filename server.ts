@@ -8,6 +8,7 @@ import cookieParser from 'cookie-parser';
 import {
   schoolApp,
   startInstitutionalMilestoneScheduler,
+  warnProductionPushPersistenceConfig,
 } from './src/server/api.ts';
 import { isOriginAllowedForRequest } from './src/server/auth.ts';
 import { flushPendingAuditLogs } from './src/server/localDb.ts';
@@ -149,6 +150,7 @@ if (!isProd) {
 
 const httpServer = app.listen(PORT, '0.0.0.0', () => {
   console.log(`[Seguridad] EduAsist activo en http://0.0.0.0:${PORT} (Modo: ${isProd ? 'Producción' : 'Desarrollo'})`);
+  warnProductionPushPersistenceConfig();
   startInstitutionalMilestoneScheduler();
 });
 

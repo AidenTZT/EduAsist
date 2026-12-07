@@ -311,6 +311,7 @@ self.addEventListener('pushsubscriptionchange', (event) => {
       let synced = false;
       let nextEndpoint = null;
 
+      let oldSubSnapshot = null;
       try {
         const oldSub = event.oldSubscription;
         let oldJson = oldSub && typeof oldSub.toJSON === 'function' ? oldSub.toJSON() : null;
@@ -319,6 +320,15 @@ self.addEventListener('pushsubscriptionchange', (event) => {
           if (cachedOld?.endpoint && cachedOld?.keys?.p256dh && cachedOld?.keys?.auth) {
             oldJson = cachedOld;
           }
+        }
+        if (oldJson?.endpoint) {
+          oldSubSnapshot = {
+            endpoint: oldJson.endpoint,
+            keys:
+              oldJson.keys?.p256dh && oldJson.keys?.auth
+                ? { p256dh: oldJson.keys.p256dh, auth: oldJson.keys.auth }
+                : null,
+          };
         }
 
         let newSub = event.newSubscription;
@@ -331,13 +341,23 @@ self.addEventListener('pushsubscriptionchange', (event) => {
           if (!applicationServerKey) {
             const res = await fetch('/api/push/vapid-public-key');
             if (!res.ok) {
-              await writeSwPushMeta('pending_rotation', { endpoint: null, at: Date.now() });
+              await writeSwPushMeta('pending_rotation', {
+                endpoint: null,
+                oldEndpoint: oldSubSnapshot?.endpoint || null,
+                oldKeys: oldSubSnapshot?.keys || null,
+                at: Date.now(),
+              });
               await notifyWindowClientsPushChanged({ synced: false, endpoint: null });
               return;
             }
             const { publicKey } = await res.json();
             if (!publicKey) {
-              await writeSwPushMeta('pending_rotation', { endpoint: null, at: Date.now() });
+              await writeSwPushMeta('pending_rotation', {
+                endpoint: null,
+                oldEndpoint: oldSubSnapshot?.endpoint || null,
+                oldKeys: oldSubSnapshot?.keys || null,
+                at: Date.now(),
+              });
               await notifyWindowClientsPushChanged({ synced: false, endpoint: null });
               return;
             }
@@ -360,7 +380,12 @@ self.addEventListener('pushsubscriptionchange', (event) => {
 
         const subJson = newSub.toJSON();
         if (!subJson.endpoint || !subJson.keys?.p256dh || !subJson.keys?.auth) {
-          await writeSwPushMeta('pending_rotation', { endpoint: null, at: Date.now() });
+          await writeSwPushMeta('pending_rotation', {
+            endpoint: null,
+            oldEndpoint: oldSubSnapshot?.endpoint || null,
+            oldKeys: oldSubSnapshot?.keys || null,
+            at: Date.now(),
+          });
           await notifyWindowClientsPushChanged({ synced: false, endpoint: null });
           return;
         }
@@ -380,7 +405,7 @@ self.addEventListener('pushsubscriptionchange', (event) => {
         });
 
         // 1. Intentar rotación criptográfica segura usando las llaves previas (funciona aun si la cookie JWT expiró)
-        if (oldJson?.endpoint && oldJson.keys?.p256dh && oldJson.keys?.auth) {
+        if (oldSubSnapshot?.endpoint && oldSubSnapshot.keys?.p256dh && oldSubSnapshot.keys?.auth) {
           const rotateRes = await fetch('/api/push/rotate', {
             method: 'POST',
             credentials: 'include',
@@ -389,11 +414,8 @@ self.addEventListener('pushsubscriptionchange', (event) => {
               'X-Requested-With': 'EduAsist-SW',
             },
             body: JSON.stringify({
-              oldEndpoint: oldJson.endpoint,
-              oldKeys: {
-                p256dh: oldJson.keys.p256dh,
-                auth: oldJson.keys.auth,
-              },
+              oldEndpoint: oldSubSnapshot.endpoint,
+              oldKeys: oldSubSnapshot.keys,
               newSubscription: newSubscriptionPayload,
             }),
           });
@@ -426,6 +448,8 @@ self.addEventListener('pushsubscriptionchange', (event) => {
       } else {
         await writeSwPushMeta('pending_rotation', {
           endpoint: nextEndpoint,
+          oldEndpoint: oldSubSnapshot?.endpoint || null,
+          oldKeys: oldSubSnapshot?.keys || null,
           at: Date.now(),
         });
       }

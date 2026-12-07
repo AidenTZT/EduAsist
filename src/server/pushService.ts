@@ -65,10 +65,44 @@ interface VapidConfig {
   publicKey: string;
   privateKey: string;
   subject: string;
+  fingerprint: string;
 }
 
 let cachedVapidConfig: VapidConfig | null = null;
 let vapidInitPromise: Promise<VapidConfig> | null = null;
+let productionPersistenceWarned = false;
+
+export function computeVapidPublicKeyFingerprint(publicKey: string): string {
+  return crypto
+    .createHash('sha256')
+    .update(String(publicKey || '').trim(), 'utf8')
+    .digest('hex')
+    .slice(0, 16);
+}
+
+export function warnProductionPushPersistenceConfig(): void {
+  if (productionPersistenceWarned) return;
+  if (process.env.NODE_ENV !== 'production') return;
+  productionPersistenceWarned = true;
+
+  const hasDataDirEnv = Boolean(process.env.EDUASIST_DATA_DIR?.trim());
+  const envPublic = process.env.VAPID_PUBLIC_KEY?.trim();
+  const envPrivate = process.env.VAPID_PRIVATE_KEY?.trim();
+  const hasValidEnvVapid = Boolean(
+    envPublic && envPrivate && isValidVapidKeyPair(envPublic, envPrivate)
+  );
+
+  if (!hasDataDirEnv) {
+    console.warn(
+      '[WebPush:Config] ADVERTENCIA DE PRODUCCIÓN: EDUASIST_DATA_DIR no está definido en variables de entorno. Sin un volumen persistente montado en Cloud Run, eduasist-db.json y vapid-keys.json pueden reiniciarse o divergir tras un redespliegue (Publish).'
+    );
+  }
+  if (!hasValidEnvVapid) {
+    console.warn(
+      '[WebPush:Config] ADVERTENCIA DE PRODUCCIÓN: VAPID_PUBLIC_KEY y VAPID_PRIVATE_KEY no están fijados con un par ECDSA P-256 válido en variables de entorno. Si el contenedor se reemplaza sin volumen persistente, las llaves VAPID cambiarán y las suscripciones existentes fallarán con 401/403.'
+    );
+  }
+}
 
 function normalizeVapidSubject(rawSubject?: string): string {
   const cleaned = rawSubject?.trim();
@@ -165,6 +199,8 @@ async function ensureVapidConfigured(): Promise<VapidConfig> {
   }
 
   vapidInitPromise = (async () => {
+    warnProductionPushPersistenceConfig();
+
     const envPublic = process.env.VAPID_PUBLIC_KEY?.trim();
     const envPrivate = process.env.VAPID_PRIVATE_KEY?.trim();
     const subject = normalizeVapidSubject(process.env.VAPID_SUBJECT);
@@ -204,6 +240,7 @@ async function ensureVapidConfigured(): Promise<VapidConfig> {
       publicKey,
       privateKey,
       subject,
+      fingerprint: computeVapidPublicKeyFingerprint(publicKey),
     };
 
     return cachedVapidConfig;
@@ -217,6 +254,11 @@ async function ensureVapidConfigured(): Promise<VapidConfig> {
 export async function getVapidPublicKey(): Promise<string> {
   const cfg = await ensureVapidConfigured();
   return cfg.publicKey;
+}
+
+export async function getVapidPublicKeyFingerprint(): Promise<string> {
+  const cfg = await ensureVapidConfigured();
+  return cfg.fingerprint;
 }
 
 // ---------------------------------------------------------------------------
@@ -472,8 +514,10 @@ export async function dispatchPushTasksResilient(
   const autoCleanupExpired = options.autoCleanupExpired ?? !dryRun;
   const recordAudit = options.recordAudit ?? !dryRun;
 
+  let activeVapidFingerprint: string | null = null;
   if (!options.customSender && !dryRun) {
-    await ensureVapidConfigured();
+    const cfg = await ensureVapidConfigured();
+    activeVapidFingerprint = cfg.fingerprint;
   }
 
   let enviadosExitosos = 0;
@@ -488,9 +532,45 @@ export async function dispatchPushTasksResilient(
 
   const expiredEndpointsSet = new Set<string>();
   const succeededEndpointsSet = new Set<string>();
+  const authFailedEndpointsSet = new Set<string>();
+  const pendingExpiredFlush = new Set<string>();
+  const pendingSucceededFlush = new Set<string>();
+  const pendingAuthFailedFlush = new Set<string>();
   const retry429Queue: ResilientPushTask[] = [];
   const retryNetQueue: ResilientPushTask[] = [];
   const errorSamples: Array<{ tipo: string; statusCode?: number; code?: string; mensaje: string }> = [];
+
+  const flushIncrementalBatch = async (auditEntry: db.AuditLogInput | null = null) => {
+    if (dryRun) return;
+    const expiredBatch = autoCleanupExpired ? Array.from(pendingExpiredFlush) : [];
+    const succeededBatch = Array.from(pendingSucceededFlush);
+    const authFailedBatch = Array.from(pendingAuthFailedFlush);
+
+    pendingExpiredFlush.clear();
+    pendingSucceededFlush.clear();
+    pendingAuthFailedFlush.clear();
+
+    if (
+      expiredBatch.length === 0 &&
+      succeededBatch.length === 0 &&
+      authFailedBatch.length === 0 &&
+      !auditEntry
+    ) {
+      return;
+    }
+
+    try {
+      await db.finalizePushDispatchBatch({
+        expiredEndpoints: expiredBatch,
+        succeededEndpoints: succeededBatch,
+        authFailedEndpoints: authFailedBatch,
+        vapidKeyHash: activeVapidFingerprint,
+        auditEntry,
+      });
+    } catch (finalizeErr) {
+      console.warn('[WebPush] Error consolidando lote incremental push:', finalizeErr);
+    }
+  };
 
   const pushErrorSample = (tipo: string, outcome: SingleSendOutcome) => {
     if (errorSamples.length >= 5) return;
@@ -516,6 +596,7 @@ export async function dispatchPushTasksResilient(
     if (outcome.ok) {
       enviadosExitosos += 1;
       succeededEndpointsSet.add(task.endpoint);
+      pendingSucceededFlush.add(task.endpoint);
       if (retryMode === 'retry429') {
         reintentosExitosos429 += 1;
       } else if (retryMode === 'retryNet') {
@@ -533,12 +614,17 @@ export async function dispatchPushTasksResilient(
     if (status === 410 || status === 404) {
       eliminados410 += 1;
       expiredEndpointsSet.add(task.endpoint);
+      if (autoCleanupExpired) {
+        pendingExpiredFlush.add(task.endpoint);
+      }
       return;
     }
 
-    // 401/403 VAPID mismatch o autorización rechazada -> NO borrar en silencio; auditar y registrar en consola
+    // 401/403 VAPID mismatch o autorización rechazada -> NO borrar en silencio; marcar lastAuthFailureAt y auditar
     if (status === 401 || status === 403) {
       fallidosAuth401_403 += 1;
+      authFailedEndpointsSet.add(task.endpoint);
+      pendingAuthFailedFlush.add(task.endpoint);
       pushErrorSample('AUTH_VAPID', outcome);
       if (!dryRun) {
         console.warn(
@@ -570,7 +656,7 @@ export async function dispatchPushTasksResilient(
     }
   };
 
-  // FASE 1: Procesamiento por lotes controlados (25-50 por tanda)
+  // FASE 1: Procesamiento por lotes controlados (25-50 por tanda) con persistencia incremental por tanda
   for (let i = 0; i < tasks.length; i += chunkSize) {
     const chunk = tasks.slice(i, i + chunkSize);
     const settled = await Promise.allSettled(
@@ -586,6 +672,8 @@ export async function dispatchPushTasksResilient(
         lastError = String(entry.reason?.message || entry.reason || 'Error inesperado en lote push');
       }
     });
+
+    await flushIncrementalBatch(null);
 
     if (i + chunkSize < tasks.length) {
       await sleep(chunkDelayMs);
@@ -612,6 +700,8 @@ export async function dispatchPushTasksResilient(
           lastError = String(entry.reason?.message || entry.reason || 'Error en reintento 429');
         }
       });
+
+      await flushIncrementalBatch(null);
 
       if (i + chunkSize < retry429Queue.length) {
         await sleep(chunkDelayMs);
@@ -640,6 +730,8 @@ export async function dispatchPushTasksResilient(
         }
       });
 
+      await flushIncrementalBatch(null);
+
       if (i + chunkSize < retryNetQueue.length) {
         await sleep(chunkDelayMs);
       }
@@ -647,7 +739,6 @@ export async function dispatchPushTasksResilient(
   }
 
   const expiredEndpoints = Array.from(expiredEndpointsSet);
-  const succeededEndpoints = !dryRun ? Array.from(succeededEndpointsSet) : [];
   const duracionMs = Math.max(1, Math.round(performance.now() - startedAt));
   const metrics: PushDispatchMetrics = {
     totalObjetivos: tasks.length,
@@ -662,34 +753,28 @@ export async function dispatchPushTasksResilient(
     duracionMs,
   };
 
-  try {
-    await db.finalizePushDispatchBatch({
-      expiredEndpoints: autoCleanupExpired ? expiredEndpoints : [],
-      succeededEndpoints,
-      auditEntry: recordAudit
-        ? {
-            idUsuario: options.author?.idUsuario ?? null,
-            emailOCedula: options.author?.emailOCedula ?? 'sistema@eduasist.edu',
-            rol: options.author?.rol ?? 'sistema',
-            ipOrigen: options.author?.ipOrigen ?? null,
-            userAgent: options.author?.userAgent ?? null,
-            accion: 'PUSH_LOTE_DESPACHADO',
-            entidad: 'push_notifications',
-            idEntidad: options.context,
-            detalles: {
-              contexto: options.context,
-              chunkSize,
-              chunkDelayMs,
-              ...metrics,
-              ...(errorSamples.length > 0 ? { muestrasError: errorSamples } : {}),
-              ...(options.auditMeta || {}),
-            },
-          }
-        : null,
-    });
-  } catch (finalizeErr) {
-    console.warn('[WebPush] Error consolidando cierre de lote push:', finalizeErr);
-  }
+  await flushIncrementalBatch(
+    recordAudit
+      ? {
+          idUsuario: options.author?.idUsuario ?? null,
+          emailOCedula: options.author?.emailOCedula ?? 'sistema@eduasist.edu',
+          rol: options.author?.rol ?? 'sistema',
+          ipOrigen: options.author?.ipOrigen ?? null,
+          userAgent: options.author?.userAgent ?? null,
+          accion: 'PUSH_LOTE_DESPACHADO',
+          entidad: 'push_notifications',
+          idEntidad: options.context,
+          detalles: {
+            contexto: options.context,
+            chunkSize,
+            chunkDelayMs,
+            ...metrics,
+            ...(errorSamples.length > 0 ? { muestrasError: errorSamples } : {}),
+            ...(options.auditMeta || {}),
+          },
+        }
+      : null
+  );
 
   return {
     sent: enviadosExitosos,

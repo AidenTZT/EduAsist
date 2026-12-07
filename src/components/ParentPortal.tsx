@@ -61,6 +61,7 @@ import {
   fetchVapidPublicKey,
   fetchPushStatus,
   subscribeToPushNotifications,
+  rotatePushSubscription,
   unsubscribeFromPushNotifications,
   sendTestPushNotification,
   fetchRepresentanteNotificaciones,
@@ -244,6 +245,82 @@ function clearSwPushMeta(registration: ServiceWorkerRegistration | undefined | n
   postSwPushMessage(registration, {
     type: 'EDUASIST_CLEAR_SW_SUB_META',
   });
+}
+
+const SW_PUSH_IDB_NAME = 'eduasist-sw-db';
+const SW_PUSH_IDB_STORE = 'push_meta';
+
+interface SwPendingRotationMeta {
+  endpoint?: string | null;
+  oldEndpoint?: string | null;
+  oldKeys?: { p256dh: string; auth: string } | null;
+  at?: number;
+}
+
+interface SwLastSubMeta {
+  endpoint?: string;
+  keys?: { p256dh: string; auth: string } | null;
+  updatedAt?: number;
+}
+
+function openSwPushIdbClient(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    if (typeof window === 'undefined' || typeof indexedDB === 'undefined') {
+      reject(new Error('IndexedDB unavailable'));
+      return;
+    }
+    const req = indexedDB.open(SW_PUSH_IDB_NAME, 1);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(SW_PUSH_IDB_STORE)) {
+        db.createObjectStore(SW_PUSH_IDB_STORE);
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error || new Error('IndexedDB open error'));
+  });
+}
+
+async function readSwPushMetaClient<T = unknown>(key: string): Promise<T | null> {
+  try {
+    const db = await openSwPushIdbClient();
+    return await new Promise((resolve) => {
+      const tx = db.transaction(SW_PUSH_IDB_STORE, 'readonly');
+      const store = tx.objectStore(SW_PUSH_IDB_STORE);
+      const req = store.get(key);
+      req.onsuccess = () => resolve((req.result as T) ?? null);
+      req.onerror = () => resolve(null);
+      tx.oncomplete = () => db.close();
+      tx.onabort = () => db.close();
+    });
+  } catch {
+    return null;
+  }
+}
+
+async function clearSwPendingRotationClient(): Promise<void> {
+  try {
+    const db = await openSwPushIdbClient();
+    await new Promise<void>((resolve) => {
+      const tx = db.transaction(SW_PUSH_IDB_STORE, 'readwrite');
+      const store = tx.objectStore(SW_PUSH_IDB_STORE);
+      store.delete('pending_rotation');
+      tx.oncomplete = () => {
+        db.close();
+        resolve();
+      };
+      tx.onerror = () => {
+        db.close();
+        resolve();
+      };
+      tx.onabort = () => {
+        db.close();
+        resolve();
+      };
+    });
+  } catch {
+    // Ignorar si IndexedDB no está disponible
+  }
 }
 
 interface ParentPortalProps {
@@ -489,12 +566,17 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
 
         const existingSub = await registration.pushManager.getSubscription();
         const localBinding = readLocalRepPushBinding(authedRep.idRepresentante);
+        const [pendingRotation, swLastSub] = await Promise.all([
+          readSwPushMetaClient<SwPendingRotationMeta>('pending_rotation'),
+          readSwPushMetaClient<SwLastSubMeta>('last_sub'),
+        ]);
+        const hasPendingRotation = Boolean(pendingRotation);
 
         if (currentPermission !== 'granted') {
           if (active) {
             setPushStatusState('inactive');
             setPushOtherAccountsOnDevice(0);
-            if (localBinding || existingSub) {
+            if (localBinding || existingSub || hasPendingRotation) {
               setPushFeedback({
                 type: 'error',
                 text:
@@ -510,9 +592,9 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
           return;
         }
 
-        // Si el navegador perdió la suscripción (ej. rotación sin oldSubscription), recuperar SOLO si este mismo representante la había activado aquí
+        // Si el navegador perdió la suscripción (ej. rotación sin oldSubscription), recuperar si había binding local o rotación pendiente
         if (!existingSub) {
-          if (localBinding && currentVapidKey) {
+          if ((localBinding || hasPendingRotation) && currentVapidKey) {
             try {
               const recoveredSub = await registration.pushManager.subscribe({
                 userVisibleOnly: true,
@@ -522,12 +604,31 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
               });
               const subJson = recoveredSub.toJSON();
               if (subJson.endpoint && subJson.keys?.p256dh && subJson.keys?.auth) {
+                const prevEndpoint =
+                  pendingRotation?.oldEndpoint || swLastSub?.endpoint || localBinding?.endpoint;
+                const prevKeys = pendingRotation?.oldKeys || swLastSub?.keys;
+                if (
+                  prevEndpoint &&
+                  prevKeys?.p256dh &&
+                  prevKeys?.auth &&
+                  prevEndpoint !== subJson.endpoint
+                ) {
+                  await rotatePushSubscription({
+                    oldEndpoint: prevEndpoint,
+                    oldKeys: prevKeys,
+                    newSubscription: {
+                      endpoint: subJson.endpoint,
+                      keys: { p256dh: subJson.keys.p256dh, auth: subJson.keys.auth },
+                    },
+                  }).catch(() => {});
+                }
                 await subscribeToPushNotifications({
                   endpoint: subJson.endpoint,
                   keys: { p256dh: subJson.keys.p256dh, auth: subJson.keys.auth },
                 });
                 writeLocalRepPushBinding(authedRep.idRepresentante, subJson.endpoint);
                 syncSwPushMeta(registration, recoveredSub);
+                await clearSwPendingRotationClient();
                 if (active) {
                   setPushStatusState('active');
                   setPushOtherAccountsOnDevice(0);
@@ -555,6 +656,9 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
           activeDevices: number;
           currentEndpointActive?: boolean;
           otherAccountsOnEndpoint?: number;
+          vapidMismatchDetected?: boolean;
+          vapidKeyHash?: string | null;
+          lastAuthFailureAt?: string | null;
         };
         try {
           status = await fetchPushStatus(existingSub.endpoint);
@@ -579,62 +683,112 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
         const keyCheck = currentVapidKey
           ? checkSubscriptionVapidKeyMatch(existingSub, currentVapidKey)
           : 'unknown';
+        const effectiveVapidMismatch =
+          keyCheck === 'mismatch' || Boolean(status.vapidMismatchDetected);
+
+        const renewSubscriptionCoordinated = async (): Promise<boolean> => {
+          if (!currentVapidKey) return false;
+          const currentSubJson = existingSub.toJSON();
+          const oldEndpointForRotation =
+            pendingRotation?.oldEndpoint || currentSubJson.endpoint || swLastSub?.endpoint || null;
+          const oldKeysForRotation =
+            pendingRotation?.oldKeys ||
+            (currentSubJson.keys?.p256dh && currentSubJson.keys?.auth
+              ? { p256dh: currentSubJson.keys.p256dh, auth: currentSubJson.keys.auth }
+              : swLastSub?.keys || null);
+
+          if (otherAccounts > 0 && (!oldEndpointForRotation || !oldKeysForRotation?.p256dh || !oldKeysForRotation?.auth)) {
+            if (active) {
+              setPushStatusState('inactive');
+              setPushFeedback({
+                type: 'info',
+                text: 'Se actualizó la seguridad de notificaciones en el servidor. Pulsa "Activar Alertas Push" para actualizar el canal de este dispositivo.',
+              });
+            }
+            return false;
+          }
+
+          try {
+            await existingSub.unsubscribe();
+            const renewedSub = await registration.pushManager.subscribe({
+              userVisibleOnly: true,
+              applicationServerKey: urlBase64ToUint8Array(
+                currentVapidKey
+              ) as unknown as BufferSource,
+            });
+            const subJson = renewedSub.toJSON();
+            if (subJson.endpoint && subJson.keys?.p256dh && subJson.keys?.auth) {
+              const newSubPayload = {
+                endpoint: subJson.endpoint,
+                keys: { p256dh: subJson.keys.p256dh, auth: subJson.keys.auth },
+              };
+              if (
+                oldEndpointForRotation &&
+                oldKeysForRotation?.p256dh &&
+                oldKeysForRotation?.auth &&
+                oldEndpointForRotation !== subJson.endpoint
+              ) {
+                await rotatePushSubscription({
+                  oldEndpoint: oldEndpointForRotation,
+                  oldKeys: oldKeysForRotation,
+                  newSubscription: newSubPayload,
+                }).catch(() => {});
+              }
+              await subscribeToPushNotifications(newSubPayload);
+              writeLocalRepPushBinding(authedRep.idRepresentante, subJson.endpoint);
+              syncSwPushMeta(registration, renewedSub);
+              await clearSwPendingRotationClient();
+              if (active) {
+                setPushStatusState('active');
+                setPushFeedback(null);
+              }
+              return true;
+            }
+          } catch {
+            if (active) {
+              setPushStatusState('inactive');
+              setPushFeedback({
+                type: 'error',
+                text: 'No se pudo renovar automáticamente el canal push tras la actualización de claves. Pulsa "Activar Alertas Push" para restaurarlo.',
+              });
+            }
+          }
+          return false;
+        };
 
         // Si el servidor no tiene vinculado este endpoint para este representante:
-        // solo re-vincular automáticamente si existe binding local explícito de ESTE MISMO representante
+        // re-vincular automáticamente si existe binding local explícito o una rotación pendiente del SW
         if (!isCurrentRepActiveHere) {
-          if (localBinding) {
-            if (keyCheck === 'mismatch' && currentVapidKey) {
-              if (otherAccounts > 0) {
-                setPushStatusState('inactive');
-                setPushFeedback({
-                  type: 'info',
-                  text: 'Se actualizó la seguridad de notificaciones en el servidor. Pulsa "Activar Alertas Push" para actualizar el canal de este dispositivo.',
-                });
-                lastSyncAt = Date.now();
-                return;
-              }
-              try {
-                await existingSub.unsubscribe();
-                const renewedSub = await registration.pushManager.subscribe({
-                  userVisibleOnly: true,
-                  applicationServerKey: urlBase64ToUint8Array(
-                    currentVapidKey
-                  ) as unknown as BufferSource,
-                });
-                const subJson = renewedSub.toJSON();
-                if (subJson.endpoint && subJson.keys?.p256dh && subJson.keys?.auth) {
-                  await subscribeToPushNotifications({
-                    endpoint: subJson.endpoint,
-                    keys: { p256dh: subJson.keys.p256dh, auth: subJson.keys.auth },
-                  });
-                  writeLocalRepPushBinding(authedRep.idRepresentante, subJson.endpoint);
-                  syncSwPushMeta(registration, renewedSub);
-                  if (active) setPushStatusState('active');
-                  lastSyncAt = Date.now();
-                  return;
-                }
-              } catch {
-                if (active) {
-                  setPushStatusState('inactive');
-                  setPushFeedback({
-                    type: 'error',
-                    text: 'No se pudo renovar el canal push tras el cambio de clave del servidor. Pulsa "Activar Alertas Push" para reintentar.',
-                  });
-                }
-                return;
-              }
+          if (localBinding || hasPendingRotation) {
+            if (effectiveVapidMismatch && currentVapidKey) {
+              await renewSubscriptionCoordinated();
+              lastSyncAt = Date.now();
+              return;
             }
 
             try {
               const subJson = existingSub.toJSON();
               if (subJson.endpoint && subJson.keys?.p256dh && subJson.keys?.auth) {
-                await subscribeToPushNotifications({
+                const newSubPayload = {
                   endpoint: subJson.endpoint,
                   keys: { p256dh: subJson.keys.p256dh, auth: subJson.keys.auth },
-                });
+                };
+                if (
+                  pendingRotation?.oldEndpoint &&
+                  pendingRotation.oldKeys?.p256dh &&
+                  pendingRotation.oldKeys?.auth &&
+                  pendingRotation.oldEndpoint !== subJson.endpoint
+                ) {
+                  await rotatePushSubscription({
+                    oldEndpoint: pendingRotation.oldEndpoint,
+                    oldKeys: pendingRotation.oldKeys,
+                    newSubscription: newSubPayload,
+                  }).catch(() => {});
+                }
+                await subscribeToPushNotifications(newSubPayload);
                 writeLocalRepPushBinding(authedRep.idRepresentante, subJson.endpoint);
                 syncSwPushMeta(registration, existingSub);
+                await clearSwPendingRotationClient();
                 if (active) setPushStatusState('active');
                 lastSyncAt = Date.now();
                 return;
@@ -652,54 +806,18 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
           return;
         }
 
-        // Solo renovar si la llave VAPID cambió explícitamente (nunca cuando applicationServerKey es nulo/ausente)
-        if (keyCheck === 'mismatch' && currentVapidKey) {
-          if (otherAccounts > 0) {
-            if (active) {
-              setPushStatusState('inactive');
-              setPushFeedback({
-                type: 'info',
-                text: 'Se detectó una nueva clave de notificaciones en el servidor. Pulsa "Activar Alertas Push" para actualizar este dispositivo sin perder las alertas.',
-              });
-            }
-            lastSyncAt = Date.now();
-            return;
-          }
-
-          try {
-            await existingSub.unsubscribe();
-            const renewedSub = await registration.pushManager.subscribe({
-              userVisibleOnly: true,
-              applicationServerKey: urlBase64ToUint8Array(
-                currentVapidKey
-              ) as unknown as BufferSource,
-            });
-            const subJson = renewedSub.toJSON();
-            if (subJson.endpoint && subJson.keys?.p256dh && subJson.keys?.auth) {
-              await subscribeToPushNotifications({
-                endpoint: subJson.endpoint,
-                keys: { p256dh: subJson.keys.p256dh, auth: subJson.keys.auth },
-              });
-              writeLocalRepPushBinding(authedRep.idRepresentante, subJson.endpoint);
-              syncSwPushMeta(registration, renewedSub);
-              if (active) setPushStatusState('active');
-              lastSyncAt = Date.now();
-              return;
-            }
-          } catch {
-            if (active) {
-              setPushStatusState('inactive');
-              setPushFeedback({
-                type: 'error',
-                text: 'No se pudo renovar automáticamente la suscripción push. Pulsa "Activar Alertas Push" para restaurarla.',
-              });
-            }
-            return;
-          }
+        // Renovar si el navegador reporta mismatch O si el servidor detectó fallo 401/403 o huella VAPID distinta
+        if (effectiveVapidMismatch && currentVapidKey) {
+          await renewSubscriptionCoordinated();
+          lastSyncAt = Date.now();
+          return;
         }
 
         writeLocalRepPushBinding(authedRep.idRepresentante, existingSub.endpoint);
         syncSwPushMeta(registration, existingSub);
+        if (hasPendingRotation) {
+          await clearSwPendingRotationClient();
+        }
         if (active) {
           setPushStatusState('active');
         }
@@ -877,8 +995,30 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
 
       let subscription = await registration.pushManager.getSubscription();
       const keyMatch = subscription ? checkSubscriptionVapidKeyMatch(subscription, publicKey) : 'unknown';
-      if (subscription && keyMatch === 'mismatch') {
-        // Evitar InvalidStateError solo cuando hay desajuste explícito de clave VAPID
+      let serverVapidMismatch = false;
+      let previousSubSnapshot: {
+        endpoint: string;
+        keys: { p256dh: string; auth: string };
+      } | null = null;
+
+      if (subscription) {
+        try {
+          const curStatus = await fetchPushStatus(subscription.endpoint);
+          serverVapidMismatch = Boolean(curStatus.vapidMismatchDetected);
+        } catch {
+          // Ignorar fallo transitorio de consulta previa
+        }
+      }
+
+      if (subscription && (keyMatch === 'mismatch' || serverVapidMismatch)) {
+        const prevJson = subscription.toJSON();
+        if (prevJson.endpoint && prevJson.keys?.p256dh && prevJson.keys?.auth) {
+          previousSubSnapshot = {
+            endpoint: prevJson.endpoint,
+            keys: { p256dh: prevJson.keys.p256dh, auth: prevJson.keys.auth },
+          };
+        }
+        // Renovar canal manteniendo sincronizadas otras cuentas vinculadas al dispositivo
         await subscription.unsubscribe();
         subscription = null;
       }
@@ -895,18 +1035,29 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
         throw new Error('La suscripción generada por el navegador está incompleta.');
       }
 
-      await subscribeToPushNotifications({
+      const nextSubPayload = {
         endpoint: subJson.endpoint,
         keys: {
           p256dh: subJson.keys.p256dh,
           auth: subJson.keys.auth,
         },
-      });
+      };
+
+      if (previousSubSnapshot && previousSubSnapshot.endpoint !== subJson.endpoint) {
+        await rotatePushSubscription({
+          oldEndpoint: previousSubSnapshot.endpoint,
+          oldKeys: previousSubSnapshot.keys,
+          newSubscription: nextSubPayload,
+        }).catch(() => {});
+      }
+
+      await subscribeToPushNotifications(nextSubPayload);
 
       if (authedRep) {
         writeLocalRepPushBinding(authedRep.idRepresentante, subJson.endpoint);
       }
       syncSwPushMeta(registration, subscription);
+      await clearSwPendingRotationClient();
 
       let latestOtherAccounts = pushOtherAccountsOnDevice;
       try {

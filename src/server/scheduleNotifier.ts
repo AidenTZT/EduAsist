@@ -440,6 +440,23 @@ export async function executeSalidaPushNotification(
 let isCheckingMilestones = false;
 let schedulerStarted = false;
 let lastVacationSkipLogDate: string | null = null;
+let lastTrafficMilestoneEvalMs = 0;
+const TRAFFIC_MILESTONE_DEBOUNCE_MS = 25_000;
+const inFlightAutoMilestoneKeys = new Set<string>();
+
+export function maybeTriggerMilestoneCheckFromTraffic(): void {
+  if (isCheckingMilestones) return;
+  const now = Date.now();
+  if (now - lastTrafficMilestoneEvalMs < TRAFFIC_MILESTONE_DEBOUNCE_MS) return;
+  lastTrafficMilestoneEvalMs = now;
+
+  const clock = getSchoolClockInTimezone();
+  if (clock.isWeekend) return;
+  // Evaluar en horario escolar amplio (06:00 a 22:30) para evitar trabajo innecesario de madrugada
+  if (clock.minutesOfDay < 6 * 60 || clock.minutesOfDay > 22 * 60 + 30) return;
+
+  void checkAndDispatchDailyMilestones().catch(() => {});
+}
 
 export async function checkAndDispatchDailyMilestones(): Promise<void> {
   if (isCheckingMilestones) return;
@@ -479,17 +496,24 @@ export async function checkAndDispatchDailyMilestones(): Promise<void> {
           ? Math.min(recesoMin + RECESO_WINDOW_MINUTES, salidaGlobalMin)
           : recesoMin + RECESO_WINDOW_MINUTES;
 
+      const recesoKey = `${clock.dateYmd}:receso`;
       if (
         recesoMin > 0 &&
         clock.minutesOfDay >= recesoMin &&
-        clock.minutesOfDay <= recesoEndLimit
+        clock.minutesOfDay <= recesoEndLimit &&
+        !inFlightAutoMilestoneKeys.has(recesoKey)
       ) {
         const alreadySent = await db.hasMilestoneDispatchedToday(clock.dateYmd, 'receso', 'auto');
         if (!alreadySent) {
-          const res = await triggerMilestonePush('receso', { trigger: 'auto' });
-          console.log(
-            `[ScheduleNotifier] Auto Receso (${clock.dateYmd} ${clock.timeHHMM}): sent=${res.sent}, targets=${res.targetDevices}`
-          );
+          inFlightAutoMilestoneKeys.add(recesoKey);
+          try {
+            const res = await triggerMilestonePush('receso', { trigger: 'auto' });
+            console.log(
+              `[ScheduleNotifier] Auto Receso (${clock.dateYmd} ${clock.timeHHMM}): sent=${res.sent}, targets=${res.targetDevices}`
+            );
+          } finally {
+            inFlightAutoMilestoneKeys.delete(recesoKey);
+          }
         }
       }
     }
@@ -499,6 +523,9 @@ export async function checkAndDispatchDailyMilestones(): Promise<void> {
       if (!s.notificarPush) continue;
       if (s.ultimaNotificacionAutoFecha === clock.dateYmd) continue;
 
+      const salidaRuleKey = `${clock.dateYmd}:salidaRule:${s.idSalida}`;
+      if (inFlightAutoMilestoneKeys.has(salidaRuleKey)) continue;
+
       const salidaMins = hhmmToMinutes(s.horaSalida);
       const salidaMaxMins = Math.min(23 * 60 + 59, salidaMins + SALIDA_WINDOW_MINUTES);
       if (
@@ -506,27 +533,32 @@ export async function checkAndDispatchDailyMilestones(): Promise<void> {
         clock.minutesOfDay >= salidaMins &&
         clock.minutesOfDay <= salidaMaxMins
       ) {
-        const result = await executeSalidaPushNotification(s.idSalida, 'auto', clock, {
-          emailOCedula: 'sistema@eduasist.edu',
-          rol: 'sistema',
-        });
-        await db.logAuditEvent({
-          emailOCedula: 'sistema@eduasist.edu',
-          rol: 'sistema',
-          accion: 'SALIDA_PUSH_AUTOMATICA_ENVIADA',
-          entidad: 'salidas_institucionales',
-          idEntidad: s.idSalida,
-          detalles: {
-            nombre: s.nombre,
-            horaSalida: s.horaSalida,
-            fecha: clock.dateYmd,
-            totalObjetivos: result.totalDispositivos,
-            enviadosExitosos: result.sent,
-            eliminados410: result.expiredRemoved,
-            fallidosRed: result.fallidosRed,
-            duracionMs: result.duracionMs,
-          },
-        });
+        inFlightAutoMilestoneKeys.add(salidaRuleKey);
+        try {
+          const result = await executeSalidaPushNotification(s.idSalida, 'auto', clock, {
+            emailOCedula: 'sistema@eduasist.edu',
+            rol: 'sistema',
+          });
+          await db.logAuditEvent({
+            emailOCedula: 'sistema@eduasist.edu',
+            rol: 'sistema',
+            accion: 'SALIDA_PUSH_AUTOMATICA_ENVIADA',
+            entidad: 'salidas_institucionales',
+            idEntidad: s.idSalida,
+            detalles: {
+              nombre: s.nombre,
+              horaSalida: s.horaSalida,
+              fecha: clock.dateYmd,
+              totalObjetivos: result.totalDispositivos,
+              enviadosExitosos: result.sent,
+              eliminados410: result.expiredRemoved,
+              fallidosRed: result.fallidosRed,
+              duracionMs: result.duracionMs,
+            },
+          });
+        } finally {
+          inFlightAutoMilestoneKeys.delete(salidaRuleKey);
+        }
       }
     }
 
@@ -538,7 +570,8 @@ export async function checkAndDispatchDailyMilestones(): Promise<void> {
           s.idAno === null &&
           s.horaSalida.slice(0, 5) === config.horaSalida.slice(0, 5)
       );
-      if (!globalSalidaCoveredByRule) {
+      const salidaKey = `${clock.dateYmd}:salida`;
+      if (!globalSalidaCoveredByRule && !inFlightAutoMilestoneKeys.has(salidaKey)) {
         const salidaMin = hhmmToMinutes(config.horaSalida);
         const salidaMaxMin = Math.min(23 * 60 + 59, salidaMin + SALIDA_WINDOW_MINUTES);
         if (
@@ -548,10 +581,15 @@ export async function checkAndDispatchDailyMilestones(): Promise<void> {
         ) {
           const alreadySent = await db.hasMilestoneDispatchedToday(clock.dateYmd, 'salida', 'auto');
           if (!alreadySent) {
-            const res = await triggerMilestonePush('salida', { trigger: 'auto' });
-            console.log(
-              `[ScheduleNotifier] Auto Salida (${clock.dateYmd} ${clock.timeHHMM}): sent=${res.sent}, targets=${res.targetDevices}`
-            );
+            inFlightAutoMilestoneKeys.add(salidaKey);
+            try {
+              const res = await triggerMilestonePush('salida', { trigger: 'auto' });
+              console.log(
+                `[ScheduleNotifier] Auto Salida (${clock.dateYmd} ${clock.timeHHMM}): sent=${res.sent}, targets=${res.targetDevices}`
+              );
+            } finally {
+              inFlightAutoMilestoneKeys.delete(salidaKey);
+            }
           }
         }
       }
