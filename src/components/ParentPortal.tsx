@@ -298,6 +298,11 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
     const today = getLocalTodayDayName();
     return DIAS_SEMANA.includes(today) ? today : 'Lunes';
   });
+  const [expandedParentHorarioId, setExpandedParentHorarioId] = useState<number | null>(null);
+
+  useEffect(() => {
+    setExpandedParentHorarioId(null);
+  }, [selectedStudentId, activeTab, selectedScheduleDay]);
 
   // Edit Profile Modal
   const [profileModalOpen, setProfileModalOpen] = useState<boolean>(false);
@@ -2297,60 +2302,62 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
 
           {/* Tab 2: Detailed Weekly Class Schedule */}
           {activeTab === 'horario' && (
-            <div className="bg-white dark:bg-[#121212] rounded-3xl border border-slate-200 dark:border-[#27272A] shadow-xs overflow-hidden">
-              <div className="p-4 bg-slate-50/80 dark:bg-[#181818] border-b border-slate-200 dark:border-[#27272A] flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div className="bg-white dark:bg-[#121212] rounded-2xl sm:rounded-3xl border border-slate-200 dark:border-[#27272A] shadow-xs overflow-hidden">
+              <div className="px-3.5 py-2.5 sm:px-4 sm:py-3 bg-slate-50/80 dark:bg-[#181818] border-b border-slate-200 dark:border-[#27272A] flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <div className="flex items-center gap-2">
-                    <h3 className="font-bold text-sm text-slate-900 dark:text-[#F4F4F5]">
-                      Horario Escolar Semanal de Clases
-                    </h3>
-                    <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
-                      {currentStudent.nombreNivel}{' '}
-                      {currentStudent.nombreSeccion ? `- Sección ${currentStudent.nombreSeccion}` : ''}
+                  <h3 className="font-bold text-sm text-slate-900 dark:text-[#F4F4F5] leading-tight">
+                    Horario Escolar Semanal
+                  </h3>
+                  <p className="text-[11px] text-slate-500 dark:text-zinc-400 mt-0.5">
+                    <span className="font-semibold text-emerald-700 dark:text-emerald-400">
+                      {currentStudent.nombreNivel}
+                      {currentStudent.nombreSeccion ? ` · Sección ${currentStudent.nombreSeccion}` : ''}
                     </span>
-                  </div>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Distribución de asignaturas, docentes, recesos y hora oficial de salida
+                    <span className="hidden sm:inline"> · Asignaturas, docentes, recesos y salida</span>
                   </p>
                 </div>
+                <span className="text-[11px] font-medium text-slate-500 dark:text-zinc-400 tabular-nums">
+                  {studentHorarios.length} {studentHorarios.length === 1 ? 'bloque' : 'bloques'} semanales
+                </span>
+              </div>
 
-                {/* Recess & Departure indicators */}
-                <div className="flex flex-wrap items-center gap-2">
+              {(recesos.some((r) => r.activo !== false) || studentSalidas.length > 0) && (
+                <div className="px-3.5 py-1.5 sm:px-4 bg-slate-50/50 dark:bg-[#141416] border-b border-slate-200 dark:border-[#27272A] flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px]">
                   {recesos
                     .filter((r) => r.activo !== false)
                     .map((rec) => (
-                      <span
+                      <div
                         key={rec.idReceso}
-                        className="inline-flex items-center gap-1.5 text-[11px] font-bold px-2.5 py-1 rounded-lg bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800 shadow-2xs"
+                        className="inline-flex items-center gap-1.5 text-amber-800 dark:text-amber-300"
                         title={rec.descripcion || rec.nombre}
                       >
                         <Coffee className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
-                        <span>{rec.nombre}:</span>
-                        <span className="font-mono text-amber-700 dark:text-amber-400">
-                          {rec.horaInicio.slice(0, 5)} - {rec.horaFin.slice(0, 5)}
+                        <span className="font-semibold">{rec.nombre}:</span>
+                        <span className="font-mono tabular-nums text-amber-700 dark:text-amber-400">
+                          {rec.horaInicio.slice(0, 5)}-{rec.horaFin.slice(0, 5)}
                         </span>
-                      </span>
+                      </div>
                     ))}
 
                   {studentSalidas.map((sal) => (
-                    <span
+                    <div
                       key={sal.idSalida}
-                      className="inline-flex items-center gap-1.5 text-[11px] font-bold px-2.5 py-1 rounded-lg bg-sky-50 dark:bg-sky-950/40 text-sky-800 dark:text-sky-300 border border-sky-200 dark:border-sky-800 shadow-2xs"
+                      className="inline-flex items-center gap-1.5 text-sky-800 dark:text-sky-300"
                       title={sal.descripcion || sal.nombre}
                     >
                       <DoorOpen className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
-                      <span>{sal.nombre}:</span>
-                      <span className="font-mono text-sky-700 dark:text-sky-400">
+                      <span className="font-semibold">{sal.nombre}:</span>
+                      <span className="font-mono tabular-nums text-sky-700 dark:text-sky-400">
                         {sal.horaSalida.slice(0, 5)}
                       </span>
-                    </span>
+                    </div>
                   ))}
                 </div>
-              </div>
+              )}
 
               {currentStudent.estadoAcademico === 'EGRESADO' ||
               currentStudent.estadoAcademico === 'RETIRADO' ? (
-                <div className="p-10 text-center text-slate-500 dark:text-slate-400">
+                <div className="p-8 text-center text-slate-500 dark:text-slate-400">
                   <Clock className="w-8 h-8 text-slate-400 mx-auto mb-2" />
                   <p className="text-sm font-semibold text-slate-700 dark:text-slate-300">
                     Estudiante {currentStudent.estadoAcademico === 'EGRESADO' ? 'Egresado' : 'Retirado'}
@@ -2360,7 +2367,7 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
                   </p>
                 </div>
               ) : studentHorarios.length === 0 ? (
-                <div className="p-10 text-center text-slate-500 dark:text-slate-400">
+                <div className="p-8 text-center text-slate-500 dark:text-slate-400">
                   <Clock className="w-8 h-8 text-slate-400 mx-auto mb-2" />
                   <p className="text-sm font-semibold text-slate-700 dark:text-slate-300">Sin horario asignado</p>
                   <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
@@ -2368,10 +2375,10 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
                   </p>
                 </div>
               ) : (
-                <div className="p-4">
-                  {/* Mobile Day Tabs (< md) to avoid 5-day vertical wall */}
-                  <div className="md:hidden space-y-3">
-                    <div className="flex items-center gap-1.5 p-1 bg-slate-100 dark:bg-[#181818] rounded-2xl border border-slate-200 dark:border-[#27272A] overflow-x-auto scrollbar-none">
+                <div className="p-2.5 sm:p-3 lg:p-4">
+                  {/* Mobile & Small Tablet Day Selector (< md) */}
+                  <div className="md:hidden space-y-2.5">
+                    <div className="grid grid-cols-5 gap-1 p-1 bg-slate-100 dark:bg-[#181818] rounded-xl border border-slate-200 dark:border-[#27272A]">
                       {DIAS_SEMANA.map((dia) => {
                         const isSelected = selectedScheduleDay === dia;
                         const isToday = dia === todayDayName;
@@ -2381,20 +2388,16 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
                             key={`mob-tab-${dia}`}
                             type="button"
                             onClick={() => setSelectedScheduleDay(dia)}
-                            className={`flex-1 min-w-[68px] py-2 px-2 rounded-xl text-xs font-bold transition-all text-center flex flex-col items-center justify-center gap-0.5 cursor-pointer ${
+                            className={`min-h-[44px] py-1.5 px-1 rounded-lg text-xs font-bold transition-all text-center flex flex-col items-center justify-center leading-tight cursor-pointer ${
                               isSelected
                                 ? 'bg-white dark:bg-[#27272A] text-emerald-700 dark:text-emerald-300 shadow-xs border border-slate-200/80 dark:border-[#3F3F46]'
                                 : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200'
                             }`}
                           >
-                            <div className="flex items-center gap-1">
-                              <span>{dia.slice(0, 3)}</span>
-                              {isToday && (
-                                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" title="Hoy" />
-                              )}
-                            </div>
-                            <span className="text-[10px] opacity-75 font-normal tabular-nums">
-                              {dayCount} {dayCount === 1 ? 'clase' : 'clases'}
+                            <span className="truncate">{dia.slice(0, 3)}</span>
+                            <span className="text-[10px] font-normal tabular-nums text-slate-500 dark:text-zinc-400">
+                              {dayCount}
+                              {isToday ? ' · Hoy' : ''}
                             </span>
                           </button>
                         );
@@ -2435,10 +2438,15 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
 
                       return (
                         <div className="bg-slate-50/70 dark:bg-[#181818] rounded-2xl border border-slate-200 dark:border-[#27272A] overflow-hidden flex flex-col">
-                          <div className="bg-slate-200/80 dark:bg-[#202024] px-3 py-2 flex items-center justify-between border-b border-slate-200 dark:border-[#27272A]">
-                            <span className="font-extrabold text-xs uppercase tracking-wider text-slate-800 dark:text-[#F4F4F5]">
-                              {dia}
-                            </span>
+                          <div className="bg-slate-100/90 dark:bg-[#202024] px-3 py-1.5 flex items-center justify-between border-b border-slate-200 dark:border-[#27272A]">
+                            <div className="flex items-center gap-2">
+                              <span className="font-extrabold text-xs uppercase tracking-wider text-slate-800 dark:text-[#F4F4F5]">
+                                {dia}
+                              </span>
+                              <span className="text-[11px] font-medium text-slate-500 dark:text-zinc-400 tabular-nums">
+                                {dayClasses.length} {dayClasses.length === 1 ? 'clase' : 'clases'}
+                              </span>
+                            </div>
                             {isToday && (
                               <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-600 text-white">
                                 Hoy
@@ -2446,64 +2454,113 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
                             )}
                           </div>
 
-                          <div className="p-2.5 space-y-2">
+                          <div className="divide-y divide-slate-200/70 dark:divide-[#27272A]/80 sm:divide-y-0 sm:grid sm:grid-cols-2 sm:gap-2 sm:p-2.5">
                             {dayClasses.length === 0 ? (
-                              <p className="text-xs text-slate-500 dark:text-zinc-400 text-center py-6">
+                              <p className="sm:col-span-2 text-xs text-slate-500 dark:text-zinc-400 text-center py-6">
                                 Sin clases programadas para este día
                               </p>
                             ) : (
-                              timelineItems.map((item) =>
-                                item.kind === 'class' ? (
-                                  <div
-                                    key={`mob-parent-clase-${item.clase.idHorario}`}
-                                    className="bg-white dark:bg-[#121212] p-3 rounded-xl border border-slate-200 dark:border-[#27272A] shadow-2xs"
-                                  >
-                                    <div className="flex items-center justify-between text-[11px] font-mono font-bold text-indigo-700 dark:text-indigo-400 mb-1">
-                                      <span className="flex items-center gap-1">
-                                        <Clock className="w-3.5 h-3.5 text-indigo-500 dark:text-indigo-400" />
-                                        {item.clase.horaInicio.slice(0, 5)} - {item.clase.horaFin.slice(0, 5)}
+                              timelineItems.map((item) => {
+                                if (item.kind === 'recess') {
+                                  return (
+                                    <div
+                                      key={`mob-rec-${dia}-${item.rec.idReceso}`}
+                                      className="sm:col-span-2 py-1 px-3 bg-amber-50/85 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300 sm:rounded-lg sm:border sm:border-dashed sm:border-amber-300/80 sm:dark:border-amber-800/70 text-[11px] font-semibold flex items-center justify-between gap-2"
+                                      title={item.rec.descripcion || item.rec.nombre}
+                                    >
+                                      <div className="flex items-center gap-1.5 min-w-0">
+                                        <Coffee className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+                                        <span className="truncate">{item.rec.nombre}</span>
+                                      </div>
+                                      <span className="font-mono tabular-nums text-amber-700 dark:text-amber-400 shrink-0">
+                                        {item.rec.horaInicio.slice(0, 5)}-{item.rec.horaFin.slice(0, 5)}
                                       </span>
                                     </div>
-                                    <p className="font-bold text-xs text-slate-900 dark:text-[#F4F4F5] leading-tight">
-                                      {item.clase.nombreMateria}
-                                    </p>
-                                    {item.clase.nombreDocente && (
-                                      <p className="text-[11px] text-slate-500 dark:text-zinc-400 mt-1 flex items-center gap-1">
-                                        <User className="w-3 h-3 text-slate-400 shrink-0" />
-                                        <span className="truncate">{item.clase.nombreDocente}</span>
-                                      </p>
+                                  );
+                                }
+
+                                const isExpanded = expandedParentHorarioId === item.clase.idHorario;
+                                return (
+                                  <div
+                                    key={`mob-parent-clase-${item.clase.idHorario}`}
+                                    className="bg-white dark:bg-[#121212] sm:rounded-xl sm:border sm:border-slate-200 sm:dark:border-[#27272A] overflow-hidden"
+                                  >
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setExpandedParentHorarioId((prev) =>
+                                          prev === item.clase.idHorario ? null : item.clase.idHorario
+                                        )
+                                      }
+                                      aria-expanded={isExpanded}
+                                      className="w-full min-h-[46px] px-3 py-2 flex items-center gap-2.5 text-left hover:bg-slate-50/90 dark:hover:bg-[#18181B] transition-colors cursor-pointer"
+                                    >
+                                      <div className="w-[46px] shrink-0 font-mono text-[11px] leading-tight tabular-nums border-r border-slate-200/80 dark:border-[#27272A] pr-2">
+                                        <div className="font-bold text-indigo-700 dark:text-indigo-400">
+                                          {item.clase.horaInicio.slice(0, 5)}
+                                        </div>
+                                        <div className="text-[10px] text-slate-500 dark:text-zinc-400">
+                                          {item.clase.horaFin.slice(0, 5)}
+                                        </div>
+                                      </div>
+
+                                      <div className="flex-1 min-w-0">
+                                        <p
+                                          className={`font-bold text-[13px] text-slate-900 dark:text-[#F4F4F5] leading-snug ${
+                                            isExpanded ? '' : 'truncate'
+                                          }`}
+                                        >
+                                          {item.clase.nombreMateria}
+                                        </p>
+                                        {item.clase.nombreDocente && (
+                                          <p className="text-[11px] text-slate-500 dark:text-zinc-400 truncate mt-0.5">
+                                            {item.clase.nombreDocente}
+                                          </p>
+                                        )}
+                                      </div>
+
+                                      <ChevronRight
+                                        className={`w-4 h-4 text-slate-400 dark:text-zinc-500 shrink-0 transition-transform ${
+                                          isExpanded ? 'rotate-90 text-indigo-600 dark:text-indigo-400' : ''
+                                        }`}
+                                      />
+                                    </button>
+
+                                    {isExpanded && (
+                                      <div className="px-3 pb-2.5 pt-1.5 bg-slate-50/70 dark:bg-[#161618] border-t border-slate-100 dark:border-[#27272A] text-[11px] text-slate-600 dark:text-zinc-300 space-y-1">
+                                        <div className="flex items-center gap-1.5">
+                                          <Clock className="w-3.5 h-3.5 text-indigo-500 dark:text-indigo-400 shrink-0" />
+                                          <span className="font-mono font-semibold tabular-nums">
+                                            {item.clase.horaInicio.slice(0, 5)} - {item.clase.horaFin.slice(0, 5)}
+                                          </span>
+                                          <span className="text-slate-400 dark:text-zinc-500">·</span>
+                                          <span>{item.clase.diaSemana}</span>
+                                        </div>
+                                        {item.clase.nombreDocente && (
+                                          <div className="flex items-center gap-1.5">
+                                            <User className="w-3.5 h-3.5 text-slate-400 dark:text-zinc-500 shrink-0" />
+                                            <span>Docente: {item.clase.nombreDocente}</span>
+                                          </div>
+                                        )}
+                                      </div>
                                     )}
                                   </div>
-                                ) : (
-                                  <div
-                                    key={`mob-rec-${dia}-${item.rec.idReceso}`}
-                                    className="py-2 px-3 rounded-xl bg-amber-50 dark:bg-amber-950/35 text-amber-900 dark:text-amber-200 border border-dashed border-amber-300 dark:border-amber-800/70 text-[11px] font-bold flex items-center justify-between gap-2"
-                                    title={item.rec.descripcion || item.rec.nombre}
-                                  >
-                                    <div className="flex items-center gap-1.5">
-                                      <Coffee className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
-                                      <span>{item.rec.nombre}</span>
-                                    </div>
-                                    <span className="font-mono text-amber-700 dark:text-amber-400">
-                                      {item.rec.horaInicio.slice(0, 5)} - {item.rec.horaFin.slice(0, 5)}
-                                    </span>
-                                  </div>
-                                )
-                              )
+                                );
+                              })
                             )}
 
                             {dayClasses.length > 0 &&
                               studentSalidas.map((sal) => (
                                 <div
                                   key={`mob-parent-sal-${dia}-${sal.idSalida}`}
-                                  className="py-2 px-3 rounded-xl bg-sky-50 dark:bg-sky-950/35 text-sky-900 dark:text-sky-200 border border-dashed border-sky-300 dark:border-sky-800/70 text-[11px] font-bold flex items-center justify-between gap-2"
+                                  className="sm:col-span-2 py-1 px-3 bg-sky-50/85 dark:bg-sky-950/30 text-sky-800 dark:text-sky-300 sm:rounded-lg sm:border sm:border-dashed sm:border-sky-300/80 sm:dark:border-sky-800/70 text-[11px] font-semibold flex items-center justify-between gap-2"
                                   title={sal.descripcion || sal.nombre}
                                 >
-                                  <div className="flex items-center gap-1.5">
+                                  <div className="flex items-center gap-1.5 min-w-0">
                                     <DoorOpen className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
-                                    <span>{sal.nombre}</span>
+                                    <span className="truncate">{sal.nombre}</span>
                                   </div>
-                                  <span className="font-mono text-sky-700 dark:text-sky-400">
+                                  <span className="font-mono tabular-nums text-sky-700 dark:text-sky-400 shrink-0">
                                     {sal.horaSalida.slice(0, 5)}
                                   </span>
                                 </div>
@@ -2514,8 +2571,8 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
                     })()}
                   </div>
 
-                  {/* Desktop Grid of days Lunes a Viernes (>= md) */}
-                  <div className="hidden md:grid md:grid-cols-5 gap-3">
+                  {/* Tablet & Desktop 5-Column Compact Grid (>= md) */}
+                  <div className="hidden md:grid md:grid-cols-5 gap-2 lg:gap-3">
                     {DIAS_SEMANA.map((dia) => {
                       const dayClasses = studentHorarios
                         .filter((h) => h.diaSemana === dia)
@@ -2556,75 +2613,99 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
                               : 'border-slate-200 dark:border-[#27272A]'
                           }`}
                         >
-                          <div className="bg-slate-200/80 dark:bg-[#202024] px-3 py-2 flex items-center justify-center gap-1.5 border-b border-slate-200 dark:border-[#27272A]">
-                            <span className="font-extrabold text-xs uppercase tracking-wider text-slate-800 dark:text-[#F4F4F5]">
+                          <div className="bg-slate-200/80 dark:bg-[#202024] px-2 py-1.5 flex items-center justify-center gap-1.5 border-b border-slate-200 dark:border-[#27272A]">
+                            <span className="font-extrabold text-[11px] lg:text-xs uppercase tracking-wider text-slate-800 dark:text-[#F4F4F5]">
                               {dia}
                             </span>
                             {isToday && (
-                              <span className="px-1.5 py-0.5 rounded-full text-[9px] font-bold bg-emerald-600 text-white">
+                              <span className="px-1.5 py-0.5 rounded-full text-[9px] font-bold bg-emerald-600 text-white leading-none">
                                 Hoy
                               </span>
                             )}
                           </div>
 
-                          <div className="p-2 space-y-2 flex-1">
+                          <div className="p-1.5 lg:p-2 space-y-1.5 flex-1">
                             {dayClasses.length === 0 ? (
-                              <p className="text-[11px] text-slate-500 dark:text-zinc-400 text-center py-6">
-                                Sin clases programadas
+                              <p className="text-[11px] text-slate-500 dark:text-zinc-400 text-center py-5">
+                                Sin clases
                               </p>
                             ) : (
-                              timelineItems.map((item) =>
-                                item.kind === 'class' ? (
-                                  <div
+                              timelineItems.map((item) => {
+                                if (item.kind === 'recess') {
+                                  return (
+                                    <div
+                                      key={`rec-${dia}-${item.rec.idReceso}`}
+                                      className="py-1 px-1.5 rounded-lg bg-amber-50 dark:bg-amber-950/35 text-amber-900 dark:text-amber-200 border border-dashed border-amber-300 dark:border-amber-800/70 text-[10px] font-semibold flex items-center justify-between gap-1"
+                                      title={`${item.rec.nombre} (${item.rec.horaInicio.slice(0, 5)} - ${item.rec.horaFin.slice(0, 5)})`}
+                                    >
+                                      <span className="flex items-center gap-1 min-w-0">
+                                        <Coffee className="w-3 h-3 text-amber-600 dark:text-amber-400 shrink-0" />
+                                        <span className="truncate">{item.rec.nombre}</span>
+                                      </span>
+                                      <span className="font-mono text-[9px] lg:text-[10px] tabular-nums text-amber-700 dark:text-amber-400 shrink-0">
+                                        {item.rec.horaInicio.slice(0, 5)}-{item.rec.horaFin.slice(0, 5)}
+                                      </span>
+                                    </div>
+                                  );
+                                }
+
+                                const isExpanded = expandedParentHorarioId === item.clase.idHorario;
+                                return (
+                                  <button
                                     key={item.clase.idHorario}
-                                    className="bg-white dark:bg-[#121212] p-2.5 rounded-xl border border-slate-200 dark:border-[#27272A] shadow-2xs"
+                                    type="button"
+                                    onClick={() =>
+                                      setExpandedParentHorarioId((prev) =>
+                                        prev === item.clase.idHorario ? null : item.clase.idHorario
+                                      )
+                                    }
+                                    aria-expanded={isExpanded}
+                                    title={`${item.clase.nombreMateria} · ${item.clase.horaInicio.slice(0, 5)}-${item.clase.horaFin.slice(0, 5)}${
+                                      item.clase.nombreDocente ? ` · ${item.clase.nombreDocente}` : ''
+                                    }`}
+                                    className="w-full text-left bg-white dark:bg-[#121212] p-2 lg:p-2.5 rounded-xl border border-slate-200 dark:border-[#27272A] hover:border-indigo-300 dark:hover:border-indigo-700 shadow-2xs transition-colors cursor-pointer"
                                   >
-                                    <div className="flex items-center justify-between text-[10px] font-mono font-bold text-indigo-700 dark:text-indigo-400 mb-1">
-                                      <span className="flex items-center gap-1">
-                                        <Clock className="w-3 h-3 text-indigo-500 dark:text-indigo-400" />
+                                    <div className="flex items-center justify-between gap-1 text-[10px] font-mono font-bold tabular-nums text-indigo-700 dark:text-indigo-400">
+                                      <span>
                                         {item.clase.horaInicio.slice(0, 5)} - {item.clase.horaFin.slice(0, 5)}
                                       </span>
                                     </div>
-                                    <p className="font-bold text-xs text-slate-900 dark:text-[#F4F4F5] leading-tight">
+                                    <p
+                                      className={`font-bold text-[11px] lg:text-xs text-slate-900 dark:text-[#F4F4F5] leading-tight mt-0.5 ${
+                                        isExpanded ? '' : 'line-clamp-2'
+                                      }`}
+                                    >
                                       {item.clase.nombreMateria}
                                     </p>
                                     {item.clase.nombreDocente && (
-                                      <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-1 flex items-center gap-1">
-                                        <User className="w-3 h-3 text-slate-400" />
-                                        <span className="truncate">{item.clase.nombreDocente}</span>
+                                      <p
+                                        className={`text-[10px] text-slate-500 dark:text-zinc-400 mt-0.5 flex items-center gap-1 ${
+                                          isExpanded ? '' : 'truncate'
+                                        }`}
+                                      >
+                                        <User className="w-2.5 h-2.5 text-slate-400 dark:text-zinc-500 shrink-0" />
+                                        <span className={isExpanded ? 'leading-snug' : 'truncate'}>
+                                          {item.clase.nombreDocente}
+                                        </span>
                                       </p>
                                     )}
-                                  </div>
-                                ) : (
-                                  <div
-                                    key={`rec-${dia}-${item.rec.idReceso}`}
-                                    className="py-1.5 px-2 rounded-xl bg-amber-50 dark:bg-amber-950/35 text-amber-900 dark:text-amber-200 border border-dashed border-amber-300 dark:border-amber-800/70 text-[10px] font-bold text-center flex flex-col items-center justify-center gap-0.5"
-                                    title={item.rec.descripcion || item.rec.nombre}
-                                  >
-                                    <div className="flex items-center gap-1">
-                                      <Coffee className="w-3 h-3 text-amber-600 dark:text-amber-400 shrink-0" />
-                                      <span>{item.rec.nombre}</span>
-                                    </div>
-                                    <span className="font-mono text-[10px] text-amber-700 dark:text-amber-400">
-                                      {item.rec.horaInicio.slice(0, 5)} - {item.rec.horaFin.slice(0, 5)}
-                                    </span>
-                                  </div>
-                                )
-                              )
+                                  </button>
+                                );
+                              })
                             )}
 
                             {dayClasses.length > 0 &&
                               studentSalidas.map((sal) => (
                                 <div
                                   key={`parent-sal-${dia}-${sal.idSalida}`}
-                                  className="py-1.5 px-2 rounded-xl bg-sky-50 dark:bg-sky-950/35 text-sky-900 dark:text-sky-200 border border-dashed border-sky-300 dark:border-sky-800/70 text-[10px] font-bold text-center flex flex-col items-center justify-center gap-0.5"
-                                  title={sal.descripcion || sal.nombre}
+                                  className="py-1 px-1.5 rounded-lg bg-sky-50 dark:bg-sky-950/35 text-sky-900 dark:text-sky-200 border border-dashed border-sky-300 dark:border-sky-800/70 text-[10px] font-semibold flex items-center justify-between gap-1"
+                                  title={`${sal.nombre} (${sal.horaSalida.slice(0, 5)})`}
                                 >
-                                  <div className="flex items-center gap-1">
+                                  <span className="flex items-center gap-1 min-w-0">
                                     <DoorOpen className="w-3 h-3 text-sky-600 dark:text-sky-400 shrink-0" />
-                                    <span>{sal.nombre}</span>
-                                  </div>
-                                  <span className="font-mono text-[10px] text-sky-700 dark:text-sky-400">
+                                    <span className="truncate">{sal.nombre}</span>
+                                  </span>
+                                  <span className="font-mono text-[9px] lg:text-[10px] tabular-nums text-sky-700 dark:text-sky-400 shrink-0">
                                     {sal.horaSalida.slice(0, 5)}
                                   </span>
                                 </div>

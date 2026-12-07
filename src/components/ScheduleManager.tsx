@@ -201,8 +201,9 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
   const [suggestionDuration, setSuggestionDuration] = useState<number>(45);
   const [appliedSuggestionKey, setAppliedSuggestionKey] = useState<string | null>(null);
 
-  // Horario Delete Confirmation
+  // Horario Delete Confirmation & Mobile/Tablet Expandable Row Detail
   const [confirmDeleteHorarioId, setConfirmDeleteHorarioId] = useState<number | null>(null);
+  const [expandedScheduleBlockId, setExpandedScheduleBlockId] = useState<number | null>(null);
 
   // Notificar Hora Libre Modal & Feedback State
   const [horaLibreModalOpen, setHoraLibreModalOpen] = useState<boolean>(false);
@@ -1127,54 +1128,49 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-3.5 sm:space-y-4 lg:space-y-6">
       {/* 1. Radar en Tiempo Real "En Clase Ahora" & Receso */}
-      <div className="bg-white dark:bg-[#121212] rounded-3xl p-6 border border-slate-200 dark:border-[#27272A] shadow-sm relative overflow-hidden transition-colors">
-        <div className="flex flex-col lg:flex-row items-start lg:items-center justify-between gap-4 pb-6 border-b border-slate-100 dark:border-[#27272A]">
-          <div className="flex items-center space-x-3.5">
-            <div className="relative">
-              <div className="w-12 h-12 rounded-2xl bg-indigo-50 dark:bg-indigo-950/40 text-indigo-600 dark:text-indigo-400 flex items-center justify-center border border-indigo-100 dark:border-indigo-800/60">
-                <Compass className="w-6 h-6 animate-spin-slow" />
-              </div>
-              <span className="absolute -top-1 -right-1 flex h-3.5 w-3.5">
-                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
-                <span className="relative inline-flex rounded-full h-3.5 w-3.5 bg-emerald-500"></span>
-              </span>
+      <div className="bg-white dark:bg-[#121212] rounded-2xl lg:rounded-3xl p-3.5 sm:p-4 lg:p-6 border border-slate-200 dark:border-[#27272A] shadow-sm relative overflow-hidden transition-colors">
+        <div className="flex flex-col lg:flex-row items-start lg:items-center justify-between gap-2.5 lg:gap-4 pb-3 lg:pb-5 border-b border-slate-100 dark:border-[#27272A]">
+          <div className="flex items-center space-x-3">
+            <div className="w-9 h-9 sm:w-10 sm:h-10 lg:w-12 lg:h-12 rounded-xl lg:rounded-2xl bg-indigo-50 dark:bg-indigo-950/40 text-indigo-600 dark:text-indigo-400 flex items-center justify-center border border-indigo-100 dark:border-indigo-800/60 shrink-0">
+              <Compass className="w-5 h-5 lg:w-6 lg:h-6 animate-spin-slow" />
             </div>
-            <div>
-              <div className="flex items-center space-x-2">
-                <h2 className="text-lg font-bold text-slate-900 dark:text-[#F4F4F5] tracking-tight">
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                <h2 className="text-sm sm:text-base lg:text-lg font-bold text-slate-900 dark:text-[#F4F4F5] tracking-tight">
                   Radar Académico en Tiempo Real
                 </h2>
-                <span className="px-2.5 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wider bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800/60">
-                  En Vivo
+                <span className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400">
+                  · En Vivo
                 </span>
               </div>
-              <p className="text-xs text-slate-500 dark:text-[#A1A1AA] mt-0.5">
+              <p className="text-[11px] sm:text-xs text-slate-500 dark:text-[#A1A1AA] mt-0.5 hidden sm:block">
                 Detección automática de la clase activa o receso según la hora oficial
               </p>
             </div>
           </div>
 
           {/* Clock & Simulation Switch */}
-          <div className="flex flex-wrap items-center gap-3 w-full lg:w-auto">
-            <div className="flex items-center space-x-2 bg-slate-50 dark:bg-[#181818] px-3.5 py-2 rounded-2xl border border-slate-200 dark:border-[#27272A]">
-              <Clock className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
-              <span className="font-mono font-bold text-sm text-slate-800 dark:text-[#F4F4F5]">
+          <div className="flex flex-wrap items-center gap-2 w-full lg:w-auto">
+            <div className="flex items-center space-x-1.5 bg-slate-50 dark:bg-[#181818] px-2.5 py-1.5 lg:px-3.5 lg:py-2 rounded-xl lg:rounded-2xl border border-slate-200 dark:border-[#27272A]">
+              <Clock className="w-3.5 h-3.5 lg:w-4 lg:h-4 text-indigo-600 dark:text-indigo-400" />
+              <span className="font-mono tabular-nums font-bold text-xs lg:text-sm text-slate-800 dark:text-[#F4F4F5]">
                 {activeDay}, {activeTime}
               </span>
             </div>
 
             <button
+              type="button"
               onClick={() => setUseSimulation(!useSimulation)}
-              className={`flex items-center space-x-2 px-3.5 py-2 rounded-2xl text-xs font-bold transition-all cursor-pointer border ${
+              className={`flex items-center space-x-1.5 px-2.5 py-1.5 lg:px-3.5 lg:py-2 rounded-xl lg:rounded-2xl text-xs font-bold transition-all cursor-pointer border min-h-[36px] ${
                 useSimulation
                   ? 'bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border-amber-300 dark:border-amber-700/60 shadow-2xs'
-                  : 'bg-slate-100 dark:bg-[#181818] text-slate-600 dark:text-[#A1A1AA] border-slate-200 dark:border-[#27272A] hover:bg-slate-200 dark:hover:bg-[#222222]'
+                  : 'bg-slate-100 dark:bg-[#181818] text-slate-700 dark:text-zinc-300 border-slate-200 dark:border-[#27272A] hover:bg-slate-200 dark:hover:bg-[#222222]'
               }`}
             >
               <Sliders className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
-              <span>{useSimulation ? 'Modo Simulación Activo' : 'Simular Hora'}</span>
+              <span>{useSimulation ? 'Simulación Activa' : 'Simular Hora'}</span>
             </button>
           </div>
         </div>
@@ -1242,33 +1238,34 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
         )}
 
         {/* Live Status Card: Recess OR Active Class OR Free Block */}
-        <div className="mt-6">
+        <div className="mt-3.5 lg:mt-5">
           {liveClassStatus?.isRecess ? (
-            <div className="p-6 rounded-2xl bg-amber-50/90 dark:bg-[#181818] border border-amber-200 dark:border-amber-900/50 shadow-xs flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
-              <div className="flex items-center space-x-4">
-                <div className="w-14 h-14 rounded-2xl bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-400 flex items-center justify-center border border-amber-200 dark:border-amber-800/50 shrink-0">
-                  <Coffee className="w-8 h-8 text-amber-600 dark:text-amber-400" />
+            <div className="p-3.5 sm:p-4 lg:p-5 rounded-xl lg:rounded-2xl bg-amber-50/90 dark:bg-[#181818] border border-amber-200 dark:border-amber-900/50 shadow-xs flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2.5 lg:gap-4">
+              <div className="flex items-center space-x-3">
+                <div className="w-10 h-10 lg:w-12 lg:h-12 rounded-xl bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-400 flex items-center justify-center border border-amber-200 dark:border-amber-800/50 shrink-0">
+                  <Coffee className="w-5 h-5 lg:w-6 lg:h-6 text-amber-600 dark:text-amber-400" />
                 </div>
                 <div>
-                  <div className="flex items-center gap-2">
-                    <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-200/80 dark:bg-amber-950/80 text-amber-900 dark:text-amber-300 border border-transparent dark:border-amber-700/40">
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px]">
+                    <span className="font-bold text-amber-800 dark:text-amber-300">
                       Pausa Institucional
                     </span>
-                    <span className="font-mono text-xs font-bold text-amber-800 dark:text-amber-400">
+                    <span aria-hidden="true" className="text-amber-500">·</span>
+                    <span className="font-mono tabular-nums font-bold text-amber-800 dark:text-amber-400">
                       {liveClassStatus.recess?.horaInicio} - {liveClassStatus.recess?.horaFin}
                     </span>
                   </div>
-                  <h3 className="text-xl font-black text-amber-950 dark:text-[#F4F4F5] mt-1">
+                  <h3 className="text-base lg:text-lg font-black text-amber-950 dark:text-[#F4F4F5] leading-snug">
                     {liveClassStatus.recess?.nombre}
                   </h3>
-                  <p className="text-xs text-amber-800 dark:text-[#A1A1AA] mt-0.5">
+                  <p className="text-xs text-amber-800 dark:text-[#A1A1AA] line-clamp-1 sm:line-clamp-none">
                     {liveClassStatus.recess?.descripcion ||
                       'Los estudiantes y docentes se encuentran en receso pedagógico.'}
                   </p>
                 </div>
               </div>
 
-              <div className="bg-white/90 dark:bg-[#121212] backdrop-blur-md px-4 py-2.5 rounded-xl border border-amber-200 dark:border-[#27272A] text-center self-start md:self-auto">
+              <div className="hidden sm:block bg-white/90 dark:bg-[#121212] px-3 py-1.5 rounded-xl border border-amber-200 dark:border-[#27272A] text-center shrink-0">
                 <p className="text-[10px] font-bold uppercase tracking-wider text-amber-800 dark:text-amber-400">
                   Estado
                 </p>
@@ -1276,28 +1273,28 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
               </div>
             </div>
           ) : liveClassStatus?.isActive && liveClassStatus.block ? (
-            <div className="p-6 rounded-2xl bg-gradient-to-r from-emerald-50 via-teal-50 to-indigo-50 dark:from-emerald-950/30 dark:via-[#181818] dark:to-indigo-950/30 border border-emerald-200 dark:border-emerald-500/30 shadow-xs">
-              <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
-                <div className="space-y-1">
+            <div className="p-3.5 sm:p-4 lg:p-5 rounded-xl lg:rounded-2xl bg-gradient-to-r from-emerald-50 via-teal-50 to-indigo-50 dark:from-emerald-950/30 dark:via-[#181818] dark:to-indigo-950/30 border border-emerald-200 dark:border-emerald-500/30 shadow-xs">
+              <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-3 lg:gap-4">
+                <div className="space-y-1 min-w-0">
                   <div className="flex items-center space-x-2">
                     <span className="px-2 py-0.5 rounded-md text-[10px] font-black uppercase tracking-wider bg-emerald-600 text-white">
                       En Clase Ahora
                     </span>
-                    <span className="text-xs font-mono font-bold text-slate-700 dark:text-[#A1A1AA]">
+                    <span className="text-xs font-mono tabular-nums font-bold text-slate-700 dark:text-[#A1A1AA]">
                       {liveClassStatus.block.horaInicio} - {liveClassStatus.block.horaFin}
                     </span>
                   </div>
 
-                  <h3 className="text-2xl font-black tracking-tight text-slate-900 dark:text-[#F4F4F5] pt-1">
+                  <h3 className="text-lg sm:text-xl lg:text-2xl font-black tracking-tight text-slate-900 dark:text-[#F4F4F5] leading-snug">
                     {liveClassStatus.materia?.nombreMateria}
                   </h3>
 
-                  <div className="flex flex-wrap items-center gap-3 text-xs text-slate-600 dark:text-[#A1A1AA]">
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-600 dark:text-[#A1A1AA]">
                     <span className="font-semibold text-indigo-700 dark:text-indigo-400">
-                      {anos.find((a) => a.idAno === liveClassStatus.block?.idAno)?.nombreNivel} - Sección{' '}
+                      {anos.find((a) => a.idAno === liveClassStatus.block?.idAno)?.nombreNivel} · Secc.{' '}
                       {liveClassStatus.seccion?.nombreSeccion}
                     </span>
-                    <span>•</span>
+                    <span aria-hidden="true">·</span>
                     <span className="flex items-center gap-1 font-medium">
                       <User className="w-3.5 h-3.5 text-slate-400 dark:text-[#71717A]" />
                       {liveClassStatus.teachersLabel}
@@ -1315,15 +1312,16 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
                       return (
                         <>
                           {(liveClassStatus.block!.esSuplencia || activeSup) && (
-                            <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
+                            <span className="text-[11px] font-bold text-amber-800 dark:text-amber-300">
+                              ·{' '}
                               {activeSup
-                                ? `Cubierta por suplencia: ${activeSup.suplenteNombre || ''} ${activeSup.suplenteApellidos || ''}`.trim()
+                                ? `Suplencia: ${activeSup.suplenteNombre || ''} ${activeSup.suplenteApellidos || ''}`.trim()
                                 : `Suplencia de: ${liveClassStatus.block!.docenteTitularNombre || 'Docente Titular'}`}
                             </span>
                           )}
                           {showHoraLibreBtn && (
-                            <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-slate-100 dark:bg-[#121212] text-slate-600 dark:text-zinc-300 border border-slate-200 dark:border-[#27272A]">
-                              Sin suplente activo
+                            <span className="text-[11px] font-medium text-slate-500 dark:text-zinc-400">
+                              · Sin suplente activo
                             </span>
                           )}
                         </>
@@ -1332,7 +1330,7 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
                   </div>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <div className="flex flex-wrap items-center gap-2 shrink-0 w-full md:w-auto">
                   {(() => {
                     const block = liveClassStatus.block!;
                     const activeSup = getActiveSuplenciaForClass({
@@ -1362,9 +1360,9 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
                             ? 'Notificaciones pausadas: no hay un lapso escolar activo'
                             : 'Notificar hora libre a representantes'
                         }
-                        className="px-4 py-2.5 rounded-2xl bg-amber-500 hover:bg-amber-600 text-white dark:text-slate-950 text-xs font-extrabold transition-all shadow-sm flex items-center space-x-2 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                        className="px-3 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-white dark:text-slate-950 text-xs font-extrabold transition-all shadow-sm flex items-center space-x-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed min-h-[38px]"
                       >
-                        <AlertTriangle className="w-4 h-4 shrink-0" />
+                        <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
                         <span>{isVacationNoLapso ? 'Alertas en pausa' : 'Notificar hora libre'}</span>
                       </button>
                     );
@@ -1385,22 +1383,22 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
                           ? 'Pase de asistencia pausado: no hay un lapso escolar activo'
                           : 'Ir al Pase de Asistencia'
                       }
-                      className="px-5 py-2.5 rounded-2xl bg-indigo-600 hover:bg-indigo-700 dark:bg-indigo-600 dark:hover:bg-indigo-500 text-white text-xs font-bold transition-all shadow-md dark:shadow-none flex items-center space-x-2 shrink-0 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                      className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 dark:bg-indigo-600 dark:hover:bg-indigo-500 text-white text-xs font-bold transition-all shadow-md dark:shadow-none flex items-center space-x-1.5 shrink-0 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed min-h-[38px]"
                     >
                       <span>{isVacationNoLapso ? 'Asistencia en pausa' : 'Ir al Pase de Asistencia'}</span>
-                      <ArrowRight className="w-4 h-4" />
+                      <ArrowRight className="w-3.5 h-3.5" />
                     </button>
                   )}
                 </div>
               </div>
 
               {/* Progress Bar */}
-              <div className="mt-5 pt-4 border-t border-emerald-100 dark:border-[#27272A]">
-                <div className="flex items-center justify-between text-xs font-semibold text-slate-600 dark:text-[#A1A1AA] mb-1.5">
+              <div className="mt-3 pt-2.5 lg:mt-4 lg:pt-3.5 border-t border-emerald-100 dark:border-[#27272A]">
+                <div className="flex items-center justify-between text-[11px] lg:text-xs font-semibold text-slate-600 dark:text-[#A1A1AA] mb-1 tabular-nums">
                   <span>Progreso del bloque: {liveClassStatus.progressPercent}%</span>
                   <span>{liveClassStatus.remaining} min restantes</span>
                 </div>
-                <div className="w-full bg-white/80 dark:bg-[#27272A] rounded-full h-2 overflow-hidden border border-emerald-200 dark:border-[#3F3F46]">
+                <div className="w-full bg-white/80 dark:bg-[#27272A] rounded-full h-1.5 lg:h-2 overflow-hidden border border-emerald-200 dark:border-[#3F3F46]">
                   <div
                     className="bg-emerald-500 dark:bg-emerald-400 h-full rounded-full transition-all duration-500"
                     style={{ width: `${liveClassStatus.progressPercent}%` }}
@@ -1409,27 +1407,29 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
               </div>
             </div>
           ) : liveClassStatus?.isSalida && liveClassStatus.salida ? (
-            <div className="p-6 rounded-2xl bg-sky-50/90 dark:bg-[#181818] border border-sky-200 dark:border-sky-900/50 shadow-xs flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
-              <div className="flex items-center space-x-4">
-                <div className="w-14 h-14 rounded-2xl bg-sky-100 dark:bg-sky-950/60 text-sky-700 dark:text-sky-400 flex items-center justify-center border border-sky-200 dark:border-sky-800/50 shrink-0">
-                  <DoorOpen className="w-8 h-8 text-sky-600 dark:text-sky-400" />
+            <div className="p-3.5 sm:p-4 lg:p-5 rounded-xl lg:rounded-2xl bg-sky-50/90 dark:bg-[#181818] border border-sky-200 dark:border-sky-900/50 shadow-xs flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2.5 lg:gap-4">
+              <div className="flex items-center space-x-3">
+                <div className="w-10 h-10 lg:w-12 lg:h-12 rounded-xl bg-sky-100 dark:bg-sky-950/60 text-sky-700 dark:text-sky-400 flex items-center justify-center border border-sky-200 dark:border-sky-800/50 shrink-0">
+                  <DoorOpen className="w-5 h-5 lg:w-6 lg:h-6 text-sky-600 dark:text-sky-400" />
                 </div>
                 <div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-sky-200/80 dark:bg-sky-950/80 text-sky-900 dark:text-sky-300 border border-transparent dark:border-sky-700/40">
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px]">
+                    <span className="font-bold text-sky-800 dark:text-sky-300">
                       Hora de Salida Institucional
                     </span>
-                    <span className="font-mono text-xs font-bold text-sky-800 dark:text-sky-400">
+                    <span aria-hidden="true" className="text-sky-500">·</span>
+                    <span className="font-mono tabular-nums font-bold text-sky-800 dark:text-sky-400">
                       {liveClassStatus.salida.horaSalida.slice(0, 5)}
                     </span>
-                    <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-white dark:bg-[#121212] text-sky-800 dark:text-sky-300 border border-sky-200 dark:border-sky-800">
+                    <span aria-hidden="true" className="text-sky-500">·</span>
+                    <span className="font-semibold text-sky-700 dark:text-sky-300">
                       {liveClassStatus.salida.nombreNivel || 'Toda la institución'}
                     </span>
                   </div>
-                  <h3 className="text-xl font-black text-sky-950 dark:text-[#F4F4F5] mt-1">
+                  <h3 className="text-base lg:text-lg font-black text-sky-950 dark:text-[#F4F4F5] leading-snug">
                     {liveClassStatus.salida.nombre}
                   </h3>
-                  <p className="text-xs text-sky-800 dark:text-[#A1A1AA] mt-0.5">
+                  <p className="text-xs text-sky-800 dark:text-[#A1A1AA] line-clamp-1 sm:line-clamp-none">
                     {liveClassStatus.salida.descripcion ||
                       'Jornada académica finalizada. Los representantes reciben alerta push al llegar la hora de salida.'}
                   </p>
@@ -1448,7 +1448,7 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
                       ? 'Notificaciones pausadas: no hay un lapso escolar activo'
                       : 'Notificar Salida por Push'
                   }
-                  className="px-4 py-2.5 rounded-2xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold transition-all shadow-sm flex items-center space-x-2 shrink-0 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                  className="px-3.5 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold transition-all shadow-sm flex items-center space-x-1.5 shrink-0 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed min-h-[38px]"
                 >
                   {notifyingSalidaId === liveClassStatus.salida.idSalida ? (
                     <Loader2 className="w-4 h-4 animate-spin" />
@@ -1460,14 +1460,16 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
               )}
             </div>
           ) : (
-            <div className="p-6 rounded-2xl bg-slate-50 dark:bg-[#181818] border border-slate-200 dark:border-[#27272A] text-center py-8">
-              <Clock className="w-8 h-8 text-slate-400 dark:text-[#71717A] mx-auto mb-2" />
-              <h4 className="text-sm font-bold text-slate-700 dark:text-[#F4F4F5]">
-                No hay clases programadas en este momento
-              </h4>
-              <p className="text-xs text-slate-400 dark:text-[#A1A1AA] mt-0.5">
-                Para el año y sección seleccionados ({activeDay}, {activeTime})
-              </p>
+            <div className="px-4 py-3.5 sm:py-4 lg:py-6 rounded-xl lg:rounded-2xl bg-slate-50 dark:bg-[#181818] border border-slate-200 dark:border-[#27272A] flex items-center justify-center gap-3 text-left sm:text-center sm:flex-col sm:gap-1">
+              <Clock className="w-5 h-5 lg:w-7 lg:h-7 text-slate-400 dark:text-[#71717A] shrink-0" />
+              <div>
+                <h4 className="text-xs sm:text-sm font-bold text-slate-700 dark:text-[#F4F4F5]">
+                  No hay clases programadas en este momento
+                </h4>
+                <p className="text-[11px] sm:text-xs text-slate-500 dark:text-[#A1A1AA]">
+                  Para el año y sección seleccionados ({activeDay}, {activeTime})
+                </p>
+              </div>
             </div>
           )}
         </div>
@@ -1501,18 +1503,18 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
       )}
 
       {/* 2. Malla Semanal Interactiva & Gestión de Conflictos */}
-      <div className="bg-white dark:bg-[#121212] rounded-3xl p-6 border border-slate-200 dark:border-[#27272A] shadow-sm transition-colors">
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-6 border-b border-slate-100 dark:border-[#27272A]">
+      <div className="bg-white dark:bg-[#121212] rounded-2xl lg:rounded-3xl p-3.5 sm:p-4 lg:p-6 border border-slate-200 dark:border-[#27272A] shadow-sm transition-colors">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 pb-3.5 lg:pb-5 border-b border-slate-100 dark:border-[#27272A]">
           <div>
-            <h2 className="text-lg font-bold text-slate-900 dark:text-[#F4F4F5] tracking-tight">
+            <h2 className="text-base lg:text-lg font-bold text-slate-900 dark:text-[#F4F4F5] tracking-tight">
               Malla Horaria Semanal Oficial
             </h2>
-            <p className="text-xs text-slate-500 dark:text-[#A1A1AA]">
+            <p className="text-[11px] sm:text-xs text-slate-500 dark:text-[#A1A1AA] hidden sm:block">
               Distribución visual por días con detección inteligente de cruces de sección, docentes, recesos y salida institucional
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
             <ReloadTableButton
               size="md"
               onReload={handleReloadSchedule}
@@ -1524,31 +1526,31 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
                   type="button"
                   onClick={handleAutoResolve}
                   disabled={autoResolving}
-                  className="px-3.5 py-2 rounded-xl text-xs font-bold text-emerald-800 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/50 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 border border-emerald-200 dark:border-emerald-800 transition-colors flex items-center space-x-1.5 cursor-pointer shadow-2xs disabled:opacity-50"
+                  className="px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-xl text-xs font-bold text-emerald-800 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/50 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 border border-emerald-200 dark:border-emerald-800 transition-colors flex items-center space-x-1.5 cursor-pointer shadow-2xs disabled:opacity-50 whitespace-nowrap"
                   title="Resolver automáticamente cualquier solapamiento o choque de materias, secciones, docentes, recesos o salida"
                 >
                   <Wand2 className={`w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 ${autoResolving ? 'animate-spin' : ''}`} />
-                  <span>{autoResolving ? 'Resolviendo...' : 'Auto-Resolver Cruces'}</span>
+                  <span>{autoResolving ? 'Resolviendo...' : 'Auto-Resolver'}</span>
                 </button>
 
                 <button
                   type="button"
                   onClick={() => openRecessModal()}
-                  className="px-3.5 py-2 rounded-xl text-xs font-bold text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/50 hover:bg-amber-100 dark:hover:bg-amber-900/60 border border-amber-200 dark:border-amber-800 transition-colors flex items-center space-x-1.5 cursor-pointer shadow-2xs"
+                  className="px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-xl text-xs font-bold text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/50 hover:bg-amber-100 dark:hover:bg-amber-900/60 border border-amber-200 dark:border-amber-800 transition-colors flex items-center space-x-1.5 cursor-pointer shadow-2xs whitespace-nowrap"
                   title="Configurar bloques de receso escolar institucional"
                 >
                   <Coffee className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
-                  <span>Configurar Recesos ({recesosList.length})</span>
+                  <span>Recesos ({recesosList.length})</span>
                 </button>
 
                 <button
                   type="button"
                   onClick={() => openSalidaModal()}
-                  className="px-3.5 py-2 rounded-xl text-xs font-bold text-sky-800 dark:text-sky-300 bg-sky-50 dark:bg-sky-950/50 hover:bg-sky-100 dark:hover:bg-sky-900/60 border border-sky-200 dark:border-sky-800 transition-colors flex items-center space-x-1.5 cursor-pointer shadow-2xs"
+                  className="px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-xl text-xs font-bold text-sky-800 dark:text-sky-300 bg-sky-50 dark:bg-sky-950/50 hover:bg-sky-100 dark:hover:bg-sky-900/60 border border-sky-200 dark:border-sky-800 transition-colors flex items-center space-x-1.5 cursor-pointer shadow-2xs whitespace-nowrap"
                   title="Configurar hora oficial de salida y notificación push"
                 >
                   <DoorOpen className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
-                  <span>Configurar Salida ({salidasList.length})</span>
+                  <span>Salida ({salidasList.length})</span>
                 </button>
               </>
             )}
@@ -1559,7 +1561,7 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
                   type="button"
                   disabled={isVacationNoLapso}
                   onClick={() => openHoraLibreModal()}
-                  className="px-3.5 py-2 rounded-xl text-xs font-bold text-amber-900 dark:text-amber-200 bg-amber-50 dark:bg-amber-950/50 hover:bg-amber-100 dark:hover:bg-amber-900/60 border border-amber-200 dark:border-amber-800 transition-colors flex items-center space-x-1.5 cursor-pointer shadow-2xs disabled:opacity-50 disabled:cursor-not-allowed"
+                  className="px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-xl text-xs font-bold text-amber-900 dark:text-amber-200 bg-amber-50 dark:bg-amber-950/50 hover:bg-amber-100 dark:hover:bg-amber-900/60 border border-amber-200 dark:border-amber-800 transition-colors flex items-center space-x-1.5 cursor-pointer shadow-2xs disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap"
                   title={
                     isVacationNoLapso
                       ? 'Notificaciones pausadas: no hay un lapso escolar activo'
@@ -1567,16 +1569,16 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
                   }
                 >
                   <AlertTriangle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
-                  <span>{isVacationNoLapso ? 'Hora Libre (En pausa)' : 'Notificar Hora Libre'}</span>
+                  <span>{isVacationNoLapso ? 'Hora Libre (Pausa)' : 'Hora Libre'}</span>
                 </button>
 
                 <button
                   type="button"
                   onClick={() => openModal()}
-                  className="px-4 py-2 rounded-xl text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 transition-all shadow-md shadow-indigo-100 dark:shadow-none flex items-center space-x-1.5 cursor-pointer"
+                  className="px-3 sm:px-4 py-1.5 sm:py-2 rounded-xl text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 transition-all shadow-md shadow-indigo-100 dark:shadow-none flex items-center space-x-1.5 cursor-pointer whitespace-nowrap"
                 >
                   <Plus className="w-4 h-4" />
-                  <span>Nuevo Bloque Horario</span>
+                  <span>Nuevo Bloque</span>
                 </button>
               </>
             )}
@@ -1586,7 +1588,7 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
         {/* Auto-Resolve Toast Notification */}
         {autoResolveToast && (
           <div
-            className={`mt-4 p-3.5 rounded-2xl flex items-center justify-between border ${
+            className={`mt-3 p-3 rounded-xl flex items-center justify-between border ${
               autoResolveToast.type === 'success'
                 ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-900 dark:text-emerald-200'
                 : 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800 text-rose-900 dark:text-rose-200'
@@ -1601,6 +1603,7 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
               <span>{autoResolveToast.message}</span>
             </div>
             <button
+              type="button"
               onClick={() => setAutoResolveToast(null)}
               className="text-xs font-bold px-2 py-0.5 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
             >
@@ -1609,52 +1612,10 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
           </div>
         )}
 
-        {/* Institutional Recesses Bar */}
-        {recesosList.length > 0 && (
-          <div className="mt-4 p-3.5 rounded-2xl bg-amber-50/90 dark:bg-amber-950/25 border border-amber-200 dark:border-amber-800/70 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-2.5">
-              <span className="text-xs font-bold text-amber-900 dark:text-amber-300 flex items-center gap-1.5">
-                <Coffee className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
-                <span>Recesos Institucionales Oficiales:</span>
-              </span>
-              <div className="flex flex-wrap gap-2">
-                {recesosList.map((rec) => (
-                  <div
-                    key={rec.idReceso}
-                    className={`inline-flex items-center gap-2 text-xs px-3 py-1 rounded-xl border transition-all ${
-                      rec.activo !== false
-                        ? 'bg-white dark:bg-[#181818] text-amber-900 dark:text-amber-200 border-amber-200 dark:border-amber-800/80 shadow-2xs'
-                        : 'bg-slate-100 dark:bg-[#181818]/50 text-slate-500 dark:text-slate-400 border-slate-200 dark:border-[#27272A] opacity-75'
-                    }`}
-                    title={rec.descripcion || rec.nombre}
-                  >
-                    <span className="w-2 h-2 rounded-full bg-amber-500 shrink-0" />
-                    <span className="font-bold">{rec.nombre}</span>
-                    <span className="font-mono font-bold text-amber-700 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/60 px-1.5 py-0.5 rounded-md border border-amber-200/60 dark:border-amber-800/60">
-                      {rec.horaInicio.slice(0, 5)} - {rec.horaFin.slice(0, 5)}
-                    </span>
-                    {rec.descripcion && (
-                      <span className="hidden md:inline text-[11px] text-amber-700/80 dark:text-amber-300/70 font-normal">
-                        • {rec.descripcion}
-                      </span>
-                    )}
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            {canManage && (
-              <span className="text-[11px] text-amber-700 dark:text-amber-400/90 font-medium shrink-0">
-                (Aplica para todos los años y secciones)
-              </span>
-            )}
-          </div>
-        )}
-
         {/* Departure Push Dispatch Toast */}
         {salidaPushToast && (
           <div
-            className={`mt-4 p-3.5 rounded-2xl flex items-center justify-between border ${
+            className={`mt-3 p-3 rounded-xl flex items-center justify-between border ${
               salidaPushToast.type === 'success'
                 ? 'bg-sky-50 dark:bg-sky-950/40 border-sky-200 dark:border-sky-800 text-sky-900 dark:text-sky-200'
                 : 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800 text-rose-900 dark:text-rose-200'
@@ -1678,75 +1639,78 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
           </div>
         )}
 
-        {/* Institutional Departure Times Bar */}
-        {salidasList.length > 0 && (
-          <div className="mt-4 p-3.5 rounded-2xl bg-sky-50/90 dark:bg-sky-950/25 border border-sky-200 dark:border-sky-800/70 flex flex-col gap-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-xs font-bold text-sky-900 dark:text-sky-300 flex items-center gap-1.5">
-                <DoorOpen className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
-                <span>Hora de Salida Institucional Oficial:</span>
-              </span>
-              <span className="text-[11px] text-sky-700 dark:text-sky-400/90 font-medium">
-                Las alertas push se envían automáticamente al llegar la hora o de forma manual
-              </span>
-            </div>
+        {/* Slim Unified Institutional Recesses & Departure Strip */}
+        {(recesosList.length > 0 || salidasList.length > 0) && (
+          <div className="mt-3 px-3 py-2 rounded-xl bg-slate-50/90 dark:bg-[#181818] border border-slate-200 dark:border-[#27272A] flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[11px]">
+            {recesosList.map((rec) => (
+              <div
+                key={rec.idReceso}
+                className={`inline-flex items-center gap-1.5 ${
+                  rec.activo !== false
+                    ? 'text-amber-800 dark:text-amber-300'
+                    : 'text-slate-400 dark:text-zinc-500 line-through'
+                }`}
+                title={rec.descripcion || rec.nombre}
+              >
+                <Coffee className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+                <span className="font-semibold">{rec.nombre}</span>
+                <span className="font-mono tabular-nums font-bold">
+                  {rec.horaInicio.slice(0, 5)}–{rec.horaFin.slice(0, 5)}
+                </span>
+              </div>
+            ))}
 
-            <div className="flex flex-wrap gap-2">
-              {salidasList.map((sal) => (
-                <div
-                  key={sal.idSalida}
-                  className={`inline-flex flex-wrap items-center gap-2 text-xs px-3 py-1.5 rounded-xl border transition-all ${
-                    sal.activo !== false
-                      ? 'bg-white dark:bg-[#181818] text-sky-900 dark:text-sky-200 border-sky-200 dark:border-sky-800/80 shadow-2xs'
-                      : 'bg-slate-100 dark:bg-[#181818]/50 text-slate-500 dark:text-slate-400 border-slate-200 dark:border-[#27272A] opacity-75'
-                  }`}
-                  title={sal.descripcion || sal.nombre}
-                >
-                  <span className="w-2 h-2 rounded-full bg-sky-500 shrink-0" />
-                  <span className="font-bold">{sal.nombre}</span>
-                  <span className="font-mono font-bold text-sky-700 dark:text-sky-400 bg-sky-50 dark:bg-sky-950/60 px-1.5 py-0.5 rounded-md border border-sky-200/60 dark:border-sky-800/60">
-                    {sal.horaSalida.slice(0, 5)}
-                  </span>
-                  <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-slate-100 dark:bg-[#27272A] text-slate-600 dark:text-slate-300">
-                    {sal.nombreNivel || 'Toda la institución'}
-                  </span>
-                  {sal.notificarPush && (
-                    <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/60">
-                      Push Auto
-                    </span>
-                  )}
-                  {canManageGlobalScheduleTools && sal.activo !== false && (
-                    <button
-                      type="button"
-                      onClick={() => handleNotifySalida(sal.idSalida)}
-                      disabled={isVacationNoLapso || notifyingSalidaId === sal.idSalida}
-                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-[10px] font-bold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
-                      title={
-                        isVacationNoLapso
-                          ? 'Notificaciones pausadas: no hay un lapso escolar activo'
-                          : 'Enviar notificación push de hora de salida ahora a los representantes'
-                      }
-                    >
-                      {notifyingSalidaId === sal.idSalida ? (
-                        <Loader2 className="w-3 h-3 animate-spin" />
-                      ) : (
-                        <Send className="w-3 h-3" />
-                      )}
-                      <span>{isVacationNoLapso ? 'En pausa' : 'Notificar Salida'}</span>
-                    </button>
-                  )}
-                </div>
-              ))}
-            </div>
+            {recesosList.length > 0 && salidasList.length > 0 && (
+              <span className="text-slate-300 dark:text-zinc-700 hidden sm:inline" aria-hidden="true">|</span>
+            )}
+
+            {salidasList.map((sal) => (
+              <div
+                key={sal.idSalida}
+                className={`inline-flex items-center gap-1.5 ${
+                  sal.activo !== false
+                    ? 'text-sky-800 dark:text-sky-300'
+                    : 'text-slate-400 dark:text-zinc-500 line-through'
+                }`}
+                title={sal.descripcion || sal.nombre}
+              >
+                <DoorOpen className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
+                <span className="font-semibold">{sal.nombre}</span>
+                <span className="font-mono tabular-nums font-bold">{sal.horaSalida.slice(0, 5)}</span>
+                <span className="text-slate-500 dark:text-zinc-400">
+                  · {sal.nombreNivel || 'General'}
+                </span>
+                {canManageGlobalScheduleTools && sal.activo !== false && (
+                  <button
+                    type="button"
+                    onClick={() => handleNotifySalida(sal.idSalida)}
+                    disabled={isVacationNoLapso || notifyingSalidaId === sal.idSalida}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-sky-600 hover:bg-sky-700 text-white text-[10px] font-bold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+                    title={
+                      isVacationNoLapso
+                        ? 'Notificaciones pausadas: no hay un lapso escolar activo'
+                        : 'Enviar notificación push de hora de salida ahora a los representantes'
+                    }
+                  >
+                    {notifyingSalidaId === sal.idSalida ? (
+                      <Loader2 className="w-2.5 h-2.5 animate-spin" />
+                    ) : (
+                      <Send className="w-2.5 h-2.5" />
+                    )}
+                    <span>{isVacationNoLapso ? 'Pausa' : 'Avisar'}</span>
+                  </button>
+                )}
+              </div>
+            ))}
           </div>
         )}
 
         {/* Filters Bar: Año, Sección, Docente */}
-        <div className="mt-5 p-4 rounded-2xl bg-slate-50 dark:bg-[#181818] border border-slate-200 dark:border-[#27272A]">
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <div className="mt-3 p-2.5 sm:p-3 rounded-xl lg:rounded-2xl bg-slate-50 dark:bg-[#181818] border border-slate-200 dark:border-[#27272A]">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 sm:gap-3">
             <div>
-              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                Año Escolar:
+              <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
+                Año Escolar
               </label>
               <select
                 value={selectedAnoId}
@@ -1756,7 +1720,7 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
                   const firstSec = secciones.find((s) => s.idAno === newAno)?.idSeccion || 0;
                   setSelectedSeccionId(firstSec);
                 }}
-                className="w-full px-3 py-2 rounded-xl text-xs font-bold border border-slate-200 dark:border-[#27272A] bg-white dark:bg-[#121212] text-slate-900 dark:text-[#F4F4F5] focus:outline-none focus:ring-2 focus:ring-indigo-500 cursor-pointer"
+                className="w-full px-2.5 py-1.5 sm:py-2 rounded-xl text-xs font-bold border border-slate-200 dark:border-[#27272A] bg-white dark:bg-[#121212] text-slate-900 dark:text-[#F4F4F5] focus:outline-none focus:ring-2 focus:ring-indigo-500 cursor-pointer min-h-[36px]"
               >
                 {availableAnos.length === 0 ? (
                   <option value={0}>Sin años escolares asignados</option>
@@ -1771,13 +1735,13 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
             </div>
 
             <div>
-              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                Sección:
+              <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
+                Sección
               </label>
               <select
                 value={selectedSeccionId}
                 onChange={(e) => setSelectedSeccionId(Number(e.target.value))}
-                className="w-full px-3 py-2 rounded-xl text-xs font-bold border border-slate-200 dark:border-[#27272A] bg-white dark:bg-[#121212] text-slate-900 dark:text-[#F4F4F5] focus:outline-none focus:ring-2 focus:ring-indigo-500 cursor-pointer"
+                className="w-full px-2.5 py-1.5 sm:py-2 rounded-xl text-xs font-bold border border-slate-200 dark:border-[#27272A] bg-white dark:bg-[#121212] text-slate-900 dark:text-[#F4F4F5] focus:outline-none focus:ring-2 focus:ring-indigo-500 cursor-pointer min-h-[36px]"
               >
                 <option value={0}>Todas las secciones</option>
                 {availableSecciones.map((s) => (
@@ -1789,13 +1753,13 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
             </div>
 
             <div>
-              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                Filtrar por Docente:
+              <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
+                Docente
               </label>
               <select
                 value={selectedDocenteId}
                 onChange={(e) => setSelectedDocenteId(Number(e.target.value))}
-                className="w-full px-3 py-2 rounded-xl text-xs font-bold border border-slate-200 dark:border-[#27272A] bg-white dark:bg-[#121212] text-slate-900 dark:text-[#F4F4F5] focus:outline-none focus:ring-2 focus:ring-indigo-500 cursor-pointer"
+                className="w-full px-2.5 py-1.5 sm:py-2 rounded-xl text-xs font-bold border border-slate-200 dark:border-[#27272A] bg-white dark:bg-[#121212] text-slate-900 dark:text-[#F4F4F5] focus:outline-none focus:ring-2 focus:ring-indigo-500 cursor-pointer min-h-[36px]"
               >
                 <option value={0}>Todos los docentes</option>
                 {availableDocentesFilter.map((d) => (
@@ -1823,45 +1787,43 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
         )}
 
         {/* Weekly Day Columns Grid */}
-        {(!loading || horariosList.length > 0) && (
+        {!(loading && horariosList.length === 0) && (
           <>
-            {/* Mobile & Tablet View (< lg): Interactive Day Selector Tabs */}
-            <div className="lg:hidden mt-6 space-y-4">
-              <div className="relative">
-                <div className="flex items-center gap-1.5 p-1.5 bg-slate-100 dark:bg-[#181818] rounded-2xl border border-slate-200 dark:border-[#27272A] overflow-x-auto scrollbar-none">
-                  {DIAS_SEMANA.map((dia) => {
-                    const isSelected = selectedDayTab === dia;
-                    const isToday = dia === activeDay;
-                    const count = filteredGridHorarios.filter((h) => h.diaSemana === dia).length;
-                    return (
-                      <button
-                        key={dia}
-                        type="button"
-                        onClick={() => setSelectedDayTab(dia)}
-                        className={`flex-1 min-w-[72px] py-2.5 px-2 rounded-xl text-xs font-bold transition-all text-center flex flex-col items-center justify-center gap-0.5 cursor-pointer ${
-                          isSelected
-                            ? 'bg-white dark:bg-[#27272A] text-indigo-700 dark:text-indigo-400 shadow-xs border border-slate-200/80 dark:border-[#3F3F46]'
-                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-                        }`}
-                      >
-                        <div className="flex items-center gap-1">
-                          <span>{dia}</span>
-                          {isToday && (
-                            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
-                          )}
-                        </div>
-                        <span className="text-[10px] opacity-75 font-normal">
-                          {count} {count === 1 ? 'bloque' : 'bloques'}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-                {/* Subtle right scroll fade gradient indicator */}
-                <div className="pointer-events-none absolute right-0 top-0 bottom-0 w-8 bg-gradient-to-l from-slate-100 dark:from-[#181818] to-transparent rounded-r-2xl" />
+            {/* Mobile & Small Viewport (< md): 5-Day Segmented Tabs + Compact Timetable */}
+            <div className="md:hidden mt-4 space-y-3">
+              <div className="grid grid-cols-5 gap-1 p-1 bg-slate-100 dark:bg-[#181818] rounded-xl border border-slate-200 dark:border-[#27272A]">
+                {DIAS_SEMANA.map((dia) => {
+                  const isSelected = selectedDayTab === dia;
+                  const isToday = dia === activeDay;
+                  const count = filteredGridHorarios.filter((h) => h.diaSemana === dia).length;
+                  return (
+                    <button
+                      key={dia}
+                      type="button"
+                      onClick={() => {
+                        setSelectedDayTab(dia);
+                        setExpandedScheduleBlockId(null);
+                        setConfirmDeleteHorarioId(null);
+                      }}
+                      className={`min-h-[44px] py-1.5 px-1 rounded-lg text-center flex flex-col items-center justify-center gap-0.5 transition-colors cursor-pointer ${
+                        isSelected
+                          ? 'bg-white dark:bg-[#27272A] text-indigo-700 dark:text-indigo-300 shadow-2xs border border-slate-200/90 dark:border-[#3F3F46]'
+                          : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200'
+                      }`}
+                    >
+                      <span className="text-[11px] font-bold leading-none whitespace-nowrap">
+                        {dia.slice(0, 3)}
+                      </span>
+                      <span className="text-[10px] font-mono tabular-nums leading-none opacity-80">
+                        {count}
+                        {isToday ? ' · Hoy' : ''}
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
 
-              {/* Single Day Card for Mobile/Tablet */}
+              {/* Selected Day Compact Timetable (< md) */}
               {(() => {
                 const dia = selectedDayTab;
                 const dayBlocks = filteredGridHorarios
@@ -1875,228 +1837,257 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
                   .filter((s) => s.activo !== false && (!s.idAno || s.idAno === selectedAnoId))
                   .sort((a, b) => a.horaSalida.localeCompare(b.horaSalida));
 
+                const mobileTimelineItems: Array<
+                  | { kind: 'class'; sortTime: string; block: Horario }
+                  | { kind: 'recess'; sortTime: string; rec: RecesoInstitucional }
+                > = [
+                  ...dayBlocks.map((block) => ({
+                    kind: 'class' as const,
+                    sortTime: block.horaInicio.slice(0, 5),
+                    block,
+                  })),
+                  ...activeRecesos.map((rec) => ({
+                    kind: 'recess' as const,
+                    sortTime: rec.horaInicio.slice(0, 5),
+                    rec,
+                  })),
+                ].sort((a, b) => {
+                  const cmp = a.sortTime.localeCompare(b.sortTime);
+                  if (cmp !== 0) return cmp;
+                  return a.kind === 'recess' && b.kind === 'class' ? -1 : a.kind === 'class' && b.kind === 'recess' ? 1 : 0;
+                });
+
                 return (
                   <div
-                    className={`rounded-2xl border p-4 sm:p-5 flex flex-col transition-all ${
+                    className={`rounded-2xl border overflow-hidden transition-colors ${
                       isToday
-                        ? 'border-indigo-300 dark:border-indigo-800 bg-indigo-50/20 dark:bg-indigo-950/20 ring-2 ring-indigo-200 dark:ring-indigo-900/40'
-                        : 'border-slate-200 dark:border-[#27272A] bg-slate-50/50 dark:bg-[#181818]'
+                        ? 'border-indigo-300 dark:border-indigo-800 bg-white dark:bg-[#121212]'
+                        : 'border-slate-200 dark:border-[#27272A] bg-white dark:bg-[#121212]'
                     }`}
                   >
-                    <div className="flex items-center justify-between pb-3 mb-3 border-b border-slate-200/80 dark:border-[#27272A]">
-                      <div className="flex items-center gap-2">
-                        <span className="font-extrabold text-base text-slate-800 dark:text-[#F4F4F5]">
-                          Horario del {dia}
+                    <div className="px-3 py-2 bg-slate-50/90 dark:bg-[#181818] border-b border-slate-200 dark:border-[#27272A] flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className="font-bold text-xs sm:text-sm text-slate-900 dark:text-[#F4F4F5]">
+                          {dia}
                         </span>
-                        <span className="text-xs text-slate-500 dark:text-slate-400 font-medium">
-                          ({dayBlocks.length} {dayBlocks.length === 1 ? 'materia' : 'materias'})
+                        <span className="text-[11px] text-slate-500 dark:text-zinc-400 tabular-nums">
+                          · {dayBlocks.length} {dayBlocks.length === 1 ? 'bloque' : 'bloques'}
                         </span>
                       </div>
                       {isToday && (
-                        <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-indigo-600 text-white">
-                          Día de hoy
+                        <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-indigo-600 text-white shrink-0">
+                          Hoy
                         </span>
                       )}
                     </div>
 
                     {dayBlocks.length === 0 ? (
-                      <div className="space-y-2.5">
-                        <div className="py-8 text-center text-slate-500 dark:text-zinc-400 text-xs">
+                      <div className="p-4 text-center space-y-2">
+                        <p className="text-slate-500 dark:text-zinc-400 text-xs">
                           No hay materias programadas para el {dia} con los filtros actuales.
-                        </div>
+                        </p>
                         {(activeRecesos.length > 0 || activeSalidas.length > 0) && (
-                          <div className="py-2 px-3 rounded-xl bg-white/80 dark:bg-[#121212] border border-dashed border-slate-200 dark:border-[#27272A] text-[11px] text-slate-500 dark:text-zinc-400 text-center">
-                            Aplica horario regular de recesos ({activeRecesos.length}) y salida ({activeSalidas.length}) institucional.
-                          </div>
+                          <p className="text-[11px] text-slate-500 dark:text-zinc-400">
+                            Aplica horario regular de recesos ({activeRecesos.length}) y salida ({activeSalidas.length}).
+                          </p>
                         )}
                       </div>
                     ) : (
-                      <div className="space-y-3">
-                        {(() => {
-                          const mobileTimelineItems: Array<
-                            | { kind: 'class'; sortTime: string; block: Horario }
-                            | { kind: 'recess'; sortTime: string; rec: RecesoInstitucional }
-                          > = [
-                            ...dayBlocks.map((block) => ({
-                              kind: 'class' as const,
-                              sortTime: block.horaInicio.slice(0, 5),
-                              block,
-                            })),
-                            ...activeRecesos.map((rec) => ({
-                              kind: 'recess' as const,
-                              sortTime: rec.horaInicio.slice(0, 5),
-                              rec,
-                            })),
-                          ].sort((a, b) => {
-                            const cmp = a.sortTime.localeCompare(b.sortTime);
-                            if (cmp !== 0) return cmp;
-                            return a.kind === 'recess' && b.kind === 'class' ? -1 : a.kind === 'class' && b.kind === 'recess' ? 1 : 0;
-                          });
-
-                          return mobileTimelineItems.map((item) => {
-                            if (item.kind === 'recess') {
-                              const rec = item.rec;
-                              return (
-                                <div
-                                  key={`mob-rec-${dia}-${rec.idReceso}`}
-                                  className="py-2.5 px-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/35 text-amber-900 dark:text-amber-200 border border-dashed border-amber-300 dark:border-amber-800/70 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-1"
-                                >
-                                  <div className="flex items-center gap-2 font-bold">
-                                    <Coffee className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
-                                    <span>{rec.nombre}</span>
-                                    {rec.descripcion && (
-                                      <span className="font-normal text-[11px] text-amber-700/80 dark:text-amber-300/75">
-                                        ({rec.descripcion})
-                                      </span>
-                                    )}
-                                  </div>
-                                  <span className="font-mono text-[11px] font-bold px-2 py-0.5 rounded bg-white dark:bg-[#121212] text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800 self-start sm:self-auto">
-                                    {rec.horaInicio.slice(0, 5)} - {rec.horaFin.slice(0, 5)}
-                                  </span>
-                                </div>
-                              );
-                            }
-
-                            const block = item.block;
-                            const teachersLabel = getTeachersLabelForMateria(
-                              block.idMateria,
-                              block.docenteTitularNombre || 'Docente asignado'
-                            );
-                            const activeSup = getActiveSuplenciaForClass({
-                              idMateria: block.idMateria,
-                              idAno: block.idAno,
-                              idSeccion: block.idSeccion,
-                              idDocenteTitular: block.idDocente ?? null,
-                            });
-                            const showHoraLibreBtn =
-                              !activeSup && canNotifyHoraLibreForAno(block.idAno);
-
+                      <div className="divide-y divide-slate-100 dark:divide-[#27272A] sm:divide-y-0 sm:grid sm:grid-cols-2 sm:gap-2 sm:p-2.5 sm:bg-slate-50/60 sm:dark:bg-[#161618]">
+                        {mobileTimelineItems.map((item) => {
+                          if (item.kind === 'recess') {
+                            const rec = item.rec;
                             return (
                               <div
-                                key={block.idHorario}
-                                className="p-3.5 sm:p-4 rounded-xl bg-white dark:bg-[#121212] border border-slate-200/90 dark:border-[#27272A] shadow-2xs hover:shadow-sm transition-all relative"
+                                key={`mob-rec-${dia}-${rec.idReceso}`}
+                                className="sm:col-span-2 px-3 py-1.5 sm:rounded-lg bg-amber-50/90 dark:bg-amber-950/30 text-amber-900 dark:text-amber-200 sm:border sm:border-amber-200/80 sm:dark:border-amber-800/60 text-[11px] flex items-center justify-between gap-2"
+                                title={rec.descripcion || rec.nombre}
                               >
-                                <div className="flex items-center justify-between text-xs font-bold text-indigo-700 dark:text-indigo-400 mb-1.5">
-                                  <span className="font-mono bg-indigo-50 dark:bg-indigo-950/50 px-2.5 py-1 rounded-md">
-                                    {block.horaInicio.slice(0, 5)} - {block.horaFin.slice(0, 5)}
-                                  </span>
-                                  {selectedSeccionId === 0 && block.nombreSeccion && (
-                                    <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-slate-100 dark:bg-[#181818] text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-[#27272A]">
-                                      Secc. {block.nombreSeccion}
-                                    </span>
-                                  )}
+                                <div className="flex items-center gap-1.5 font-semibold min-w-0">
+                                  <Coffee className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+                                  <span className="truncate">{rec.nombre}</span>
                                 </div>
-
-                                <p className="font-bold text-sm text-slate-900 dark:text-[#F4F4F5] leading-snug pt-0.5">
-                                  {block.nombreMateria}
-                                </p>
-
-                                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1.5 flex items-center gap-1.5">
-                                  <User className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                                  <span>{teachersLabel}</span>
-                                </p>
-
-                                {(block.esSuplencia || activeSup) && (
-                                  <div className="mt-1.5 inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
-                                    <span>
-                                      {activeSup
-                                        ? `Suplencia activa: ${activeSup.suplenteNombre || ''} ${activeSup.suplenteApellidos || ''}`.trim()
-                                        : `Supliendo a: ${block.docenteTitularNombre || 'Docente Titular'}`}
-                                    </span>
-                                  </div>
-                                )}
-
-                                {canManage && (
-                                  <div className="mt-3 pt-2.5 border-t border-slate-100 dark:border-[#27272A] flex flex-wrap items-center justify-between gap-2">
-                                    <div>
-                                      {showHoraLibreBtn && (
-                                        <button
-                                          type="button"
-                                          disabled={isVacationNoLapso}
-                                          onClick={() =>
-                                            openHoraLibreModal({
-                                              idAno: block.idAno,
-                                              idSeccion: block.idSeccion,
-                                              idMateria: block.idMateria,
-                                              idHorario: block.idHorario,
-                                              idDocenteTitular: block.idDocente ?? null,
-                                              horaBloque: `${block.horaInicio.slice(0, 5)} - ${block.horaFin.slice(0, 5)}`,
-                                              lockClassSelection: true,
-                                            })
-                                          }
-                                          title={
-                                            isVacationNoLapso
-                                              ? 'Notificaciones pausadas: no hay un lapso escolar activo'
-                                              : 'Notificar hora libre'
-                                          }
-                                          className="px-2.5 py-1.5 rounded-lg text-xs font-bold text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 hover:bg-amber-100 dark:hover:bg-amber-900/50 border border-amber-200 dark:border-amber-800 transition-colors flex items-center gap-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-                                        >
-                                          <AlertTriangle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
-                                          <span>{isVacationNoLapso ? 'En pausa' : 'Notificar hora libre'}</span>
-                                        </button>
-                                      )}
-                                    </div>
-                                    <div className="flex items-center space-x-2">
-                                      <button
-                                        type="button"
-                                        onClick={() => openModal(block)}
-                                        className="px-2.5 py-1.5 rounded-lg text-xs font-semibold text-slate-600 dark:text-slate-300 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 transition-colors flex items-center gap-1.5 cursor-pointer"
-                                      >
-                                        <Edit2 className="w-3.5 h-3.5" />
-                                        <span>Editar</span>
-                                      </button>
-                                      {confirmDeleteHorarioId === block.idHorario ? (
-                                        <div className="flex items-center gap-1.5 animate-in fade-in duration-150">
-                                          <span className="text-[11px] font-bold text-rose-600 dark:text-rose-400">¿Eliminar?</span>
-                                          <button
-                                            type="button"
-                                            onClick={() => handleDelete(block)}
-                                            className="px-2.5 py-1 rounded-lg text-xs font-bold bg-rose-600 text-white hover:bg-rose-700 cursor-pointer"
-                                          >
-                                            Sí, borrar
-                                          </button>
-                                          <button
-                                            type="button"
-                                            onClick={() => setConfirmDeleteHorarioId(null)}
-                                            className="px-2 py-1 rounded-lg text-xs font-bold bg-slate-200 dark:bg-[#27272A] text-slate-700 dark:text-slate-300 hover:bg-slate-300 cursor-pointer"
-                                          >
-                                            Cancelar
-                                          </button>
-                                        </div>
-                                      ) : (
-                                        <button
-                                          type="button"
-                                          onClick={() => setConfirmDeleteHorarioId(block.idHorario)}
-                                          className="px-2.5 py-1.5 rounded-lg text-xs font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors flex items-center gap-1.5 cursor-pointer"
-                                        >
-                                          <Trash2 className="w-3.5 h-3.5" />
-                                          <span>Eliminar</span>
-                                        </button>
-                                      )}
-                                    </div>
-                                  </div>
-                                )}
+                                <span className="font-mono tabular-nums text-[11px] font-bold text-amber-800 dark:text-amber-300 shrink-0">
+                                  {rec.horaInicio.slice(0, 5)}–{rec.horaFin.slice(0, 5)}
+                                </span>
                               </div>
                             );
+                          }
+
+                          const block = item.block;
+                          const teachersLabel = getTeachersLabelForMateria(
+                            block.idMateria,
+                            block.docenteTitularNombre || 'Docente asignado'
+                          );
+                          const activeSup = getActiveSuplenciaForClass({
+                            idMateria: block.idMateria,
+                            idAno: block.idAno,
+                            idSeccion: block.idSeccion,
+                            idDocenteTitular: block.idDocente ?? null,
                           });
-                        })()}
+                          const showHoraLibreBtn =
+                            !activeSup && canNotifyHoraLibreForAno(block.idAno);
+                          const isExpanded = expandedScheduleBlockId === block.idHorario;
+
+                          return (
+                            <div
+                              key={block.idHorario}
+                              className="bg-white dark:bg-[#121212] sm:rounded-xl sm:border sm:border-slate-200/90 sm:dark:border-[#27272A] overflow-hidden"
+                            >
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setExpandedScheduleBlockId((prev) =>
+                                    prev === block.idHorario ? null : block.idHorario
+                                  );
+                                  if (confirmDeleteHorarioId === block.idHorario) {
+                                    setConfirmDeleteHorarioId(null);
+                                  }
+                                }}
+                                aria-expanded={isExpanded}
+                                className="w-full min-h-[48px] px-3 py-2 text-left flex items-center gap-2.5 hover:bg-slate-50/80 dark:hover:bg-[#181818] transition-colors cursor-pointer"
+                              >
+                                <div className="w-[46px] shrink-0 font-mono tabular-nums leading-tight">
+                                  <div className="text-[11px] font-bold text-indigo-700 dark:text-indigo-300">
+                                    {block.horaInicio.slice(0, 5)}
+                                  </div>
+                                  <div className="text-[10px] text-slate-500 dark:text-zinc-400">
+                                    {block.horaFin.slice(0, 5)}
+                                  </div>
+                                </div>
+
+                                <div className="min-w-0 flex-1">
+                                  <p className="font-bold text-[13px] text-slate-900 dark:text-[#F4F4F5] leading-snug truncate">
+                                    {block.nombreMateria}
+                                  </p>
+                                  <p className="text-[11px] text-slate-600 dark:text-zinc-400 truncate mt-0.5">
+                                    {teachersLabel}
+                                    {selectedSeccionId === 0 && block.nombreSeccion
+                                      ? ` · Secc. ${block.nombreSeccion}`
+                                      : ''}
+                                    {(block.esSuplencia || activeSup) ? ' · Suplencia' : ''}
+                                  </p>
+                                </div>
+
+                                <ChevronRight
+                                  className={`w-4 h-4 text-slate-400 dark:text-zinc-500 shrink-0 transition-transform duration-150 ${
+                                    isExpanded ? 'rotate-90 text-indigo-600 dark:text-indigo-400' : ''
+                                  }`}
+                                />
+                              </button>
+
+                              {isExpanded && (
+                                <div className="px-3 pb-2.5 pt-2 bg-slate-50/90 dark:bg-[#181818] border-t border-slate-100 dark:border-[#27272A] space-y-2 text-xs">
+                                  <div className="space-y-0.5">
+                                    <p className="font-bold text-slate-900 dark:text-[#F4F4F5]">
+                                      {block.nombreMateria}
+                                    </p>
+                                    <p className="text-[11px] text-slate-600 dark:text-zinc-300 flex items-center gap-1.5">
+                                      <User className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                                      <span>{teachersLabel}</span>
+                                    </p>
+                                    {block.nombreSeccion && (
+                                      <p className="text-[11px] text-slate-500 dark:text-zinc-400 font-mono tabular-nums">
+                                        Sección {block.nombreSeccion} · {block.horaInicio.slice(0, 5)} – {block.horaFin.slice(0, 5)}
+                                      </p>
+                                    )}
+                                    {(block.esSuplencia || activeSup) && (
+                                      <p className="text-[11px] font-bold text-amber-800 dark:text-amber-300">
+                                        {activeSup
+                                          ? `Suplencia activa: ${activeSup.suplenteNombre || ''} ${activeSup.suplenteApellidos || ''}`.trim()
+                                          : `Supliendo a: ${block.docenteTitularNombre || 'Docente Titular'}`}
+                                      </p>
+                                    )}
+                                  </div>
+
+                                  {canManage && (
+                                    <div className="pt-1.5 border-t border-slate-200/80 dark:border-[#27272A] flex flex-wrap items-center justify-between gap-2">
+                                      <div>
+                                        {showHoraLibreBtn && (
+                                          <button
+                                            type="button"
+                                            disabled={isVacationNoLapso}
+                                            onClick={() =>
+                                              openHoraLibreModal({
+                                                idAno: block.idAno,
+                                                idSeccion: block.idSeccion,
+                                                idMateria: block.idMateria,
+                                                idHorario: block.idHorario,
+                                                idDocenteTitular: block.idDocente ?? null,
+                                                horaBloque: `${block.horaInicio.slice(0, 5)} - ${block.horaFin.slice(0, 5)}`,
+                                                lockClassSelection: true,
+                                              })
+                                            }
+                                            className="px-2.5 py-1.5 min-h-[38px] rounded-lg text-xs font-bold text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 hover:bg-amber-100 dark:hover:bg-amber-900/50 border border-amber-200 dark:border-amber-800 transition-colors flex items-center gap-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                                          >
+                                            <AlertTriangle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                                            <span>{isVacationNoLapso ? 'Pausa' : 'Hora libre'}</span>
+                                          </button>
+                                        )}
+                                      </div>
+
+                                      <div className="flex items-center gap-1.5">
+                                        <button
+                                          type="button"
+                                          onClick={() => openModal(block)}
+                                          className="px-2.5 py-1.5 min-h-[38px] rounded-lg text-xs font-semibold text-slate-700 dark:text-zinc-200 bg-white dark:bg-[#121212] border border-slate-200 dark:border-[#27272A] hover:text-indigo-600 dark:hover:text-indigo-400 transition-colors flex items-center gap-1 cursor-pointer"
+                                        >
+                                          <Edit2 className="w-3.5 h-3.5" />
+                                          <span>Editar</span>
+                                        </button>
+
+                                        {confirmDeleteHorarioId === block.idHorario ? (
+                                          <div className="flex items-center gap-1">
+                                            <button
+                                              type="button"
+                                              onClick={() => handleDelete(block)}
+                                              className="px-2.5 py-1.5 min-h-[38px] rounded-lg text-xs font-bold bg-rose-600 text-white hover:bg-rose-700 cursor-pointer"
+                                            >
+                                              Borrar
+                                            </button>
+                                            <button
+                                              type="button"
+                                              onClick={() => setConfirmDeleteHorarioId(null)}
+                                              className="px-2.5 py-1.5 min-h-[38px] rounded-lg text-xs font-bold bg-slate-200 dark:bg-[#27272A] text-slate-700 dark:text-zinc-200 cursor-pointer"
+                                            >
+                                              No
+                                            </button>
+                                          </div>
+                                        ) : (
+                                          <button
+                                            type="button"
+                                            onClick={() => setConfirmDeleteHorarioId(block.idHorario)}
+                                            className="px-2.5 py-1.5 min-h-[38px] rounded-lg text-xs font-semibold text-rose-600 dark:text-rose-400 bg-rose-50/70 dark:bg-rose-950/30 border border-rose-200/80 dark:border-rose-900/50 transition-colors flex items-center gap-1 cursor-pointer"
+                                          >
+                                            <Trash2 className="w-3.5 h-3.5" />
+                                            <span>Eliminar</span>
+                                          </button>
+                                        )}
+                                      </div>
+                                    </div>
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
 
                         {activeSalidas.map((sal) => (
                           <div
                             key={`mob-sal-${sal.idSalida}`}
-                            className="py-2.5 px-3.5 rounded-xl bg-sky-50 dark:bg-sky-950/35 text-sky-900 dark:text-sky-200 border border-dashed border-sky-300 dark:border-sky-800/70 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-1"
+                            className="sm:col-span-2 px-3 py-1.5 sm:rounded-lg bg-sky-50/90 dark:bg-sky-950/30 text-sky-900 dark:text-sky-200 sm:border sm:border-sky-200/80 sm:dark:border-sky-800/60 text-[11px] flex items-center justify-between gap-2"
                             title={sal.descripcion || sal.nombre}
                           >
-                            <div className="flex items-center gap-2 font-bold">
-                              <DoorOpen className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
-                              <span>{sal.nombre}</span>
+                            <div className="flex items-center gap-1.5 font-semibold min-w-0">
+                              <DoorOpen className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
+                              <span className="truncate">{sal.nombre}</span>
                               {sal.notificarPush && (
-                                <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-sky-100 dark:bg-sky-900/60 text-sky-700 dark:text-sky-300">
-                                  Push
+                                <span className="text-[10px] text-sky-700 dark:text-sky-300 shrink-0">
+                                  · Push
                                 </span>
                               )}
                             </div>
-                            <span className="font-mono text-[11px] font-bold px-2 py-0.5 rounded bg-white dark:bg-[#121212] text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-800 self-start sm:self-auto">
+                            <span className="font-mono tabular-nums text-[11px] font-bold text-sky-800 dark:text-sky-300 shrink-0">
                               {sal.horaSalida.slice(0, 5)}
                             </span>
                           </div>
@@ -2108,8 +2099,8 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
               })()}
             </div>
 
-            {/* Desktop View (>= lg): Panoramic 5-Day Columns */}
-            <div className="hidden lg:grid lg:grid-cols-5 gap-4 mt-6">
+            {/* Tablet (>= md) & Desktop (>= lg): Compact 5-Day Weekly Columns */}
+            <div className="hidden md:grid md:grid-cols-5 gap-2 lg:gap-3.5 mt-4 lg:mt-6">
               {DIAS_SEMANA.map((dia) => {
                 const dayBlocks = filteredGridHorarios
                   .filter((h) => h.diaSemana === dia)
@@ -2126,34 +2117,36 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
                 return (
                   <div
                     key={dia}
-                    className={`rounded-2xl border p-4 flex flex-col transition-all ${
+                    className={`rounded-xl lg:rounded-2xl border p-2 lg:p-3.5 flex flex-col transition-all min-w-0 ${
                       isToday
-                        ? 'border-indigo-300 dark:border-indigo-800 bg-indigo-50/20 dark:bg-indigo-950/20 ring-2 ring-indigo-200 dark:ring-indigo-900/40'
+                        ? 'border-indigo-300 dark:border-indigo-800 bg-indigo-50/20 dark:bg-indigo-950/20 ring-1 lg:ring-2 ring-indigo-200 dark:ring-indigo-900/40'
                         : 'border-slate-200 dark:border-[#27272A] bg-slate-50/50 dark:bg-[#181818]'
                     }`}
                   >
-                    <div className="flex items-center justify-between pb-3 mb-3 border-b border-slate-200/80 dark:border-[#27272A]">
-                      <span className="font-extrabold text-sm text-slate-800 dark:text-[#F4F4F5]">{dia}</span>
+                    <div className="flex items-center justify-between pb-1.5 mb-2 lg:pb-2.5 lg:mb-2.5 border-b border-slate-200/80 dark:border-[#27272A]">
+                      <span className="font-extrabold text-xs lg:text-sm text-slate-800 dark:text-[#F4F4F5] truncate">
+                        {dia}
+                      </span>
                       {isToday && (
-                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-600 text-white">
+                        <span className="px-1.5 py-0.5 rounded-md text-[9px] lg:text-[10px] font-bold bg-indigo-600 text-white shrink-0">
                           Hoy
                         </span>
                       )}
                     </div>
 
                     {dayBlocks.length === 0 ? (
-                      <div className="space-y-2.5 flex-1 flex flex-col justify-center items-center py-6 text-center">
-                        <p className="text-slate-500 dark:text-zinc-400 text-xs">
-                          Sin bloques asignados
+                      <div className="space-y-1.5 flex-1 flex flex-col justify-center items-center py-4 lg:py-6 text-center">
+                        <p className="text-slate-500 dark:text-zinc-400 text-[11px] lg:text-xs">
+                          Sin bloques
                         </p>
                         {(activeRecesos.length > 0 || activeSalidas.length > 0) && (
-                          <span className="text-[10px] text-slate-500 dark:text-zinc-400 px-2.5 py-1 rounded-lg bg-white/80 dark:bg-[#121212] border border-dashed border-slate-200 dark:border-[#27272A]">
+                          <span className="text-[10px] text-slate-500 dark:text-zinc-400">
                             Recesos y salida vigentes
                           </span>
                         )}
                       </div>
                     ) : (
-                      <div className="space-y-2.5 flex-1">
+                      <div className="space-y-1.5 lg:space-y-2 flex-1">
                         {(() => {
                           const desktopTimelineItems: Array<
                             | { kind: 'class'; sortTime: string; block: Horario }
@@ -2181,15 +2174,15 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
                               return (
                                 <div
                                   key={`rec-lg-${dia}-${rec.idReceso}`}
-                                  className="py-1.5 px-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/35 text-amber-900 dark:text-amber-200 border border-dashed border-amber-300 dark:border-amber-800/70 text-[10px] font-bold flex flex-col items-center justify-center gap-0.5 text-center"
-                                  title={rec.descripcion || rec.nombre}
+                                  className="py-1 px-2 rounded-lg bg-amber-50/90 dark:bg-amber-950/30 text-amber-900 dark:text-amber-200 border border-amber-200/80 dark:border-amber-800/60 text-[10px] font-semibold flex items-center justify-between gap-1"
+                                  title={`${rec.nombre} (${rec.horaInicio.slice(0, 5)} - ${rec.horaFin.slice(0, 5)})`}
                                 >
-                                  <div className="flex items-center gap-1">
+                                  <span className="inline-flex items-center gap-1 min-w-0">
                                     <Coffee className="w-3 h-3 text-amber-600 dark:text-amber-400 shrink-0" />
-                                    <span>{rec.nombre}</span>
-                                  </div>
-                                  <span className="font-mono text-[10px] text-amber-700 dark:text-amber-400">
-                                    {rec.horaInicio.slice(0, 5)} - {rec.horaFin.slice(0, 5)}
+                                    <span className="truncate">{rec.nombre}</span>
+                                  </span>
+                                  <span className="font-mono tabular-nums text-amber-800 dark:text-amber-300 shrink-0">
+                                    {rec.horaInicio.slice(0, 5)}–{rec.horaFin.slice(0, 5)}
                                   </span>
                                 </div>
                               );
@@ -2208,44 +2201,121 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
                             });
                             const showHoraLibreBtn =
                               !activeSup && canNotifyHoraLibreForAno(block.idAno);
+                            const isTabletExpanded = expandedScheduleBlockId === block.idHorario;
 
                             return (
                               <div
                                 key={block.idHorario}
-                                className="p-3 rounded-xl bg-white dark:bg-[#121212] border border-slate-200/90 dark:border-[#27272A] shadow-2xs hover:shadow-sm transition-all relative group"
+                                className="p-2 lg:p-2.5 rounded-lg lg:rounded-xl bg-white dark:bg-[#121212] border border-slate-200/90 dark:border-[#27272A] shadow-2xs hover:shadow-sm transition-all relative"
                               >
-                                <div className="flex items-center justify-between text-[11px] font-bold text-indigo-700 dark:text-indigo-400 mb-1">
-                                  <span className="font-mono">
-                                    {block.horaInicio.slice(0, 5)} - {block.horaFin.slice(0, 5)}
-                                  </span>
-                                  {selectedSeccionId === 0 && block.nombreSeccion && (
-                                    <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-slate-100 dark:bg-[#181818] text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-[#27272A]">
-                                      Secc. {block.nombreSeccion}
+                                <div
+                                  onClick={() => {
+                                    setExpandedScheduleBlockId((prev) =>
+                                      prev === block.idHorario ? null : block.idHorario
+                                    );
+                                    if (confirmDeleteHorarioId === block.idHorario) {
+                                      setConfirmDeleteHorarioId(null);
+                                    }
+                                  }}
+                                  className="cursor-pointer lg:cursor-default"
+                                >
+                                  <div className="flex items-center justify-between gap-1 text-[10px] lg:text-[11px] font-bold text-indigo-700 dark:text-indigo-300 mb-0.5">
+                                    <span className="font-mono tabular-nums">
+                                      {block.horaInicio.slice(0, 5)}–{block.horaFin.slice(0, 5)}
                                     </span>
+                                    {selectedSeccionId === 0 && block.nombreSeccion && (
+                                      <span className="text-[9px] lg:text-[10px] font-bold px-1 py-0.5 rounded bg-slate-100 dark:bg-[#181818] text-slate-600 dark:text-zinc-300 border border-slate-200 dark:border-[#27272A] shrink-0">
+                                        {block.nombreSeccion}
+                                      </span>
+                                    )}
+                                  </div>
+
+                                  <p className="font-bold text-[11px] lg:text-xs text-slate-900 dark:text-[#F4F4F5] leading-tight line-clamp-2">
+                                    {block.nombreMateria}
+                                  </p>
+
+                                  <p className="text-[10px] lg:text-[11px] text-slate-500 dark:text-zinc-400 mt-0.5 flex items-center gap-1 min-w-0">
+                                    <User className="w-2.5 h-2.5 lg:w-3 lg:h-3 text-slate-400 shrink-0" />
+                                    <span className="truncate">{teachersLabel}</span>
+                                  </p>
+
+                                  {(block.esSuplencia || activeSup) && (
+                                    <p className="mt-0.5 text-[10px] font-bold text-amber-800 dark:text-amber-300 truncate">
+                                      {activeSup
+                                        ? `Supl: ${activeSup.suplenteNombre || ''} ${activeSup.suplenteApellidos || ''}`.trim()
+                                        : `Supl. de ${block.docenteTitularNombre || 'Titular'}`}
+                                    </p>
                                   )}
                                 </div>
 
-                                <p className="font-bold text-xs text-slate-900 dark:text-[#F4F4F5] leading-tight">
-                                  {block.nombreMateria}
-                                </p>
-
-                                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 flex items-center gap-1">
-                                  <User className="w-3 h-3 text-slate-400" />
-                                  <span className="truncate">{teachersLabel}</span>
-                                </p>
-
-                                {(block.esSuplencia || activeSup) && (
-                                  <div className="mt-1.5 inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800 max-w-full">
-                                    <span className="truncate">
-                                      {activeSup
-                                        ? `Suplente: ${activeSup.suplenteNombre || ''} ${activeSup.suplenteApellidos || ''}`.trim()
-                                        : `Suplencia de: ${block.docenteTitularNombre || 'Docente Titular'}`}
-                                    </span>
+                                {/* Tablet (md to < lg): Tap-to-open compact actions to avoid tall cards */}
+                                {canManage && isTabletExpanded && (
+                                  <div className="lg:hidden mt-1.5 pt-1.5 border-t border-slate-100 dark:border-[#27272A] flex flex-wrap items-center justify-between gap-1">
+                                    {showHoraLibreBtn && (
+                                      <button
+                                        type="button"
+                                        disabled={isVacationNoLapso}
+                                        onClick={() =>
+                                          openHoraLibreModal({
+                                            idAno: block.idAno,
+                                            idSeccion: block.idSeccion,
+                                            idMateria: block.idMateria,
+                                            idHorario: block.idHorario,
+                                            idDocenteTitular: block.idDocente ?? null,
+                                            horaBloque: `${block.horaInicio.slice(0, 5)} - ${block.horaFin.slice(0, 5)}`,
+                                            lockClassSelection: true,
+                                          })
+                                        }
+                                        className="px-1.5 py-1 rounded text-[10px] font-bold text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                                        title="Notificar hora libre"
+                                      >
+                                        <AlertTriangle className="w-3 h-3 shrink-0" />
+                                        <span>Libre</span>
+                                      </button>
+                                    )}
+                                    <div className="flex items-center gap-1 ml-auto">
+                                      <button
+                                        type="button"
+                                        onClick={() => openModal(block)}
+                                        className="p-1.5 rounded text-slate-600 dark:text-zinc-300 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 cursor-pointer"
+                                        title="Editar bloque"
+                                      >
+                                        <Edit2 className="w-3.5 h-3.5" />
+                                      </button>
+                                      {confirmDeleteHorarioId === block.idHorario ? (
+                                        <div className="flex items-center gap-1">
+                                          <button
+                                            type="button"
+                                            onClick={() => handleDelete(block)}
+                                            className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-rose-600 text-white cursor-pointer"
+                                          >
+                                            Sí
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() => setConfirmDeleteHorarioId(null)}
+                                            className="px-1 py-0.5 rounded text-[10px] font-bold bg-slate-200 dark:bg-[#27272A] text-slate-700 dark:text-zinc-300 cursor-pointer"
+                                          >
+                                            ✕
+                                          </button>
+                                        </div>
+                                      ) : (
+                                        <button
+                                          type="button"
+                                          onClick={() => setConfirmDeleteHorarioId(block.idHorario)}
+                                          className="p-1.5 rounded text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
+                                          title="Eliminar bloque"
+                                        >
+                                          <Trash2 className="w-3.5 h-3.5" />
+                                        </button>
+                                      )}
+                                    </div>
                                   </div>
                                 )}
 
+                                {/* Desktop (>= lg): Always-visible compact actions */}
                                 {canManage && (
-                                  <div className="mt-2.5 pt-2 border-t border-slate-100 dark:border-[#27272A] flex items-center justify-between gap-1">
+                                  <div className="hidden lg:flex mt-2 pt-1.5 border-t border-slate-100 dark:border-[#27272A] items-center justify-between gap-1">
                                     <div>
                                       {showHoraLibreBtn && (
                                         <button
@@ -2321,15 +2391,15 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
                         {activeSalidas.map((sal) => (
                           <div
                             key={`lg-sal-${sal.idSalida}`}
-                            className="py-1.5 px-2.5 rounded-xl bg-sky-50 dark:bg-sky-950/35 text-sky-900 dark:text-sky-200 border border-dashed border-sky-300 dark:border-sky-800/70 text-[10px] font-bold flex flex-col items-center justify-center gap-0.5 text-center"
-                            title={sal.descripcion || sal.nombre}
+                            className="py-1 px-2 rounded-lg bg-sky-50/90 dark:bg-sky-950/30 text-sky-900 dark:text-sky-200 border border-sky-200/80 dark:border-sky-800/60 text-[10px] font-semibold flex items-center justify-between gap-1"
+                            title={`${sal.nombre} (${sal.horaSalida.slice(0, 5)})`}
                           >
-                            <div className="flex items-center gap-1">
+                            <span className="inline-flex items-center gap-1 min-w-0">
                               <DoorOpen className="w-3 h-3 text-sky-600 dark:text-sky-400 shrink-0" />
-                              <span>{sal.nombre}</span>
-                            </div>
-                            <span className="font-mono text-[10px] text-sky-700 dark:text-sky-400">
-                              {sal.horaSalida.slice(0, 5)} {sal.notificarPush ? '• Push' : ''}
+                              <span className="truncate">{sal.nombre}</span>
+                            </span>
+                            <span className="font-mono tabular-nums text-sky-800 dark:text-sky-300 shrink-0">
+                              {sal.horaSalida.slice(0, 5)}
                             </span>
                           </div>
                         ))}
