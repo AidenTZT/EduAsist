@@ -39,7 +39,7 @@ export const PWAInstallButton: React.FC = () => {
         type="button"
         onClick={handleInstallClick}
         disabled={installing}
-        className={`inline-flex items-center justify-center gap-1.5 px-2 sm:px-3 py-1.5 sm:py-2 min-h-[36px] sm:min-h-[38px] rounded-xl text-[11px] sm:text-xs font-bold transition-colors cursor-pointer shadow-2xs shrink-0 whitespace-nowrap disabled:opacity-60 ${
+        className={`inline-flex items-center justify-center gap-1 sm:gap-1.5 px-2 sm:px-3 py-1.5 sm:py-2 min-h-[38px] sm:min-h-[40px] rounded-xl text-[11px] sm:text-xs font-bold transition-colors cursor-pointer shadow-2xs shrink-0 whitespace-nowrap disabled:opacity-60 ${
           canNativeInstall
             ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
             : 'text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/50 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 border border-indigo-200 dark:border-indigo-800'
@@ -52,7 +52,18 @@ export const PWAInstallButton: React.FC = () => {
         ) : (
           <Download className="w-3.5 h-3.5 shrink-0" />
         )}
-        <span>{installing ? 'Instalando...' : 'Instalar App'}</span>
+        {installing ? (
+          <>
+            <span className="sm:hidden">...</span>
+            <span className="hidden sm:inline">Instalando...</span>
+          </>
+        ) : (
+          <>
+            <span className="min-[360px]:hidden">App</span>
+            <span className="hidden min-[360px]:inline sm:hidden">Instalar</span>
+            <span className="hidden sm:inline">Instalar App</span>
+          </>
+        )}
       </button>
 
       <PWAInstallGuideModal

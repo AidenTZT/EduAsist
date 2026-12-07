@@ -207,11 +207,11 @@ export const Navbar: React.FC<NavbarProps> = ({
     : false;
 
   return (
-    <header className="sticky top-0 z-40 bg-white dark:bg-[#000000] border-b border-slate-200 dark:border-[#27272A] shadow-xs transition-colors">
-      <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8">
-        <div className="flex items-center justify-between gap-2 h-16">
+    <header className="sticky top-0 z-40 w-full bg-white/95 dark:bg-[#000000]/95 backdrop-blur-md border-b border-slate-200 dark:border-[#27272A] shadow-xs transition-colors pt-[env(safe-area-inset-top)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]">
+      <div className="max-w-7xl mx-auto px-2.5 sm:px-6 lg:px-8">
+        <div className="flex items-center justify-between gap-2 min-h-[56px] sm:h-16 py-1.5 sm:py-0">
           {/* Logo & Mobile Menu Trigger */}
-          <div className="flex items-center space-x-2 sm:space-x-3 min-w-0">
+          <div className="flex items-center gap-1.5 sm:gap-3 flex-1 min-w-0 overflow-hidden">
             {/* Mobile menu trigger */}
             <button
               type="button"
@@ -236,18 +236,18 @@ export const Navbar: React.FC<NavbarProps> = ({
                   onViewChange('docente');
                 }
               }}
-              className="flex items-center space-x-2 sm:space-x-3 text-left focus:outline-none group cursor-pointer min-w-0"
+              className="flex items-center gap-2 sm:gap-3 text-left focus:outline-none group cursor-pointer min-w-0 flex-1"
               title="EduAsist"
             >
               <div className="w-8 h-8 sm:w-10 sm:h-10 rounded-xl bg-linear-to-tr from-indigo-600 to-blue-600 flex items-center justify-center text-white shadow-md shadow-indigo-100 dark:shadow-none shrink-0 group-hover:scale-105 transition-transform">
                 <GraduationCap className="w-5 h-5 sm:w-6 sm:h-6" />
               </div>
 
-              <div className="min-w-0">
-                <span className="block font-extrabold text-sm sm:text-lg tracking-tight text-slate-900 dark:text-[#F4F4F5] truncate">
-                  EduAsist <span className="hidden sm:inline text-indigo-600 dark:text-indigo-400 font-black">Escolar</span>
+              <div className="min-w-0 flex-1">
+                <span className="block font-extrabold text-sm sm:text-base lg:text-lg tracking-tight text-slate-900 dark:text-[#F4F4F5] truncate">
+                  EduAsist <span className="hidden lg:inline text-indigo-600 dark:text-indigo-400 font-black">Escolar</span>
                 </span>
-                <p className="hidden sm:block text-[11px] text-slate-500 dark:text-slate-400 font-medium">
+                <p className="hidden lg:block text-[11px] text-slate-500 dark:text-slate-400 font-medium truncate">
                   Control de Asistencia Escolar
                 </p>
               </div>
@@ -256,43 +256,45 @@ export const Navbar: React.FC<NavbarProps> = ({
 
           {/* Center: Portal Switcher (ONLY VISIBLE IN LOGIN SCENARIO - DISAPPEARS COMPLETELY ONCE ANY USER IS AUTHENTICATED) */}
           {!isAnyUserAuthenticated && (
-            <div className="hidden sm:flex items-center bg-slate-100 dark:bg-[#181818] p-1 rounded-xl border border-slate-200/80 dark:border-[#27272A]">
+            <div className="hidden md:flex items-center bg-slate-100 dark:bg-[#181818] p-1 rounded-xl border border-slate-200/80 dark:border-[#27272A] shrink-0">
               <button
+                type="button"
                 onClick={() => onViewChange('docente')}
-                className={`flex items-center space-x-2 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                className={`flex items-center space-x-2 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer whitespace-nowrap ${
                   currentView === 'docente'
                     ? 'bg-white dark:bg-[#121212] text-indigo-700 dark:text-indigo-400 shadow-xs border border-slate-200/60 dark:border-[#27272A]'
                     : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
                 }`}
               >
-                <BookOpen className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+                <BookOpen className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
                 <span>Panel Institucional</span>
               </button>
               <button
+                type="button"
                 onClick={() => onViewChange('representante')}
-                className={`flex items-center space-x-2 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                className={`flex items-center space-x-2 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer whitespace-nowrap ${
                   currentView === 'representante'
                     ? 'bg-white dark:bg-[#121212] text-emerald-700 dark:text-emerald-400 shadow-xs border border-slate-200/60 dark:border-[#27272A]'
                     : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
                 }`}
               >
-                <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
                 <span>Portal del Representante</span>
               </button>
             </div>
           )}
 
-          {/* Right: Active Role, Clock, Theme & Logout */}
-          <div className="flex items-center gap-1 sm:gap-2.5 shrink-0">
+          {/* Right: Active Role, Clock, Install, Theme & Logout */}
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             {/* Live Server Clock */}
-            <div className="hidden sm:flex items-center space-x-1.5 px-2.5 py-1.5 rounded-xl bg-slate-50 dark:bg-[#181818] border border-slate-200 dark:border-[#27272A] text-xs font-mono text-slate-700 dark:text-slate-300">
+            <div className="hidden lg:flex items-center space-x-1.5 px-2.5 py-1.5 rounded-xl bg-slate-50 dark:bg-[#181818] border border-slate-200 dark:border-[#27272A] text-xs font-mono tabular-nums text-slate-700 dark:text-slate-300">
               <Clock className="w-3.5 h-3.5 text-indigo-500 dark:text-indigo-400" />
               <span className="font-bold">{serverTime || '--:--:--'}</span>
             </div>
 
-            {/* Active User Identity Badge (Only when authenticated as Staff) */}
+            {/* Active User Identity Badge (Only when authenticated as Staff on md+) */}
             {currentView === 'docente' && activeUser && (
-              <div className="hidden sm:flex items-center space-x-2 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-[#27272A] bg-slate-50 dark:bg-[#181818] text-left">
+              <div className="hidden md:flex items-center space-x-2 px-2.5 py-1 rounded-xl border border-slate-200 dark:border-[#27272A] bg-slate-50 dark:bg-[#181818] text-left max-w-[175px] lg:max-w-none">
                 <div className="w-7 h-7 rounded-lg bg-indigo-600 text-white flex items-center justify-center font-bold text-xs shrink-0">
                   {activeUser.nombre[0]}
                 </div>
@@ -303,11 +305,11 @@ export const Navbar: React.FC<NavbarProps> = ({
                   <div className="flex items-center flex-wrap gap-1 mt-0.5">
                     {hasCustomCargo ? (
                       <>
-                        <span className="text-[11px] font-bold text-indigo-700 dark:text-indigo-300 leading-tight truncate max-w-[160px]">
+                        <span className="text-[11px] font-bold text-indigo-700 dark:text-indigo-300 leading-tight truncate max-w-[130px] lg:max-w-[160px]">
                           {activeUserCargo}
                         </span>
                         <span
-                          className={`inline-block px-1.5 py-0.5 rounded text-[9px] font-bold uppercase border ${
+                          className={`hidden lg:inline-block px-1.5 py-0.5 rounded text-[9px] font-bold uppercase border ${
                             currentRoleInfo?.bg
                           }`}
                           title={`Rol del sistema: ${currentRoleInfo?.label}`}
@@ -317,7 +319,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                       </>
                     ) : (
                       <span
-                        className={`inline-block px-1.5 py-0.5 rounded text-[10px] font-bold uppercase border ${
+                        className={`inline-block px-1.5 py-0.5 rounded text-[10px] font-bold uppercase border truncate max-w-[130px] lg:max-w-none ${
                           currentRoleInfo?.bg
                         }`}
                         title={`Rol del sistema: ${currentRoleInfo?.label}`}
@@ -330,14 +332,14 @@ export const Navbar: React.FC<NavbarProps> = ({
               </div>
             )}
 
-            {/* PWA Install Button (Always visible on mobile, tablet & desktop) */}
+            {/* PWA Install Button (Always visible on mobile, tablet & desktop when not installed) */}
             <PWAInstallButton />
 
             {/* OLED Dark Mode Toggle */}
             <button
               type="button"
               onClick={onToggleTheme}
-              className="p-2 sm:p-2.5 rounded-xl text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white bg-slate-100 dark:bg-[#181818] hover:bg-slate-200 dark:hover:bg-[#27272A] border border-slate-200 dark:border-[#27272A] transition-colors cursor-pointer flex items-center justify-center min-w-[36px] min-h-[36px] sm:min-w-[38px] sm:min-h-[38px]"
+              className="p-2 rounded-xl text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white bg-slate-100 dark:bg-[#181818] hover:bg-slate-200 dark:hover:bg-[#27272A] border border-slate-200 dark:border-[#27272A] transition-colors cursor-pointer flex items-center justify-center min-w-[38px] min-h-[38px] sm:min-w-[40px] sm:min-h-[40px] shrink-0"
               title={theme === 'dark' ? 'Cambiar a modo claro' : 'Cambiar a modo oscuro OLED (Negro Puro #000000)'}
               aria-label="Alternar modo oscuro / claro"
             >
@@ -353,12 +355,12 @@ export const Navbar: React.FC<NavbarProps> = ({
               <button
                 type="button"
                 onClick={onLogoutStaff}
-                className="text-[11px] sm:text-xs font-bold text-rose-700 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-100 dark:hover:bg-rose-900/60 px-2 sm:px-3 py-2 rounded-xl border border-rose-200 dark:border-rose-900 transition-colors flex items-center space-x-1 sm:space-x-1.5 cursor-pointer shadow-2xs"
+                className="text-[11px] sm:text-xs font-bold text-rose-700 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-100 dark:hover:bg-rose-900/60 px-2 sm:px-2.5 lg:px-3 min-h-[38px] sm:min-h-[40px] rounded-xl border border-rose-200 dark:border-rose-900 transition-colors flex items-center gap-1 sm:gap-1.5 cursor-pointer shadow-2xs shrink-0 whitespace-nowrap"
                 title="Cerrar sesión institucional y destruir credenciales"
               >
-                <LogOut className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">Cerrar Sesión</span>
-                <span className="sm:hidden">Salir</span>
+                <LogOut className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden lg:inline">Cerrar Sesión</span>
+                <span className="lg:hidden">Salir</span>
               </button>
             )}
 
@@ -366,12 +368,12 @@ export const Navbar: React.FC<NavbarProps> = ({
               <button
                 type="button"
                 onClick={onLogoutRepresentante}
-                className="text-[11px] sm:text-xs font-bold text-rose-700 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-100 dark:hover:bg-rose-900/60 px-2 sm:px-3 py-2 rounded-xl border border-rose-200 dark:border-rose-900 transition-colors flex items-center space-x-1 sm:space-x-1.5 cursor-pointer shadow-2xs"
+                className="text-[11px] sm:text-xs font-bold text-rose-700 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-100 dark:hover:bg-rose-900/60 px-2 sm:px-2.5 lg:px-3 min-h-[38px] sm:min-h-[40px] rounded-xl border border-rose-200 dark:border-rose-900 transition-colors flex items-center gap-1 sm:gap-1.5 cursor-pointer shadow-2xs shrink-0 whitespace-nowrap"
                 title="Cerrar sesión de representante"
               >
-                <LogOut className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">Cerrar Sesión</span>
-                <span className="sm:hidden">Salir</span>
+                <LogOut className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden lg:inline">Cerrar Sesión</span>
+                <span className="lg:hidden">Salir</span>
               </button>
             )}
           </div>
@@ -571,7 +573,7 @@ export const Navbar: React.FC<NavbarProps> = ({
 
       {/* Mobile Drawer / Collapsible Menu */}
       {mobileMenuOpen && (
-        <div className="md:hidden border-t border-slate-200 dark:border-[#27272A] bg-white dark:bg-[#121212] px-4 pt-3 pb-6 space-y-4 shadow-xl max-h-[80vh] overflow-y-auto animate-in slide-in-from-top duration-200">
+        <div className="md:hidden border-t border-slate-200 dark:border-[#27272A] bg-white dark:bg-[#121212] px-4 pt-3 pb-[calc(1.5rem+env(safe-area-inset-bottom))] space-y-4 shadow-xl max-h-[80vh] overflow-y-auto animate-in slide-in-from-top duration-200">
           {/* Portal Switcher in Mobile Drawer (ONLY VISIBLE IN LOGIN SCENARIO - DISAPPEARS COMPLETELY ONCE ANY USER IS AUTHENTICATED) */}
           {!isAnyUserAuthenticated && (
             <div className="flex bg-slate-100 dark:bg-[#181818] p-1 rounded-xl border border-slate-200/60 dark:border-[#27272A]">
@@ -795,8 +797,25 @@ export const Navbar: React.FC<NavbarProps> = ({
             </div>
           )}
 
-          {/* Acceso directo de descarga/instalación en menú móvil */}
-          <div className="pt-2 border-t border-slate-100 dark:border-[#27272A]">
+          {/* Acceso directo de apariencia e instalación en menú móvil */}
+          <div className="pt-2 border-t border-slate-100 dark:border-[#27272A] space-y-2.5">
+            <button
+              type="button"
+              onClick={onToggleTheme}
+              className="w-full py-2.5 px-3.5 min-h-[44px] rounded-2xl bg-slate-100 dark:bg-[#181818] hover:bg-slate-200 dark:hover:bg-[#222226] text-slate-800 dark:text-[#F4F4F5] text-xs font-bold border border-slate-200 dark:border-[#27272A] flex items-center justify-between gap-2 cursor-pointer transition-colors"
+            >
+              <span className="flex items-center gap-2">
+                {theme === 'dark' ? (
+                  <Sun className="w-4 h-4 text-amber-400 shrink-0" />
+                ) : (
+                  <Moon className="w-4 h-4 text-slate-600 shrink-0" />
+                )}
+                <span>{theme === 'dark' ? 'Cambiar a Modo Claro' : 'Cambiar a Modo Oscuro OLED'}</span>
+              </span>
+              <span className="text-[10px] font-semibold text-slate-500 dark:text-zinc-400">
+                {theme === 'dark' ? 'Oscuro' : 'Claro'}
+              </span>
+            </button>
             <InstallPWAButton
               accent={currentView === 'representante' ? 'emerald' : 'indigo'}
               alwaysShow

@@ -19,8 +19,11 @@ import {
   LogOut,
   DatabaseBackup,
   CalendarOff,
+  Sun,
+  Moon,
 } from 'lucide-react';
 import { Navbar } from './components/Navbar.tsx';
+import { InstallPWAButton } from './components/InstallPWAButton.tsx';
 import { StaffLogin } from './components/StaffLogin.tsx';
 import { AttendanceManager } from './components/AttendanceManager.tsx';
 import { StudentsDirectory } from './components/StudentsDirectory.tsx';
@@ -216,9 +219,13 @@ export default function App() {
   useEffect(() => {
     const root = document.documentElement;
     const body = document.body;
+    const themeColorMeta = document.querySelector('meta[name="theme-color"]');
+    const iosStatusMeta = document.querySelector('meta[name="apple-mobile-web-app-status-bar-style"]');
     if (theme === 'dark') {
       root.classList.add('dark');
       root.setAttribute('data-theme', 'dark');
+      if (themeColorMeta) themeColorMeta.setAttribute('content', '#000000');
+      if (iosStatusMeta) iosStatusMeta.setAttribute('content', 'black-translucent');
       if (body) {
         body.classList.add('dark');
         body.setAttribute('data-theme', 'dark');
@@ -226,6 +233,8 @@ export default function App() {
     } else {
       root.classList.remove('dark');
       root.setAttribute('data-theme', 'light');
+      if (themeColorMeta) themeColorMeta.setAttribute('content', '#ffffff');
+      if (iosStatusMeta) iosStatusMeta.setAttribute('content', 'default');
       if (body) {
         body.classList.remove('dark');
         body.setAttribute('data-theme', 'light');
@@ -512,7 +521,7 @@ export default function App() {
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-[#000000] flex flex-col font-sans text-slate-900 dark:text-[#F4F4F5] transition-colors">
+    <div className="min-h-screen w-full overflow-x-clip bg-slate-50 dark:bg-[#000000] flex flex-col font-sans text-slate-900 dark:text-[#F4F4F5] transition-colors">
       {/* Responsive Navigation Header */}
       <Navbar
         currentView={portalMode === 'staff' ? 'docente' : 'representante'}
@@ -795,7 +804,7 @@ export default function App() {
 
       {/* CRITICAL REQUIREMENT 5: Fixed Mobile Bottom Tab Bar (< md) for Authenticated Staff */}
       {!loading && portalMode === 'staff' && activeStaffUser && (
-        <nav className="fixed bottom-0 inset-x-0 z-30 md:hidden bg-white/95 dark:bg-[#121212]/95 border-t border-slate-200 dark:border-[#27272A] backdrop-blur-md shadow-lg transition-colors">
+        <nav className="fixed bottom-0 inset-x-0 z-30 md:hidden bg-white/95 dark:bg-[#121212]/95 border-t border-slate-200 dark:border-[#27272A] backdrop-blur-md shadow-lg transition-colors pb-[env(safe-area-inset-bottom)]">
           <div className="grid grid-cols-4 h-16 max-w-md mx-auto">
             {/* 1. Horarios */}
             <button
@@ -867,7 +876,7 @@ export default function App() {
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="bg-white dark:bg-[#121212] w-full sm:max-w-md max-h-[85vh] overflow-y-auto rounded-t-3xl sm:rounded-3xl border border-slate-200 dark:border-[#27272A] shadow-2xl p-5 space-y-4 animate-in slide-in-from-bottom duration-200"
+            className="bg-white dark:bg-[#121212] w-full sm:max-w-md max-h-[85vh] overflow-y-auto rounded-t-3xl sm:rounded-3xl border border-slate-200 dark:border-[#27272A] shadow-2xl p-5 pb-[calc(1.25rem+env(safe-area-inset-bottom))] space-y-4 animate-in slide-in-from-bottom duration-200"
           >
             <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-[#27272A]">
               <div className="flex items-center space-x-2">
@@ -983,11 +992,29 @@ export default function App() {
                 </button>
               )}
 
-              <div className="pt-2 border-t border-slate-100 dark:border-[#27272A]">
+              <div className="pt-2 border-t border-slate-100 dark:border-[#27272A] space-y-2">
+                <button
+                  type="button"
+                  onClick={toggleTheme}
+                  className="w-full py-2.5 px-3 min-h-[42px] rounded-xl bg-slate-100 dark:bg-[#181818] text-slate-800 dark:text-[#F4F4F5] text-xs font-bold flex items-center justify-center gap-2 border border-slate-200 dark:border-[#27272A] cursor-pointer transition-colors"
+                >
+                  {theme === 'dark' ? (
+                    <>
+                      <Sun className="w-4 h-4 text-amber-400 shrink-0" />
+                      <span>Cambiar a Modo Claro</span>
+                    </>
+                  ) : (
+                    <>
+                      <Moon className="w-4 h-4 text-slate-600 shrink-0" />
+                      <span>Cambiar a Modo Oscuro</span>
+                    </>
+                  )}
+                </button>
+                <InstallPWAButton accent="indigo" alwaysShow />
                 <button
                   type="button"
                   onClick={handleLogoutStaff}
-                  className="w-full py-2.5 px-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-400 text-xs font-bold flex items-center justify-center space-x-1.5 border border-rose-200 dark:border-rose-900 cursor-pointer"
+                  className="w-full py-2.5 px-3 min-h-[42px] rounded-xl bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-400 text-xs font-bold flex items-center justify-center space-x-1.5 border border-rose-200 dark:border-rose-900 cursor-pointer"
                 >
                   <LogOut className="w-3.5 h-3.5" />
                   <span>Cerrar Sesión</span>
