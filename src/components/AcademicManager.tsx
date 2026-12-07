@@ -63,7 +63,10 @@ import {
   triggerMilestonePush,
   fetchHorarios,
   fetchLapsoActivo,
+  fetchTelegramStatus,
+  testTelegramChannel,
   type MilestonePushStatusResponse,
+  type TelegramChannelStatus,
 } from '../lib/api.ts';
 
 interface MateriaAsignadaResumen {
@@ -181,6 +184,12 @@ export const AcademicManager: React.FC<AcademicManagerProps> = ({
   } | null>(null);
   const [localActiveLapso, setLocalActiveLapso] = useState<LapsoEscolar | null>(null);
   const [localLapsoLoaded, setLocalLapsoLoaded] = useState<boolean>(false);
+  const [telegramStatus, setTelegramStatus] = useState<TelegramChannelStatus | null>(null);
+  const [testingTelegram, setTestingTelegram] = useState<boolean>(false);
+  const [telegramFeedback, setTelegramFeedback] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
 
   // Strictly filter only users with rol === 'docente' for titular assignments
   // (Docente Suplente never requires assignments in docente_materias; managed in Panel de Suplencias)
@@ -355,6 +364,10 @@ export const AcademicManager: React.FC<AcademicManagerProps> = ({
           setLocalActiveLapso(lapsoData.lapsoActivo ?? null);
           setLocalLapsoLoaded(true);
         })
+        .catch(() => {});
+
+      fetchTelegramStatus()
+        .then((tgStatus) => setTelegramStatus(tgStatus))
         .catch(() => {});
     }
   };
@@ -955,6 +968,35 @@ export const AcademicManager: React.FC<AcademicManagerProps> = ({
     }
   };
 
+  const handleTestTelegramChannel = async () => {
+    if (!canManageHorariosConfig) return;
+    setTestingTelegram(true);
+    setTelegramFeedback(null);
+    try {
+      const res = await testTelegramChannel();
+      setTelegramStatus({
+        configured: res.configured,
+        missing: res.missing || [],
+      });
+      setTelegramFeedback({
+        type: res.ok ? 'success' : 'error',
+        text:
+          res.message ||
+          res.error ||
+          'Prueba enviada al canal institucional de Telegram.',
+      });
+    } catch (err: any) {
+      setTelegramFeedback({
+        type: 'error',
+        text:
+          err?.message ||
+          'No se pudo publicar la prueba en el canal institucional de Telegram.',
+      });
+    } finally {
+      setTestingTelegram(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
       {/* Header */}
@@ -1533,6 +1575,55 @@ export const AcademicManager: React.FC<AcademicManagerProps> = ({
                         </div>
                       ))}
                     </div>
+                  </div>
+                )}
+
+                {canManageHorariosConfig && (
+                  <div className="pt-3 border-t border-slate-200 dark:border-[#27272A] space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <p className="text-xs font-bold text-slate-800 dark:text-slate-200">
+                          Cartelera Institucional en Telegram (Opcional)
+                        </p>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                          {telegramStatus === null
+                            ? 'Verificando configuración en el servidor...'
+                            : telegramStatus.configured
+                            ? 'Canal conectado. Difunde avisos generales sin datos personales de estudiantes.'
+                            : `Falta configurar en el servidor: ${telegramStatus.missing.join(', ')}.`}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={testingTelegram}
+                        onClick={handleTestTelegramChannel}
+                        className="px-3 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
+                      >
+                        {testingTelegram ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Send className="w-3.5 h-3.5" />
+                        )}
+                        <span>Probar Canal Telegram</span>
+                      </button>
+                    </div>
+
+                    {telegramFeedback && (
+                      <div
+                        className={`p-2.5 rounded-xl text-xs font-semibold flex items-center gap-2 border ${
+                          telegramFeedback.type === 'success'
+                            ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-200 border-emerald-200 dark:border-emerald-800'
+                            : 'bg-rose-50 dark:bg-rose-950/40 text-rose-800 dark:text-rose-200 border-rose-200 dark:border-rose-800'
+                        }`}
+                      >
+                        {telegramFeedback.type === 'success' ? (
+                          <CheckCircle2 className="w-4 h-4 shrink-0" />
+                        ) : (
+                          <AlertCircle className="w-4 h-4 shrink-0" />
+                        )}
+                        <span>{telegramFeedback.text}</span>
+                      </div>
+                    )}
                   </div>
                 )}
               </div>

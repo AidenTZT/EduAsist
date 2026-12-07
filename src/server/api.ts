@@ -115,6 +115,14 @@ import {
   getLocalNowTimeHHMMSS,
   getLocalTodayDateString,
 } from '../lib/utils.ts';
+import {
+  getTelegramChannelConfigStatus,
+  announceAttendancePassToTelegram,
+  announceHoraLibreToTelegram,
+  announceSalidaRuleToTelegram,
+  announceNonWorkingDayToTelegram,
+  sendTelegramTestAnnouncement,
+} from './telegramChannelService.ts';
 
 export { startInstitutionalMilestoneScheduler, warnProductionPushPersistenceConfig };
 
@@ -835,6 +843,14 @@ apiRouter.post(
 
       if (payload.subscriptions.length === 0 || payload.targets.length === 0) {
         await db.markSalidaNotified(payload.salida.idSalida, clock.dateYmd, clock.timeHHMM);
+        void announceSalidaRuleToTelegram({
+          nombreInstitucion: payload.nombreInstitucion,
+          nombreSalida: payload.salida.nombre,
+          horaSalida: payload.salida.horaSalida,
+          alcanceNombre: payload.salida.nombreNivel || 'Toda la institución',
+          fecha: clock.dateYmd,
+          motivo: 'manual',
+        });
         return res.json({
           success: true,
           queued: false,
@@ -972,6 +988,19 @@ apiRouter.post(
         descripcion: req.body.descripcion || null,
         author,
         actorNombre,
+      });
+
+      // Difusión pública opcional en canal único de Telegram (sin PII, fuera de write lock)
+      void announceHoraLibreToTelegram({
+        nombreInstitucion: result.nombreInstitucion,
+        nombreNivel: result.nombreNivel,
+        nombreSeccion: result.nombreSeccion,
+        nombreMateria: result.nombreMateria,
+        horaBloque: result.horaBloque,
+        docenteTitularNombre: result.docenteTitularNombre,
+        descripcion: result.descripcion,
+        fecha: result.fecha,
+        horaEvento: result.horaEvento,
       });
 
       const basePayload = {
@@ -2475,6 +2504,14 @@ apiRouter.post(
           lapsoId: created.lapsoId ?? null,
         },
       });
+      const config = await db.getConfiguracion();
+      void announceNonWorkingDayToTelegram({
+        nombreInstitucion: config.nombreInstitucion,
+        fechaInicio: created.fechaInicio,
+        fechaFin: created.fechaFin,
+        motivo: created.motivo,
+        lapsoNombre: created.lapsoNombre ?? null,
+      });
       res.status(201).json(created);
     } catch (e: any) {
       res.status(400).json({ error: e.message });
@@ -2807,6 +2844,14 @@ const handleRegistrarAsistenciaBatch = async (req: Request, res: Response) => {
       auditAuthor: author,
       buildNotification: buildAttendanceNotificationDetails,
     });
+
+    // Difusión pública opcional en canal único de Telegram (solo resumen de sección/materia, sin PII)
+    if (batchResult.updatedCount > 0 && batchResult.telegramSummary) {
+      void announceAttendancePassToTelegram({
+        ...batchResult.telegramSummary,
+        fecha,
+      });
+    }
 
     // Lectura ligera en memoria para despacho Web Push acotado dentro de la petición HTTP
     const pushPayload = await db.getPushDispatchPayloadForBatch(
@@ -3868,6 +3913,84 @@ apiRouter.post(
     } catch (e: any) {
       const status = String(e?.message || '').includes('en ejecución') ? 409 : 500;
       res.status(status).json({ error: e.message || 'Error ejecutando prueba de carga simulada.' });
+    }
+  }
+);
+
+apiRouter.get(
+  '/telegram/status',
+  requireAuth,
+  requireRole('director', 'coordinador'),
+  (_req: Request, res: Response) => {
+    const status = getTelegramChannelConfigStatus();
+    res.json({
+      configured: status.configured,
+      missing: status.missing,
+    });
+  }
+);
+
+apiRouter.post(
+  '/telegram/test',
+  requireAuth,
+  requireRole('director', 'coordinador'),
+  async (req: Request, res: Response) => {
+    try {
+      const status = getTelegramChannelConfigStatus();
+      if (!status.configured) {
+        return res.status(400).json({
+          ok: false,
+          configured: false,
+          missing: status.missing,
+          error: `Canal de Telegram no configurado. Faltan las variables de entorno: ${status.missing.join(', ')}.`,
+        });
+      }
+
+      const config = await db.getConfiguracion();
+      const actorNombre = req.user
+        ? `${req.user.nombre} ${req.user.apellidos || ''}`.trim()
+        : undefined;
+
+      const result = await sendTelegramTestAnnouncement({
+        nombreInstitucion: config.nombreInstitucion,
+        actorNombre,
+      });
+
+      await db.logAuditEvent({
+        ...getAuditAuthorFromReq(req),
+        accion: 'TELEGRAM_CANAL_TEST',
+        entidad: 'telegram_channel',
+        idEntidad: 'institutional_board',
+        detalles: {
+          ok: result.ok,
+          statusCode: result.statusCode ?? null,
+          error: result.error ?? null,
+        },
+      });
+
+      if (!result.ok) {
+        return res.status(502).json({
+          ok: false,
+          configured: true,
+          missing: [],
+          statusCode: result.statusCode ?? null,
+          error: result.error || 'Telegram no pudo entregar el mensaje de prueba.',
+        });
+      }
+
+      return res.json({
+        ok: true,
+        configured: true,
+        missing: [],
+        message: 'Aviso de prueba publicado correctamente en el canal institucional de Telegram.',
+      });
+    } catch (e: any) {
+      return sendInternalError(
+        res,
+        'POST /telegram/test',
+        e,
+        'Error al verificar la conexión con el canal institucional de Telegram.'
+      );
     }
   }
 );

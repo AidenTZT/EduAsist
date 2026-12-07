@@ -4456,6 +4456,14 @@ export interface RegistrarAsistenciaBatchResult {
     nombreCompleto: string;
     estadoActual: EstadoAsistencia;
   }>;
+  telegramSummary?: {
+    nombreInstitucion: string;
+    nombreNivel: string;
+    secciones: string[];
+    nombreMateria: string;
+    docenteNombre: string;
+    esSuplencia: boolean;
+  };
 }
 
 export async function registrarAsistenciaBatch(
@@ -4719,12 +4727,37 @@ export async function registrarAsistenciaBatch(
       }
     }
 
+    const matForSummary = db.materias.find((m) => m.idMateria === Number(idMateria));
+    const anoForSummary = matForSummary
+      ? db.anosEscolares.find((a) => a.idAno === matForSummary.idAno)
+      : undefined;
+    const secMapForSummary = new Map(db.secciones.map((s) => [s.idSeccion, s.nombreSeccion]));
+    const seccionesSet = new Set<string>();
+    for (const rec of changedRecords) {
+      const est = estMap.get(Number(rec.idEstudiante));
+      if (est?.idSeccion) {
+        const secName = secMapForSummary.get(est.idSeccion);
+        if (secName) seccionesSet.add(secName);
+      }
+    }
+    const nombreInstitucion =
+      db.configuracionInstitucional.find((c) => c.clave === 'nombre_institucion')?.valor ||
+      'EduAsist';
+
     return {
       records: results,
       changedRecords,
       updatedCount,
       skippedCount,
       skippedStudents,
+      telegramSummary: {
+        nombreInstitucion,
+        nombreNivel: anoForSummary?.nombreNivel || 'Año Escolar',
+        secciones: Array.from(seccionesSet).sort((a, b) => a.localeCompare(b)),
+        nombreMateria: matForSummary?.nombreMateria || 'Asignatura',
+        docenteNombre: options?.actorNombre || 'Docente',
+        esSuplencia: Boolean(options?.suplenciaInfo),
+      },
     };
   });
 }

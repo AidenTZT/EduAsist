@@ -1282,3 +1282,29 @@ export async function limpiarDatosAntiguos(
     body: JSON.stringify(payload),
   });
 }
+
+// -------------------------------------------------------------
+// 13. CANAL INSTITUCIONAL DE TELEGRAM (CARTELERA PÚBLICA)
+// -------------------------------------------------------------
+export interface TelegramChannelStatus {
+  configured: boolean;
+  missing: Array<'TELEGRAM_BOT_TOKEN' | 'TELEGRAM_CHANNEL_ID'>;
+}
+
+export interface TelegramTestResponse {
+  ok: boolean;
+  configured: boolean;
+  missing?: Array<'TELEGRAM_BOT_TOKEN' | 'TELEGRAM_CHANNEL_ID'>;
+  message?: string;
+  error?: string;
+}
+
+export async function fetchTelegramStatus(): Promise<TelegramChannelStatus> {
+  return apiFetch<TelegramChannelStatus>('/telegram/status');
+}
+
+export async function testTelegramChannel(): Promise<TelegramTestResponse> {
+  return apiFetch<TelegramTestResponse>('/telegram/test', {
+    method: 'POST',
+  });
+}

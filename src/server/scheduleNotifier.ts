@@ -7,6 +7,10 @@ import {
   runBoundedPushDispatch,
   type PushAuditAuthor,
 } from './pushService.ts';
+import {
+  announceMilestoneToTelegram,
+  announceSalidaRuleToTelegram,
+} from './telegramChannelService.ts';
 
 const DEFAULT_SCHOOL_TIMEZONE = process.env.SCHOOL_TIMEZONE || 'America/Caracas';
 
@@ -221,6 +225,17 @@ export async function triggerMilestonePush(
     }
   );
 
+  // Difusión pública opcional en canal único de Telegram (sin PII, fuera de write lock)
+  void announceMilestoneToTelegram({
+    tipo,
+    trigger: options.trigger,
+    nombreInstitucion: config.nombreInstitucion,
+    horaRecesoInicio: config.horaRecesoInicio,
+    horaRecesoFin: config.horaRecesoFin,
+    horaSalida: config.horaSalida,
+    mensajePersonalizado: options.mensajePersonalizado,
+  });
+
   const label = tipo === 'receso' ? 'Aviso de Receso' : 'Aviso de Salida';
   const message =
     targets.targetDevices === 0
@@ -415,6 +430,16 @@ export async function executeSalidaPushNotification(
   }
 
   await db.markSalidaNotified(payload.salida.idSalida, clock.dateYmd, clock.timeHHMM, motivo);
+
+  // Difusión pública opcional en canal único de Telegram (sin PII, fuera de write lock)
+  void announceSalidaRuleToTelegram({
+    nombreInstitucion: payload.nombreInstitucion,
+    nombreSalida: payload.salida.nombre,
+    horaSalida: payload.salida.horaSalida,
+    alcanceNombre: payload.salida.nombreNivel || 'Toda la institución',
+    fecha: clock.dateYmd,
+    motivo,
+  });
 
   return {
     salida: {
