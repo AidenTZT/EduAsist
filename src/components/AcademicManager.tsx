@@ -323,9 +323,20 @@ export const AcademicManager: React.FC<AcademicManagerProps> = ({
     }
   };
 
-  const loadHorariosAndPushStatus = () => {
+  const isMountedRef = useRef<boolean>(true);
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  const loadHorariosAndPushStatus = useCallback((isCancelled?: () => boolean) => {
+    const aborted = () => !isMountedRef.current || Boolean(isCancelled?.());
+
     fetchConfiguracion()
       .then((cfg) => {
+        if (aborted()) return;
         if (cfg.anoLectivo) setConfigAnoLectivo(cfg.anoLectivo);
         if (cfg.nombreInstitucion) setConfigNombrePlantel(cfg.nombreInstitucion);
         if (cfg.horaRecesoInicio) setHoraRecesoInicio(cfg.horaRecesoInicio);
@@ -339,7 +350,7 @@ export const AcademicManager: React.FC<AcademicManagerProps> = ({
         }
       })
       .catch((e: any) => {
-        console.error('Error loading config in AcademicManager:', e);
+        if (aborted() || e?.name === 'AbortError' || e?.status === 401) return;
         setMessage({
           type: 'error',
           text: e?.message || 'No se pudo cargar la configuración institucional del plantel.',
@@ -348,9 +359,12 @@ export const AcademicManager: React.FC<AcademicManagerProps> = ({
 
     if (canManageHorariosConfig) {
       fetchMilestonePushStatus()
-        .then((status) => setMilestoneStatus(status))
+        .then((status) => {
+          if (aborted()) return;
+          setMilestoneStatus(status);
+        })
         .catch((e: any) => {
-          console.error('Error loading milestone push status:', e);
+          if (aborted() || e?.name === 'AbortError' || e?.status === 401) return;
           setMilestoneFeedback({
             type: 'error',
             text: e?.message || 'No se pudo cargar el estado de las notificaciones push.',
@@ -359,6 +373,7 @@ export const AcademicManager: React.FC<AcademicManagerProps> = ({
 
       fetchLapsoActivo()
         .then((lapsoData) => {
+          if (aborted()) return;
           setLocalActiveLapso(lapsoData.lapsoActivo ?? null);
           setLocalLapsoLoaded(true);
         })
@@ -366,16 +381,21 @@ export const AcademicManager: React.FC<AcademicManagerProps> = ({
 
       fetchTelegramConfig()
         .then((tgStatus) => {
+          if (aborted()) return;
           setTelegramStatus(tgStatus);
         })
         .catch(() => {});
     }
-  };
+  }, [canManageHorariosConfig]);
 
   // Load institutional configuration on mount
   useEffect(() => {
-    loadHorariosAndPushStatus();
-  }, [canManageHorariosConfig]);
+    let cancelled = false;
+    loadHorariosAndPushStatus(() => cancelled);
+    return () => {
+      cancelled = true;
+    };
+  }, [loadHorariosAndPushStatus]);
 
   const effectiveLapsoLoaded = propLapsoLoaded || localLapsoLoaded;
   const effectiveActiveLapso: LapsoEscolar | null = propLapsoLoaded
@@ -386,14 +406,24 @@ export const AcademicManager: React.FC<AcademicManagerProps> = ({
   const refreshHorariosCatalog = useCallback(async () => {
     const seq = ++horariosSeqRef.current;
     const data = await fetchHorarios();
-    if (seq !== horariosSeqRef.current) return;
+    if (!isMountedRef.current || seq !== horariosSeqRef.current) return;
     setHorarios(data);
   }, []);
 
   useEffect(() => {
-    refreshHorariosCatalog().catch((e) =>
-      console.error('Error loading horarios in AcademicManager:', e)
-    );
+    let cancelled = false;
+    refreshHorariosCatalog().catch((e: any) => {
+      if (cancelled || !isMountedRef.current || e?.name === 'AbortError' || e?.status === 401) return;
+      setMessage((prev) =>
+        prev || {
+          type: 'error',
+          text: e?.message || 'No se pudo cargar el catálogo de horarios escolares.',
+        }
+      );
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [docenteMaterias, refreshHorariosCatalog]);
 
   const handleReloadAcademic = async () => {
@@ -878,6 +908,11 @@ export const AcademicManager: React.FC<AcademicManagerProps> = ({
         text: `Configuración institucional actualizada exitosamente (${configNombrePlantel} • ${configAnoLectivo}).`,
       });
       await onRefreshData();
+      if (canManageHorariosConfig) {
+        fetchTelegramConfig()
+          .then((tgStatus) => setTelegramStatus(tgStatus))
+          .catch(() => {});
+      }
     } catch (err: any) {
       setMessage({ type: 'error', text: err.message || 'Error al guardar configuración institucional' });
     } finally {
@@ -1610,11 +1645,11 @@ export const AcademicManager: React.FC<AcademicManagerProps> = ({
                 </h3>
               </div>
               <p className="text-xs text-slate-500 dark:text-zinc-400">
-                Administra las credenciales del bot, la institución emisora autorizada, los eventos automáticos, pruebas de envío y comunicados personalizados desde su módulo dedicado.
+                Administra las credenciales del bot, los eventos automáticos, pruebas de envío y comunicados personalizados bajo el nombre oficial del plantel.
               </p>
               {telegramStatus && (
                 <p className="text-[11px] font-mono tabular-nums text-slate-600 dark:text-zinc-400 pt-1">
-                  Estado: {telegramStatus.notificationsEnabled ? 'Activo' : telegramStatus.configured ? 'Desactivado' : 'Sin configurar'} · Canal: {telegramStatus.channelId || 'No definido'} · Emisor: {telegramStatus.institutionDisplayName || telegramStatus.currentPlantelName}
+                  Estado: {telegramStatus.notificationsEnabled ? 'Activo' : telegramStatus.configured ? 'Desactivado' : 'Sin configurar'} · Canal: {telegramStatus.channelId || 'No definido'} · Plantel: {telegramStatus.currentPlantelName}
                 </p>
               )}
             </div>

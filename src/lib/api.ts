@@ -107,14 +107,35 @@ async function apiFetch<T>(
   options: RequestInit = {}
 ): Promise<T> {
   const headers = buildAuthHeaders(options.headers, options.body);
-
   const method = (options.method || 'GET').toUpperCase();
-  const res = await fetch(`/api${path}`, {
-    ...options,
-    cache: options.cache ?? (method === 'GET' ? 'no-store' : undefined),
-    headers,
-    credentials: 'include',
-  });
+
+  const executeRequest = () =>
+    fetch(`/api${path}`, {
+      ...options,
+      cache: options.cache ?? (method === 'GET' ? 'no-store' : undefined),
+      headers,
+      credentials: 'include',
+    });
+
+  let res: Response;
+  try {
+    res = await executeRequest();
+  } catch (networkErr: any) {
+    if (
+      method === 'GET' &&
+      !options.signal?.aborted &&
+      networkErr?.name !== 'AbortError'
+    ) {
+      await new Promise((resolve) => setTimeout(resolve, 350));
+      if (!options.signal?.aborted) {
+        res = await executeRequest();
+      } else {
+        throw networkErr;
+      }
+    } else {
+      throw networkErr;
+    }
+  }
 
   if (res.status === 401 && path !== '/auth/login') {
     setStoredToken(null);

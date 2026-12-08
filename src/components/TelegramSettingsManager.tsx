@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   BellOff,
-  Building2,
   CheckCircle2,
   Eye,
   EyeOff,
@@ -96,8 +95,6 @@ export const TelegramSettingsManager: React.FC<TelegramSettingsManagerProps> = (
   const [botTokenInput, setBotTokenInput] = useState<string>('');
   const [showBotToken, setShowBotToken] = useState<boolean>(false);
   const [channelIdInput, setChannelIdInput] = useState<string>('');
-  const [institutionFilterIdInput, setInstitutionFilterIdInput] = useState<string>('');
-  const [institutionDisplayNameInput, setInstitutionDisplayNameInput] = useState<string>('');
   const [eventsInput, setEventsInput] = useState<TelegramEventSwitches>(DEFAULT_EVENTS);
 
   const [savingConfig, setSavingConfig] = useState<boolean>(false);
@@ -130,10 +127,6 @@ export const TelegramSettingsManager: React.FC<TelegramSettingsManagerProps> = (
       setStatus(next);
       setEnabledInput(Boolean(next.enabled));
       setChannelIdInput(next.channelId || '');
-      setInstitutionFilterIdInput(next.institutionFilterId || '');
-      setInstitutionDisplayNameInput(
-        next.institutionDisplayName || next.currentPlantelName || ''
-      );
       setEventsInput({
         asistenciaSeccion: next.events?.asistenciaSeccion !== false,
         horaLibre: next.events?.horaLibre !== false,
@@ -190,41 +183,6 @@ export const TelegramSettingsManager: React.FC<TelegramSettingsManagerProps> = (
   const hasEffectiveChannel = Boolean(channelIdInput.trim());
   const credentialsComplete = hasEffectiveToken && hasEffectiveChannel;
 
-  const selectedInstitutionOption = useMemo(() => {
-    const list = status?.availableInstitutions || [];
-    const normFilterId = institutionFilterIdInput.trim().toLowerCase();
-    const normDisplay = institutionDisplayNameInput.trim().toLowerCase();
-
-    const byId = normFilterId
-      ? list.find((item) => item.id.trim().toLowerCase() === normFilterId)
-      : undefined;
-    if (byId) return byId.id;
-
-    const byName = normDisplay
-      ? list.find((item) => item.name.trim().toLowerCase() === normDisplay)
-      : undefined;
-    if (byName) return byName.id;
-
-    return '__custom__';
-  }, [status?.availableInstitutions, institutionFilterIdInput, institutionDisplayNameInput]);
-
-  const handleSelectInstitutionPreset = (selectedId: string) => {
-    if (selectedId === '__custom__') return;
-    const match = (status?.availableInstitutions || []).find(
-      (item) => item.id === selectedId
-    );
-    if (!match) return;
-    setInstitutionFilterIdInput(match.id);
-    setInstitutionDisplayNameInput(match.name);
-  };
-
-  const handleAlignWithCurrentPlantel = () => {
-    if (!status) return;
-    setInstitutionFilterIdInput(status.currentPlantelId || '');
-    setInstitutionDisplayNameInput(status.currentPlantelName || '');
-    setConfigFeedback(null);
-  };
-
   const handleToggleMasterSwitch = async () => {
     if (!canManage || togglingMaster || savingConfig) return;
     if (!credentialsComplete) {
@@ -277,8 +235,6 @@ export const TelegramSettingsManager: React.FC<TelegramSettingsManagerProps> = (
         enabled: willBeComplete ? enabledInput : false,
         ...(cleanToken ? { botToken: cleanToken } : {}),
         channelId: cleanChannel,
-        institutionFilterId: institutionFilterIdInput.trim(),
-        institutionDisplayName: institutionDisplayNameInput.trim(),
         events: eventsInput,
       });
       applyServerStatus(res.status);
@@ -389,10 +345,7 @@ export const TelegramSettingsManager: React.FC<TelegramSettingsManagerProps> = (
   }, [currentUser]);
 
   const previewHeaderInstitution =
-    institutionDisplayNameInput.trim() ||
-    status?.institutionDisplayName ||
-    status?.currentPlantelName ||
-    'Institución Educativa';
+    status?.currentPlantelName || 'Institución Educativa';
 
   const previewFormattedText = useMemo(() => {
     const cleanTitle = broadcastTitle.trim();
@@ -589,12 +542,12 @@ export const TelegramSettingsManager: React.FC<TelegramSettingsManagerProps> = (
               Institución Autorizada
             </p>
             <p className="text-xs font-bold text-slate-900 dark:text-zinc-100 truncate">
-              {status?.institutionDisplayName || status?.currentPlantelName || 'Sin definir'}
+              {status?.currentPlantelName || 'Sin definir'}
             </p>
             <p className="text-[11px] text-slate-500 dark:text-zinc-400">
               {status?.institutionAuthorized
-                ? 'Plantel autorizado para emitir'
-                : 'Bloqueado: no coincide con el plantel'}
+                ? 'Tomado de Configuración del Plantel'
+                : `Filtro de servidor activo (${status?.envInstitutionName || status?.envInstitutionId})`}
             </p>
           </div>
 
@@ -752,113 +705,7 @@ export const TelegramSettingsManager: React.FC<TelegramSettingsManagerProps> = (
           </label>
         </div>
 
-        {/* 2B. Configuración de Institución Emisora */}
-        <div className="p-6 space-y-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div>
-              <h4 className="text-sm font-bold text-slate-900 dark:text-[#F4F4F5] flex items-center gap-2">
-                <Building2 className="w-4 h-4 text-purple-600 dark:text-purple-400" />
-                <span>Institución Emisora y Filtro del Canal</span>
-              </h4>
-              <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">
-                Define qué plantel está autorizado para emitir en este canal y el encabezado oficial mostrado en cada aviso.
-              </p>
-            </div>
-
-            {status &&
-              !status.institutionAuthorized &&
-              !status.envInstitutionFilterActive && (
-                <button
-                  type="button"
-                  onClick={handleAlignWithCurrentPlantel}
-                  disabled={!canManage || savingConfig}
-                  className="px-3 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold shrink-0 cursor-pointer disabled:opacity-50"
-                >
-                  Alinear con plantel actual
-                </button>
-              )}
-          </div>
-
-          {status?.envInstitutionFilterActive && (
-            <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#181818] border border-slate-200 dark:border-[#27272A] text-xs text-slate-700 dark:text-zinc-300 flex items-start gap-2">
-              <AlertCircle className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0 mt-0.5" />
-              <span>
-                El servidor tiene activo el filtro por variables de entorno (
-                <span className="font-mono">
-                  {status.envInstitutionName || status.envInstitutionId}
-                </span>
-                ). Puedes personalizar el nombre visible en el encabezado, pero la validación de institución emisora priorizará las variables del servidor mientras existan.
-              </span>
-            </div>
-          )}
-
-          {status && !status.institutionAuthorized && (
-            <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/35 border border-amber-200 dark:border-amber-900/60 text-xs text-amber-900 dark:text-amber-200 flex items-start gap-2">
-              <AlertCircle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
-              <span>
-                El plantel activo actual (<span className="font-semibold">{status.currentPlantelName}</span>) no coincide con el filtro autorizado del canal. Los avisos automáticos y pruebas se omiten para evitar duplicados de otras instituciones.
-              </span>
-            </div>
-          )}
-
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            <div>
-              <label className="block text-xs font-bold text-slate-700 dark:text-zinc-300 mb-1.5">
-                Institución del Sistema
-              </label>
-              <select
-                disabled={!canManage || savingConfig}
-                value={selectedInstitutionOption}
-                onChange={(e) => handleSelectInstitutionPreset(e.target.value)}
-                className="w-full bg-slate-50 dark:bg-[#181818] border border-slate-200 dark:border-[#27272A] rounded-xl px-3 py-2.5 text-xs text-slate-900 dark:text-[#F4F4F5] focus:outline-none focus:ring-2 focus:ring-purple-500 disabled:opacity-60"
-              >
-                {(status?.availableInstitutions || []).map((inst) => (
-                  <option key={inst.id} value={inst.id}>
-                    {inst.name}{' '}
-                    {inst.source === 'plantel'
-                      ? '(Plantel actual)'
-                      : inst.source === 'respaldo'
-                      ? '(Respaldo)'
-                      : ''}
-                  </option>
-                ))}
-                <option value="__custom__">Personalizada / Manual...</option>
-              </select>
-            </div>
-
-            <div>
-              <label className="block text-xs font-bold text-slate-700 dark:text-zinc-300 mb-1.5">
-                Nombre Emisor en Telegram (Encabezado 🏫)
-              </label>
-              <input
-                type="text"
-                maxLength={160}
-                disabled={!canManage || savingConfig}
-                value={institutionDisplayNameInput}
-                onChange={(e) => setInstitutionDisplayNameInput(e.target.value)}
-                placeholder="Ej: Liceo Bolivariano Vuelvan Caras"
-                className="w-full bg-slate-50 dark:bg-[#181818] border border-slate-200 dark:border-[#27272A] rounded-xl px-3 py-2.5 text-xs text-slate-900 dark:text-[#F4F4F5] focus:outline-none focus:ring-2 focus:ring-purple-500 disabled:opacity-60"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-bold text-slate-700 dark:text-zinc-300 mb-1.5">
-                Identificador de Filtro (Opcional)
-              </label>
-              <input
-                type="text"
-                maxLength={160}
-                disabled={!canManage || savingConfig}
-                value={institutionFilterIdInput}
-                onChange={(e) => setInstitutionFilterIdInput(e.target.value)}
-                placeholder="Ej: liceo-bolivariano-vuelvan-caras"
-                className="w-full bg-slate-50 dark:bg-[#181818] border border-slate-200 dark:border-[#27272A] rounded-xl px-3 py-2.5 text-xs font-mono text-slate-900 dark:text-[#F4F4F5] focus:outline-none focus:ring-2 focus:ring-purple-500 disabled:opacity-60"
-              />
-            </div>
-          </div>
-        </div>
-
-        {/* 2C. Tipos de Eventos Automáticos */}
+        {/* 2B. Tipos de Eventos Automáticos */}
         <div className="p-6 space-y-4">
           <div>
             <h4 className="text-sm font-bold text-slate-900 dark:text-[#F4F4F5]">
@@ -1049,9 +896,22 @@ export const TelegramSettingsManager: React.FC<TelegramSettingsManagerProps> = (
             <span>Emisor de Comunicados Institucionales</span>
           </h4>
           <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">
-            Redacta avisos generales (suspensiones, reuniones, jornadas especiales) sin incluir datos personales de estudiantes.
+            Redacta avisos generales (suspensiones, reuniones, jornadas especiales) sin incluir datos personales de estudiantes. Se publicarán siempre bajo el nombre oficial del plantel.
           </p>
         </div>
+
+        {!canSendNow && (
+          <div className="mx-6 mt-5 p-3 rounded-xl bg-amber-50 dark:bg-amber-950/35 border border-amber-200 dark:border-amber-900/60 text-xs text-amber-900 dark:text-amber-200 flex items-start gap-2">
+            <AlertCircle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+            <span>
+              {!status?.configured
+                ? 'Configura y guarda el Token del Bot y el ID o @ del Canal para habilitar el envío de comunicados.'
+                : !status?.notificationsEnabled
+                ? 'Activa el interruptor "Activar notificaciones de Telegram" en el panel superior para poder publicar comunicados.'
+                : `Envío restringido por filtro del servidor (${status?.envInstitutionName || status?.envInstitutionId}).`}
+            </span>
+          </div>
+        )}
 
         <div className="p-6 grid grid-cols-1 lg:grid-cols-12 gap-6">
           <form onSubmit={handleOpenBroadcastConfirm} className="lg:col-span-7 space-y-4">

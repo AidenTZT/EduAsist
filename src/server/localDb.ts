@@ -301,7 +301,7 @@ function deduplicateConfigEntries(rawList: unknown): ConfiguracionInstitucional[
   return Array.from(byKey.values()).sort((a, b) => a.idConfig - b.idConfig);
 }
 
-const DEFAULT_TELEGRAM_INSTITUTION_NAME = 'Liceo Bolivariano Vuelvan Caras';
+const DEFAULT_PLANTEL_INSTITUTION_NAME = 'Liceo Nacional Bolivariano Gran Mariscal de Ayacucho';
 
 function normalizeTelegramEvents(raw?: Partial<TelegramEventSwitches> | null): TelegramEventSwitches {
   return {
@@ -315,8 +315,7 @@ function normalizeTelegramEvents(raw?: Partial<TelegramEventSwitches> | null): T
 
 function normalizeTelegramConfig(
   raw?: Partial<TelegramInstitutionalConfig> | Record<string, unknown> | null,
-  plantelIdentity?: { institutionId: string; institutionName: string },
-  nombrePlantelUpdatedAt?: string | Date | null
+  plantelIdentity?: { institutionId: string; institutionName: string }
 ): TelegramInstitutionalConfig {
   const src = (raw && typeof raw === 'object' ? raw : {}) as Partial<TelegramInstitutionalConfig>;
   const hasEnvCreds = Boolean(
@@ -330,47 +329,18 @@ function normalizeTelegramConfig(
       : enabled
       ? 'ok'
       : 'disabled';
-  const envName = process.env.TELEGRAM_INSTITUTION_NAME?.trim() || '';
-  const envId = process.env.TELEGRAM_INSTITUTION_ID?.trim() || '';
-  const plantelName = plantelIdentity?.institutionName?.trim() || DEFAULT_TELEGRAM_INSTITUTION_NAME;
+  const plantelName = plantelIdentity?.institutionName?.trim() || DEFAULT_PLANTEL_INSTITUTION_NAME;
   const plantelId = plantelIdentity?.institutionId?.trim() || '';
 
   const rawUpdatedAtIso =
     typeof src.updatedAt === 'string' && src.updatedAt.trim()
       ? normalizeIsoWithTimezone(src.updatedAt)
       : null;
-  const nombreUpdatedAtIso =
-    nombrePlantelUpdatedAt instanceof Date
-      ? normalizeIsoWithTimezone(nombrePlantelUpdatedAt.toISOString())
-      : typeof nombrePlantelUpdatedAt === 'string' && nombrePlantelUpdatedAt.trim()
-      ? normalizeIsoWithTimezone(nombrePlantelUpdatedAt)
-      : null;
-  const plantelUpdatedMoreRecently = Boolean(
-    nombreUpdatedAtIso &&
-      (!rawUpdatedAtIso ||
-        Date.parse(nombreUpdatedAtIso) > Date.parse(rawUpdatedAtIso))
-  );
-
-  const resolvedDisplayName = envName
-    ? envName
-    : plantelUpdatedMoreRecently
-    ? plantelName
-    : typeof src.institutionDisplayName === 'string' && src.institutionDisplayName.trim()
-    ? src.institutionDisplayName.trim()
-    : plantelName;
-
-  const resolvedFilterId = envId
-    ? envId
-    : plantelUpdatedMoreRecently
-    ? plantelId
-    : typeof src.institutionFilterId === 'string'
-    ? src.institutionFilterId.trim()
-    : plantelId;
 
   return {
     enabled,
-    institutionFilterId: resolvedFilterId,
-    institutionDisplayName: resolvedDisplayName,
+    institutionFilterId: plantelId,
+    institutionDisplayName: plantelName,
     channelId: typeof src.channelId === 'string' ? src.channelId.trim() : '',
     events: normalizeTelegramEvents(src.events),
     lastSentAt:
@@ -664,14 +634,7 @@ async function normalizeAndEnsureIntegrity(raw: Partial<DatabaseState>): Promise
 
   {
     const plantelIdentity = resolveInstitutionIdentityInDb(state);
-    const nombreEntryUpdatedAt =
-      state.configuracionInstitucional.find((c) => c.clave === 'nombre_institucion')?.updatedAt ||
-      null;
-    state.telegramConfig = normalizeTelegramConfig(
-      raw.telegramConfig,
-      plantelIdentity,
-      nombreEntryUpdatedAt
-    );
+    state.telegramConfig = normalizeTelegramConfig(raw.telegramConfig, plantelIdentity);
   }
 
   // Garantizar configuración inicial de los 3 lapsos escolares oficiales si está vacía
@@ -1553,17 +1516,11 @@ export async function setConfiguracion(
     const cleanKey = clave.trim();
     if (cleanKey === 'nombre_institucion' || cleanKey === 'codigo_plantel') {
       const identity = resolveInstitutionIdentityInDb(db);
-      const currentTg = normalizeTelegramConfig(
-        db.telegramConfig,
-        identity,
-        updated.updatedAt
-      );
+      const currentTg = normalizeTelegramConfig(db.telegramConfig, identity);
       db.telegramConfig = {
         ...currentTg,
-        institutionDisplayName:
-          process.env.TELEGRAM_INSTITUTION_NAME?.trim() || identity.institutionName,
-        institutionFilterId:
-          process.env.TELEGRAM_INSTITUTION_ID?.trim() || identity.institutionId,
+        institutionDisplayName: identity.institutionName,
+        institutionFilterId: identity.institutionId,
         updatedAt:
           updated.updatedAt instanceof Date
             ? updated.updatedAt.toISOString()
@@ -1619,10 +1576,7 @@ export async function updateHorariosConfiguracion(data: {
 export async function getTelegramConfigFromDb(): Promise<TelegramInstitutionalConfig> {
   const db = await readDb();
   const identity = resolveInstitutionIdentityInDb(db);
-  const nombreEntryUpdatedAt =
-    db.configuracionInstitucional.find((c) => c.clave === 'nombre_institucion')?.updatedAt ||
-    null;
-  return normalizeTelegramConfig(db.telegramConfig, identity, nombreEntryUpdatedAt);
+  return normalizeTelegramConfig(db.telegramConfig, identity);
 }
 
 export async function updateTelegramConfigInDb(patch: {
@@ -1636,10 +1590,7 @@ export async function updateTelegramConfigInDb(patch: {
 }): Promise<TelegramInstitutionalConfig> {
   return withWriteLock((db) => {
     const identity = resolveInstitutionIdentityInDb(db);
-    const nombreEntryUpdatedAt =
-      db.configuracionInstitucional.find((c) => c.clave === 'nombre_institucion')?.updatedAt ||
-      null;
-    const current = normalizeTelegramConfig(db.telegramConfig, identity, nombreEntryUpdatedAt);
+    const current = normalizeTelegramConfig(db.telegramConfig, identity);
     const nextEnabled =
       patch.enabled !== undefined ? Boolean(patch.enabled) : current.enabled;
     const nextEvents = normalizeTelegramEvents({
@@ -1648,14 +1599,8 @@ export async function updateTelegramConfigInDb(patch: {
     });
     const next: TelegramInstitutionalConfig = {
       enabled: nextEnabled,
-      institutionFilterId:
-        patch.institutionFilterId !== undefined
-          ? patch.institutionFilterId.trim()
-          : current.institutionFilterId,
-      institutionDisplayName:
-        patch.institutionDisplayName !== undefined
-          ? patch.institutionDisplayName.trim() || identity.institutionName
-          : current.institutionDisplayName,
+      institutionFilterId: identity.institutionId,
+      institutionDisplayName: identity.institutionName,
       channelId:
         patch.channelId !== undefined ? patch.channelId.trim() : current.channelId,
       events: nextEvents,
@@ -1684,10 +1629,7 @@ export async function recordTelegramSendResultInDb(result: {
   try {
     await withWriteLock((db) => {
       const identity = resolveInstitutionIdentityInDb(db);
-      const nombreEntryUpdatedAt =
-        db.configuracionInstitucional.find((c) => c.clave === 'nombre_institucion')?.updatedAt ||
-        null;
-      const current = normalizeTelegramConfig(db.telegramConfig, identity, nombreEntryUpdatedAt);
+      const current = normalizeTelegramConfig(db.telegramConfig, identity);
       db.telegramConfig = {
         ...current,
         lastSentAt: result.sentAt ? result.sentAt : current.lastSentAt,
@@ -1730,7 +1672,6 @@ export async function getAvailableInstitutionsForTelegram(): Promise<{
   };
 
   addInstitution(identity.institutionId, identity.institutionName, 'plantel');
-  addInstitution('', DEFAULT_TELEGRAM_INSTITUTION_NAME, 'predeterminado');
 
   for (const log of db.backupLogs || []) {
     if (log?.nombreInstitucion) {
@@ -6783,8 +6724,7 @@ export async function createFullDatabaseBackup(authorInfo?: {
       milestoneDispatches: db.milestoneDispatches,
       telegramConfig: normalizeTelegramConfig(
         db.telegramConfig,
-        resolveInstitutionIdentityInDb(db),
-        db.configuracionInstitucional.find((c) => c.clave === 'nombre_institucion')?.updatedAt || null
+        resolveInstitutionIdentityInDb(db)
       ),
     });
     const checksumSha256 = computeBackupChecksum(data);
