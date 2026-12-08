@@ -1335,10 +1335,6 @@ export interface TelegramChannelStatus {
   updatedAt: string;
   currentPlantelId: string;
   currentPlantelName: string;
-  institutionAuthorized: boolean;
-  envInstitutionFilterActive: boolean;
-  envInstitutionId: string;
-  envInstitutionName: string;
   availableInstitutions: TelegramAvailableInstitution[];
 }
 

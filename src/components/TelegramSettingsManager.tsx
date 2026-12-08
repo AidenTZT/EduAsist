@@ -415,9 +415,7 @@ export const TelegramSettingsManager: React.FC<TelegramSettingsManagerProps> = (
   };
 
   const canSendNow = Boolean(
-    status?.configured &&
-      status?.notificationsEnabled &&
-      status?.institutionAuthorized
+    status?.configured && status?.notificationsEnabled
   );
 
   const lastSentDisplay = status?.lastSentAt
@@ -539,15 +537,13 @@ export const TelegramSettingsManager: React.FC<TelegramSettingsManagerProps> = (
 
           <div className="p-4 space-y-1">
             <p className="text-[11px] font-semibold text-slate-500 dark:text-zinc-400">
-              Institución Autorizada
+              Plantel Activo
             </p>
             <p className="text-xs font-bold text-slate-900 dark:text-zinc-100 truncate">
               {status?.currentPlantelName || 'Sin definir'}
             </p>
             <p className="text-[11px] text-slate-500 dark:text-zinc-400">
-              {status?.institutionAuthorized
-                ? 'Tomado de Configuración del Plantel'
-                : `Filtro de servidor activo (${status?.envInstitutionName || status?.envInstitutionId})`}
+              Tomado de Configuración del Plantel
             </p>
           </div>
 
@@ -853,8 +849,6 @@ export const TelegramSettingsManager: React.FC<TelegramSettingsManagerProps> = (
                 ? 'Configura el Token del Bot y el Canal primero'
                 : !status?.notificationsEnabled
                 ? 'Activa las notificaciones de Telegram para probar'
-                : !status?.institutionAuthorized
-                ? 'Alinea la institución autorizada con el plantel actual'
                 : 'Enviar mensaje de verificación al canal'
             }
             className="px-4 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer shrink-0 disabled:opacity-50 disabled:cursor-not-allowed"
@@ -906,9 +900,7 @@ export const TelegramSettingsManager: React.FC<TelegramSettingsManagerProps> = (
             <span>
               {!status?.configured
                 ? 'Configura y guarda el Token del Bot y el ID o @ del Canal para habilitar el envío de comunicados.'
-                : !status?.notificationsEnabled
-                ? 'Activa el interruptor "Activar notificaciones de Telegram" en el panel superior para poder publicar comunicados.'
-                : `Envío restringido por filtro del servidor (${status?.envInstitutionName || status?.envInstitutionId}).`}
+                : 'Activa el interruptor "Activar notificaciones de Telegram" en el panel superior para poder publicar comunicados.'}
             </span>
           </div>
         )}
@@ -970,7 +962,7 @@ export const TelegramSettingsManager: React.FC<TelegramSettingsManagerProps> = (
                 }
                 title={
                   !canSendNow
-                    ? 'Verifica que el canal esté configurado, activo y autorizado para el plantel'
+                    ? 'Verifica que el canal esté configurado y con las notificaciones activas'
                     : 'Revisar y publicar en Telegram'
                 }
                 className="px-4 py-2.5 rounded-xl bg-purple-600 hover:bg-purple-700 text-white text-xs font-bold inline-flex items-center gap-2 shadow-sm transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"

@@ -4142,25 +4142,6 @@ apiRouter.post(
       });
 
       if (!result.ok) {
-        if (result.skipped && result.reason === 'INSTITUTION_NOT_AUTHORIZED') {
-          const expectedLabel =
-            status.envInstitutionName ||
-            status.institutionDisplayName ||
-            status.envInstitutionId ||
-            status.institutionFilterId ||
-            'la institución autorizada';
-          return res.status(403).json({
-            ok: false,
-            configured: true,
-            notificationsEnabled: true,
-            missing: [],
-            skipped: true,
-            reason: result.reason,
-            status: refreshedStatus,
-            error: `Envío omitido: "${config.nombreInstitucion}" no coincide con la institución autorizada para este canal ("${expectedLabel}").`,
-          });
-        }
-
         return res.status(502).json({
           ok: false,
           configured: true,
@@ -4256,24 +4237,6 @@ apiRouter.post(
       });
 
       if (!result.ok) {
-        if (result.skipped && result.reason === 'INSTITUTION_NOT_AUTHORIZED') {
-          const expectedLabel =
-            status.envInstitutionName ||
-            status.institutionDisplayName ||
-            status.envInstitutionId ||
-            status.institutionFilterId ||
-            'la institución autorizada';
-          return res.status(403).json({
-            ok: false,
-            configured: true,
-            notificationsEnabled: true,
-            skipped: true,
-            reason: result.reason,
-            status: refreshedStatus,
-            error: `Publicación omitida: "${config.nombreInstitucion}" no coincide con la institución autorizada ("${expectedLabel}").`,
-          });
-        }
-
         return res.status(502).json({
           ok: false,
           configured: true,

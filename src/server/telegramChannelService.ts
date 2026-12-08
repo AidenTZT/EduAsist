@@ -24,11 +24,6 @@ const DEFAULT_PLANTEL_INSTITUTION_NAME = 'Liceo Nacional Bolivariano Gran Marisc
 
 export type TelegramEventType = keyof TelegramEventSwitches;
 
-export interface TelegramInstitutionContext {
-  institutionId?: string | null;
-  institutionName?: string | null;
-}
-
 interface StoredTelegramSecretFile {
   enabled?: boolean;
   /** undefined = heredar de process.env; "" = limpiado explícitamente desde panel; string = configurado desde panel */
@@ -58,10 +53,6 @@ export interface TelegramChannelConfigStatus {
   updatedAt: string;
   currentPlantelId: string;
   currentPlantelName: string;
-  institutionAuthorized: boolean;
-  envInstitutionFilterActive: boolean;
-  envInstitutionId: string;
-  envInstitutionName: string;
   availableInstitutions: TelegramAvailableInstitution[];
 }
 
@@ -156,91 +147,6 @@ async function writeStoredSecretFile(next: StoredTelegramSecretFile | null): Pro
   cachedFileConfig = next;
 }
 
-function normalizeInstitutionValue(value?: string | null): string {
-  return String(value || '')
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .trim()
-    .toLowerCase()
-    .replace(/\s+/g, ' ');
-}
-
-function computeAuthorizedInstitutionFilter(institutionsInfo: {
-  currentPlantelId: string;
-  currentPlantelName: string;
-}): {
-  institutionId: string;
-  institutionName: string;
-  source: 'env' | 'plantel';
-  envActive: boolean;
-  envId: string;
-  envName: string;
-} {
-  const envId = process.env.TELEGRAM_INSTITUTION_ID?.trim() || '';
-  const envName = process.env.TELEGRAM_INSTITUTION_NAME?.trim() || '';
-
-  if (envId || envName) {
-    return {
-      institutionId: envId,
-      institutionName: envName,
-      source: 'env',
-      envActive: true,
-      envId,
-      envName,
-    };
-  }
-
-  return {
-    institutionId: institutionsInfo.currentPlantelId.trim(),
-    institutionName:
-      institutionsInfo.currentPlantelName.trim() || DEFAULT_PLANTEL_INSTITUTION_NAME,
-    source: 'plantel',
-    envActive: false,
-    envId: '',
-    envName: '',
-  };
-}
-
-export function getAuthorizedTelegramInstitutionFilter(): {
-  institutionId: string;
-  institutionName: string;
-  source: 'env' | 'default';
-} {
-  const envId = process.env.TELEGRAM_INSTITUTION_ID?.trim() || '';
-  const envName = process.env.TELEGRAM_INSTITUTION_NAME?.trim() || '';
-
-  if (envId || envName) {
-    return {
-      institutionId: envId,
-      institutionName: envName,
-      source: 'env',
-    };
-  }
-
-  return {
-    institutionId: '',
-    institutionName: DEFAULT_PLANTEL_INSTITUTION_NAME,
-    source: 'default',
-  };
-}
-
-function doesInstitutionMatchFilter(
-  actual: { institutionId?: string | null; institutionName?: string | null },
-  filter: { institutionId: string; institutionName: string }
-): boolean {
-  const normExpectedId = normalizeInstitutionValue(filter.institutionId);
-  const normExpectedName = normalizeInstitutionValue(filter.institutionName);
-  const normActualId = normalizeInstitutionValue(actual.institutionId);
-  const normActualName = normalizeInstitutionValue(actual.institutionName);
-
-  const idMatches =
-    !normExpectedId || (Boolean(normActualId) && normActualId === normExpectedId);
-  const nameMatches =
-    !normExpectedName || (Boolean(normActualName) && normActualName === normExpectedName);
-
-  return idMatches && nameMatches;
-}
-
 async function resolveEffectiveTelegramConfig(): Promise<ResolvedTelegramRuntimeConfig> {
   const [fileCfg, dbConfig, institutionsInfo] = await Promise.all([
     readStoredSecretFile(),
@@ -287,15 +193,6 @@ async function resolveEffectiveTelegramConfig(): Promise<ResolvedTelegramRuntime
     ? 'panel'
     : 'env';
 
-  const authFilter = computeAuthorizedInstitutionFilter(institutionsInfo);
-  const institutionAuthorized = doesInstitutionMatchFilter(
-    {
-      institutionId: institutionsInfo.currentPlantelId,
-      institutionName: institutionsInfo.currentPlantelName,
-    },
-    authFilter
-  );
-
   const lastStatus: TelegramLastStatus = !notificationsEnabled
     ? 'disabled'
     : dbConfig.lastStatus === 'disabled'
@@ -327,10 +224,6 @@ async function resolveEffectiveTelegramConfig(): Promise<ResolvedTelegramRuntime
       updatedAt: dbConfig.updatedAt,
       currentPlantelId: institutionsInfo.currentPlantelId,
       currentPlantelName: institutionsInfo.currentPlantelName,
-      institutionAuthorized,
-      envInstitutionFilterActive: authFilter.envActive,
-      envInstitutionId: authFilter.envId,
-      envInstitutionName: authFilter.envName,
       availableInstitutions: institutionsInfo.availableInstitutions,
     },
   };
@@ -456,45 +349,6 @@ function getNowCaracasDisplay(): string {
   return formatDateTimeCaracas(new Date().toISOString());
 }
 
-async function checkInstitutionAuthorizedForTelegram(
-  context: TelegramInstitutionContext | undefined,
-  institutionsInfo?: { currentPlantelId: string; currentPlantelName: string }
-): Promise<TelegramAnnouncementResult | null> {
-  const info = institutionsInfo || (await db.getAvailableInstitutionsForTelegram());
-  const filter = computeAuthorizedInstitutionFilter(info);
-
-  let actualId = String(context?.institutionId || '').trim();
-  let actualName = String(context?.institutionName || '').trim();
-
-  if (!actualId && !actualName) {
-    actualId = info.currentPlantelId.trim();
-    actualName = info.currentPlantelName.trim();
-  }
-
-  if (!doesInstitutionMatchFilter({ institutionId: actualId, institutionName: actualName }, filter)) {
-    const expectedParts = [
-      filter.institutionName ? `nombre="${filter.institutionName}"` : '',
-      filter.institutionId ? `id="${filter.institutionId}"` : '',
-    ]
-      .filter(Boolean)
-      .join(', ');
-    console.info(
-      `[TelegramChannel] Envío omitido silenciosamente: la institución emisora ("${
-        actualName || 'Sin nombre'
-      }"${
-        actualId ? ` [${actualId}]` : ''
-      }) no coincide con la institución autorizada (${expectedParts}, origen=${filter.source}).`
-    );
-    return {
-      ok: false,
-      skipped: true,
-      reason: 'INSTITUTION_NOT_AUTHORIZED',
-    };
-  }
-
-  return null;
-}
-
 function resolveHeaderInstitutionName(
   currentPlantelName?: string | null,
   fallbackName?: string | null
@@ -509,13 +363,12 @@ function resolveHeaderInstitutionName(
 /**
  * Envía un aviso general a un único canal institucional de Telegram.
  * Nunca lanza excepciones ni bloquea el flujo principal del sistema.
- * Si falta el bot o el canal, las notificaciones están desactivadas, el tipo de evento
- * está apagado, o la institución emisora no coincide con la autorizada, omite el envío.
+ * Si falta el bot o el canal, las notificaciones están desactivadas o el tipo de evento
+ * está apagado, omite el envío silenciosamente.
  * Nota: Nunca ejecutar dentro de `withWriteLock`.
  */
 export async function sendTelegramChannelAnnouncement(
   message: string,
-  context?: TelegramInstitutionContext,
   options?: { eventType?: TelegramEventType }
 ): Promise<TelegramAnnouncementResult> {
   const { status, botToken, channelId, dbConfig } = await resolveEffectiveTelegramConfig();
@@ -545,14 +398,6 @@ export async function sendTelegramChannelAnnouncement(
       skipped: true,
       reason: 'EVENT_DISABLED',
     };
-  }
-
-  const authSkip = await checkInstitutionAuthorizedForTelegram(context, {
-    currentPlantelId: status.currentPlantelId,
-    currentPlantelName: status.currentPlantelName,
-  });
-  if (authSkip) {
-    return authSkip;
   }
 
   const text = String(message || '').trim().slice(0, TELEGRAM_MAX_TEXT_LENGTH);
@@ -641,7 +486,6 @@ export async function sendTelegramChannelAnnouncement(
 }
 
 async function canBroadcastTelegramNow(
-  context?: TelegramInstitutionContext,
   eventType?: TelegramEventType
 ): Promise<{
   skip?: TelegramAnnouncementResult;
@@ -685,14 +529,9 @@ async function canBroadcastTelegramNow(
       },
     };
   }
-  const authSkip = await checkInstitutionAuthorizedForTelegram(context, {
-    currentPlantelId: status.currentPlantelId,
-    currentPlantelName: status.currentPlantelName,
-  });
   return {
     dbConfig,
     currentPlantelName: status.currentPlantelName,
-    ...(authSkip ? { skip: authSkip } : {}),
   };
 }
 
@@ -707,11 +546,7 @@ export async function announceAttendancePassToTelegram(params: {
   esSuplencia?: boolean;
   fecha: string;
 }): Promise<TelegramAnnouncementResult> {
-  const context: TelegramInstitutionContext = {
-    institutionId: params.institutionId,
-    institutionName: params.institutionName ?? params.nombreInstitucion,
-  };
-  const gate = await canBroadcastTelegramNow(context, 'asistenciaSeccion');
+  const gate = await canBroadcastTelegramNow('asistenciaSeccion');
   if (gate.skip) return gate.skip;
 
   const seccionesLabel =
@@ -735,7 +570,7 @@ export async function announceAttendancePassToTelegram(params: {
     `📅 Fecha: ${fechaVe} • 🕒 ${horaVe} (${SCHOOL_TIMEZONE})`,
   ];
 
-  return sendTelegramChannelAnnouncement(lines.join('\n'), context, {
+  return sendTelegramChannelAnnouncement(lines.join('\n'), {
     eventType: 'asistenciaSeccion',
   });
 }
@@ -753,11 +588,7 @@ export async function announceHoraLibreToTelegram(params: {
   fecha: string;
   horaEvento: string;
 }): Promise<TelegramAnnouncementResult> {
-  const context: TelegramInstitutionContext = {
-    institutionId: params.institutionId,
-    institutionName: params.institutionName ?? params.nombreInstitucion,
-  };
-  const gate = await canBroadcastTelegramNow(context, 'horaLibre');
+  const gate = await canBroadcastTelegramNow('horaLibre');
   if (gate.skip) return gate.skip;
 
   const institucion = resolveHeaderInstitutionName(
@@ -778,7 +609,7 @@ export async function announceHoraLibreToTelegram(params: {
     `📅 Fecha: ${fechaVe} • 🕒 ${horaVe} (${SCHOOL_TIMEZONE})`,
   ];
 
-  return sendTelegramChannelAnnouncement(lines.join('\n'), context, {
+  return sendTelegramChannelAnnouncement(lines.join('\n'), {
     eventType: 'horaLibre',
   });
 }
@@ -794,12 +625,8 @@ export async function announceMilestoneToTelegram(params: {
   horaSalida: string;
   mensajePersonalizado?: string;
 }): Promise<TelegramAnnouncementResult> {
-  const context: TelegramInstitutionContext = {
-    institutionId: params.institutionId,
-    institutionName: params.institutionName ?? params.nombreInstitucion,
-  };
   const eventType: TelegramEventType = params.tipo === 'receso' ? 'receso' : 'salida';
-  const gate = await canBroadcastTelegramNow(context, eventType);
+  const gate = await canBroadcastTelegramNow(eventType);
   if (gate.skip) return gate.skip;
 
   const institucion = resolveHeaderInstitutionName(
@@ -829,7 +656,7 @@ export async function announceMilestoneToTelegram(params: {
     `📅 Fecha: ${fechaVe} • Emitido: ${horaActualVe} (${modoLabel} • ${SCHOOL_TIMEZONE})`,
   ];
 
-  return sendTelegramChannelAnnouncement(lines.join('\n'), context, { eventType });
+  return sendTelegramChannelAnnouncement(lines.join('\n'), { eventType });
 }
 
 export async function announceSalidaRuleToTelegram(params: {
@@ -842,11 +669,7 @@ export async function announceSalidaRuleToTelegram(params: {
   fecha: string;
   motivo: 'auto' | 'manual';
 }): Promise<TelegramAnnouncementResult> {
-  const context: TelegramInstitutionContext = {
-    institutionId: params.institutionId,
-    institutionName: params.institutionName ?? params.nombreInstitucion,
-  };
-  const gate = await canBroadcastTelegramNow(context, 'salida');
+  const gate = await canBroadcastTelegramNow('salida');
   if (gate.skip) return gate.skip;
 
   const institucion = resolveHeaderInstitutionName(
@@ -867,7 +690,7 @@ export async function announceSalidaRuleToTelegram(params: {
     `📅 Fecha: ${fechaVe} • Emitido: ${horaActualVe} (${modoLabel} • ${SCHOOL_TIMEZONE})`,
   ];
 
-  return sendTelegramChannelAnnouncement(lines.join('\n'), context, { eventType: 'salida' });
+  return sendTelegramChannelAnnouncement(lines.join('\n'), { eventType: 'salida' });
 }
 
 export async function announceNonWorkingDayToTelegram(params: {
@@ -879,11 +702,7 @@ export async function announceNonWorkingDayToTelegram(params: {
   motivo: string;
   lapsoNombre?: string | null;
 }): Promise<TelegramAnnouncementResult> {
-  const context: TelegramInstitutionContext = {
-    institutionId: params.institutionId,
-    institutionName: params.institutionName ?? params.nombreInstitucion,
-  };
-  const gate = await canBroadcastTelegramNow(context, 'diasFeriados');
+  const gate = await canBroadcastTelegramNow('diasFeriados');
   if (gate.skip) return gate.skip;
 
   const institucion = resolveHeaderInstitutionName(
@@ -907,7 +726,7 @@ export async function announceNonWorkingDayToTelegram(params: {
     `🕒 Registrado: ${getNowCaracasDisplay()} (${SCHOOL_TIMEZONE})`,
   ];
 
-  return sendTelegramChannelAnnouncement(lines.join('\n'), context, {
+  return sendTelegramChannelAnnouncement(lines.join('\n'), {
     eventType: 'diasFeriados',
   });
 }
@@ -918,10 +737,6 @@ export async function sendTelegramTestAnnouncement(params?: {
   nombreInstitucion?: string;
   actorNombre?: string;
 }): Promise<TelegramAnnouncementResult> {
-  const context: TelegramInstitutionContext = {
-    institutionId: params?.institutionId,
-    institutionName: params?.institutionName ?? params?.nombreInstitucion,
-  };
   const status = await getTelegramChannelConfigStatus();
   const institucion = resolveHeaderInstitutionName(
     status.currentPlantelName,
@@ -935,7 +750,7 @@ export async function sendTelegramTestAnnouncement(params?: {
     `🕒 Fecha y hora (Venezuela): ${getNowCaracasDisplay()} (${SCHOOL_TIMEZONE})`,
   ];
 
-  return sendTelegramChannelAnnouncement(lines.join('\n'), context);
+  return sendTelegramChannelAnnouncement(lines.join('\n'));
 }
 
 export async function sendTelegramCustomBroadcast(params: {
@@ -945,10 +760,6 @@ export async function sendTelegramCustomBroadcast(params: {
   message: string;
   actorNombre?: string;
 }): Promise<TelegramAnnouncementResult> {
-  const context: TelegramInstitutionContext = {
-    institutionId: params.institutionId,
-    institutionName: params.institutionName,
-  };
   const status = await getTelegramChannelConfigStatus();
   const institucion = resolveHeaderInstitutionName(
     status.currentPlantelName,
@@ -967,5 +778,5 @@ export async function sendTelegramCustomBroadcast(params: {
     `🕒 Fecha y hora (Venezuela): ${getNowCaracasDisplay()} (${SCHOOL_TIMEZONE})`,
   ];
 
-  return sendTelegramChannelAnnouncement(lines.join('\n'), context);
+  return sendTelegramChannelAnnouncement(lines.join('\n'));
 }
