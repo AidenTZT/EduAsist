@@ -1,4 +1,5 @@
 import express, { type Request, type Response } from 'express';
+import crypto from 'crypto';
 import cookieParser from 'cookie-parser';
 import rateLimit from 'express-rate-limit';
 import * as db from './localDb.ts';
@@ -16,8 +17,14 @@ import {
   getCoordinadorSeccionalAnos,
   assertCoordinadorSeccionalAno,
   assertUserAnoScope,
+  STAFF_SESSION_MS,
+  STAFF_INACTIVITY_TIMEOUT_MS,
   REP_SESSION_MS,
   shouldRefreshTokenSliding,
+  registerStaffSession,
+  validateAndTouchStaffSession,
+  revokeStaffSession,
+  resolveStaffSessionId,
 } from './auth.ts';
 import {
   validateBody,
@@ -356,13 +363,16 @@ apiRouter.post(
       }
 
       if (attempt.type === 'staff') {
+        const sid = crypto.randomUUID();
+        await registerStaffSession(sid, attempt.user.id);
         const token = generateToken({
           userId: attempt.user.id,
           emailOrCedula: attempt.user.email,
           rol: attempt.user.rol,
           type: 'staff',
+          sid,
         });
-        setAuthCookie(res, token);
+        setAuthCookie(res, token, STAFF_SESSION_MS);
 
         await db.logAuditEvent({
           idUsuario: attempt.user.id,
@@ -386,6 +396,8 @@ apiRouter.post(
           type: 'staff',
           redirectPortal: 'staff',
           token,
+          idleTimeoutMs: STAFF_INACTIVITY_TIMEOUT_MS,
+          maxSessionMs: STAFF_SESSION_MS,
           user: attempt.user,
         });
       }
@@ -442,10 +454,28 @@ apiRouter.get('/auth/me', async (req: Request, res: Response) => {
     }
 
     if (decoded.type === 'staff') {
+      const sessionCheck = await validateAndTouchStaffSession(decoded);
+      if (!sessionCheck.valid) {
+        clearAuthCookie(res);
+        return res.json({
+          authenticated: false,
+          code: sessionCheck.code,
+          error:
+            sessionCheck.code === 'SESSION_IDLE_TIMEOUT'
+              ? 'Sesión cerrada automáticamente por inactividad para proteger la información del plantel.'
+              : undefined,
+        });
+      }
+
       const user =
         (await db.getUserById(decoded.userId)) ||
         (decoded.emailOrCedula ? await db.getUserByEmailOrCedula(decoded.emailOrCedula) : null);
       if (!user || user.activo === false) {
+        await revokeStaffSession(
+          sessionCheck.sid,
+          decoded.userId,
+          decoded.exp ? decoded.exp * 1000 : undefined
+        );
         clearAuthCookie(res);
         return res.json({ authenticated: false });
       }
@@ -453,6 +483,8 @@ apiRouter.get('/auth/me', async (req: Request, res: Response) => {
         authenticated: true,
         type: 'staff',
         redirectPortal: 'staff',
+        idleTimeoutMs: STAFF_INACTIVITY_TIMEOUT_MS,
+        maxSessionMs: STAFF_SESSION_MS,
         user,
       });
     }
@@ -472,6 +504,7 @@ apiRouter.get('/auth/me', async (req: Request, res: Response) => {
           type: 'representante',
         });
         setAuthCookie(res, refreshedToken, REP_SESSION_MS);
+        res.setHeader('X-Eduasist-Refreshed-Token', refreshedToken);
       }
       return res.json({
         authenticated: true,
@@ -490,20 +523,38 @@ apiRouter.get('/auth/me', async (req: Request, res: Response) => {
   }
 });
 
+apiRouter.post('/auth/heartbeat', requireAuth, requireStaffSession, (_req: Request, res: Response) => {
+  return res.json({
+    ok: true,
+    idleTimeoutMs: STAFF_INACTIVITY_TIMEOUT_MS,
+    maxSessionMs: STAFF_SESSION_MS,
+    serverTime: Date.now(),
+  });
+});
+
 apiRouter.post('/auth/logout', async (req: Request, res: Response) => {
   try {
     const token = extractToken(req);
     if (token) {
       const decoded = verifyToken(token);
       if (decoded) {
+        if (decoded.type === 'staff') {
+          await revokeStaffSession(
+            resolveStaffSessionId(decoded),
+            decoded.userId,
+            decoded.exp ? decoded.exp * 1000 : undefined,
+            req.body?.reason === 'idle_timeout' ? 'idle_timeout' : 'manual'
+          );
+        }
         await db.logAuditEvent({
           idUsuario: decoded.userId,
           emailOCedula: decoded.emailOrCedula,
           rol: decoded.rol || decoded.type,
-          accion: 'LOGOUT_SESION',
+          accion: req.body?.reason === 'idle_timeout' ? 'LOGOUT_INACTIVIDAD' : 'LOGOUT_SESION',
           entidad: 'session',
           ipOrigen: req.ip || req.socket.remoteAddress || null,
           userAgent: req.headers['user-agent'] || null,
+          detalles: req.body?.reason ? { motivo: String(req.body.reason) } : undefined,
         });
       }
     }

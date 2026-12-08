@@ -48,16 +48,23 @@ import type {
 
 export type { InstitutionalConfigSummary, MilestonePushStatusResponse };
 
-const AUTH_TOKEN_KEY = 'eduasist_auth_token';
+const STAFF_AUTH_TOKEN_KEY = 'eduasist_auth_token';
+const REP_AUTH_TOKEN_KEY = 'eduasist_rep_auth_token';
 const LEGACY_AUTH_TOKEN_KEY = 'educontrol_auth_token';
 
 function getStoredToken(): string | null {
   try {
-    if (typeof window !== 'undefined' && window.sessionStorage) {
-      return (
-        window.sessionStorage.getItem(AUTH_TOKEN_KEY) ||
-        window.sessionStorage.getItem(LEGACY_AUTH_TOKEN_KEY)
-      );
+    if (typeof window !== 'undefined') {
+      if (window.sessionStorage) {
+        const staffToken =
+          window.sessionStorage.getItem(STAFF_AUTH_TOKEN_KEY) ||
+          window.sessionStorage.getItem(LEGACY_AUTH_TOKEN_KEY);
+        if (staffToken) return staffToken;
+      }
+      if (window.localStorage) {
+        const repToken = window.localStorage.getItem(REP_AUTH_TOKEN_KEY);
+        if (repToken) return repToken;
+      }
     }
   } catch {
     // Ignorar en entornos con storage restringido
@@ -65,19 +72,48 @@ function getStoredToken(): string | null {
   return null;
 }
 
-function setStoredToken(token: string | null): void {
+function setStoredToken(token: string | null, portalType?: 'staff' | 'representante'): void {
   try {
-    if (typeof window !== 'undefined' && window.sessionStorage) {
-      window.sessionStorage.removeItem(LEGACY_AUTH_TOKEN_KEY);
-      if (token) {
-        window.sessionStorage.setItem(AUTH_TOKEN_KEY, token);
-      } else {
-        window.sessionStorage.removeItem(AUTH_TOKEN_KEY);
+    if (typeof window === 'undefined') return;
+
+    if (!token) {
+      // Nunca eliminar eduasist_push_rep_binding ni suscripciones Web Push al cerrar o expirar sesión
+      if (window.sessionStorage) {
+        window.sessionStorage.removeItem(STAFF_AUTH_TOKEN_KEY);
+        window.sessionStorage.removeItem(LEGACY_AUTH_TOKEN_KEY);
       }
+      if (window.localStorage) {
+        window.localStorage.removeItem(REP_AUTH_TOKEN_KEY);
+      }
+      return;
+    }
+
+    if (portalType === 'representante') {
+      if (window.localStorage) {
+        window.localStorage.setItem(REP_AUTH_TOKEN_KEY, token);
+      }
+      if (window.sessionStorage) {
+        window.sessionStorage.removeItem(STAFF_AUTH_TOKEN_KEY);
+        window.sessionStorage.removeItem(LEGACY_AUTH_TOKEN_KEY);
+      }
+      return;
+    }
+
+    // Por defecto (staff): sessionStorage por pestaña para proteger equipos compartidos
+    if (window.sessionStorage) {
+      window.sessionStorage.removeItem(LEGACY_AUTH_TOKEN_KEY);
+      window.sessionStorage.setItem(STAFF_AUTH_TOKEN_KEY, token);
+    }
+    if (window.localStorage) {
+      window.localStorage.removeItem(REP_AUTH_TOKEN_KEY);
     }
   } catch {
     // Ignorar en entornos con storage restringido
   }
+}
+
+export function clearStoredAuthTokens(): void {
+  setStoredToken(null);
 }
 
 function buildAuthHeaders(headersInit?: HeadersInit, body?: BodyInit | null): Headers {
@@ -92,10 +128,10 @@ function buildAuthHeaders(headersInit?: HeadersInit, body?: BodyInit | null): He
   return headers;
 }
 
-function notifyUnauthorized(): void {
+function notifyUnauthorized(detail?: { code?: string; message?: string; status?: number }): void {
   try {
     if (typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent('eduasist:unauthorized'));
+      window.dispatchEvent(new CustomEvent('eduasist:unauthorized', { detail }));
     }
   } catch {
     // Ignorar en entornos sin window
@@ -137,10 +173,10 @@ async function apiFetch<T>(
     }
   }
 
-  if (res.status === 401 && path !== '/auth/login') {
-    setStoredToken(null);
-    if (path !== '/auth/me') {
-      notifyUnauthorized();
+  if (res.ok) {
+    const refreshedToken = res.headers.get('X-Eduasist-Refreshed-Token');
+    if (refreshedToken) {
+      setStoredToken(refreshedToken, 'representante');
     }
   }
 
@@ -151,6 +187,20 @@ async function apiFetch<T>(
       data = JSON.parse(text);
     } catch {
       data = { error: text };
+    }
+  }
+
+  if (
+    (res.status === 401 && path !== '/auth/login') ||
+    (res.status === 403 && data?.code === 'USER_INACTIVE')
+  ) {
+    setStoredToken(null);
+    if (path !== '/auth/me') {
+      notifyUnauthorized({
+        code: data?.code,
+        message: data?.error || data?.mensaje,
+        status: res.status,
+      });
     }
   }
 
@@ -212,7 +262,7 @@ export async function loginWithCredentials(
   }
 
   if (res.token) {
-    setStoredToken(res.token);
+    setStoredToken(res.token, res.type);
   }
 
   return res;
@@ -223,8 +273,8 @@ export async function fetchAuthMe(): Promise<AuthMeResponse> {
     const res = await apiFetch<AuthMeResponse>('/auth/me');
     if (!res.authenticated) {
       setStoredToken(null);
-    } else if (res.token) {
-      setStoredToken(res.token);
+    } else if (res.token && res.type) {
+      setStoredToken(res.token, res.type);
     }
     return res;
   } catch {
@@ -232,9 +282,21 @@ export async function fetchAuthMe(): Promise<AuthMeResponse> {
   }
 }
 
-export async function logoutSession(): Promise<void> {
+export async function sendStaffHeartbeat(): Promise<{
+  ok: boolean;
+  idleTimeoutMs: number;
+  maxSessionMs: number;
+  serverTime: number;
+}> {
+  return apiFetch('/auth/heartbeat', { method: 'POST' });
+}
+
+export async function logoutSession(reason?: 'manual' | 'idle_timeout'): Promise<void> {
   try {
-    await apiFetch('/auth/logout', { method: 'POST' });
+    await apiFetch('/auth/logout', {
+      method: 'POST',
+      body: reason ? JSON.stringify({ reason }) : undefined,
+    });
   } catch {
     // Continuar con la limpieza local incluso si la red falla
   } finally {
@@ -1022,18 +1084,19 @@ export async function downloadBackupByLogId(
     credentials: 'include',
   });
 
-  if (res.status === 401) {
-    setStoredToken(null);
-    notifyUnauthorized();
-  }
-
   if (!res.ok) {
     let message = `Error HTTP ${res.status}`;
+    let code: string | undefined;
     try {
       const errData = await res.json();
       message = errData?.error || errData?.mensaje || message;
+      code = errData?.code;
     } catch {
       // Ignorar si no es JSON
+    }
+    if (res.status === 401 || (res.status === 403 && code === 'USER_INACTIVE')) {
+      setStoredToken(null);
+      notifyUnauthorized({ code, message, status: res.status });
     }
     throw new Error(message);
   }

@@ -21,6 +21,8 @@ import {
   CalendarOff,
   Sun,
   Moon,
+  ShieldAlert,
+  Loader2,
 } from 'lucide-react';
 import { Navbar } from './components/Navbar.tsx';
 import { InstallPWAButton } from './components/InstallPWAButton.tsx';
@@ -47,7 +49,12 @@ import {
   fetchLapsoActivo,
   fetchAuthMe,
   logoutSession,
+  clearStoredAuthTokens,
 } from './lib/api.ts';
+import {
+  useStaffInactivityGuard,
+  clearStaffActivityStorage,
+} from './hooks/useStaffInactivityGuard.ts';
 import type {
   AnoEscolar,
   Seccion,
@@ -61,6 +68,9 @@ import type {
   LapsoEscolar,
 } from './types.ts';
 import { resolveUserCargo } from './lib/utils.ts';
+
+const STAFF_IDLE_LOGOUT_MESSAGE =
+  'Sesión cerrada automáticamente por inactividad para proteger la información del plantel';
 
 export default function App() {
   // Navigation: 'staff' (institutional panel) or 'representante' (parent portal)
@@ -254,6 +264,13 @@ export default function App() {
 
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
+  const [staffSessionTiming, setStaffSessionTiming] = useState<{
+    idleTimeoutMs: number;
+    maxSessionMs: number;
+  }>({
+    idleTimeoutMs: 15 * 60 * 1000,
+    maxSessionMs: 8 * 60 * 60 * 1000,
+  });
 
   const portalModeRef = React.useRef<'staff' | 'representante'>(portalMode);
   const loadSeqRef = React.useRef<number>(0);
@@ -280,12 +297,34 @@ export default function App() {
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    const handleUnauthorized = () => {
+    const handleUnauthorized = (event: Event) => {
+      const detail = (
+        event as CustomEvent<{ code?: string; message?: string; status?: number }>
+      ).detail;
       loadSeqRef.current += 1;
-      clearSessionState();
-      setActiveDocenteTab('horarios');
       setLoading(false);
-      setError('Su sesión ha expirado o dejó de ser válida. Inicie sesión nuevamente.');
+
+      if (portalModeRef.current === 'representante') {
+        setCurrentRepresentante(null);
+        setMobileMoreDrawerOpen(false);
+        setError(
+          detail?.message ||
+            'Su sesión de representante ha expirado o dejó de ser válida. Inicie sesión nuevamente.'
+        );
+        return;
+      }
+
+      clearSessionState();
+      clearStaffActivityStorage();
+      setActiveDocenteTab('horarios');
+      if (detail?.code === 'SESSION_IDLE_TIMEOUT') {
+        setError(STAFF_IDLE_LOGOUT_MESSAGE);
+      } else {
+        setError(
+          detail?.message ||
+            'Su sesión institucional ha expirado o dejó de ser válida. Inicie sesión nuevamente.'
+        );
+      }
     };
     window.addEventListener('eduasist:unauthorized', handleUnauthorized);
 
@@ -320,7 +359,14 @@ export default function App() {
         if (!authStatus?.authenticated || authStatus.type !== 'staff' || !authStatus.user) {
           clearSessionState();
           setActiveDocenteTab('horarios');
-          if (authStatus?.authenticated && authStatus.type === 'representante' && authStatus.representante) {
+          if (authStatus?.code === 'SESSION_IDLE_TIMEOUT') {
+            clearStaffActivityStorage();
+            setError(STAFF_IDLE_LOGOUT_MESSAGE);
+          } else if (
+            authStatus?.authenticated &&
+            authStatus.type === 'representante' &&
+            authStatus.representante
+          ) {
             setCurrentRepresentante(authStatus.representante);
             setPortalMode('representante');
           }
@@ -355,6 +401,12 @@ export default function App() {
       if (authStatus?.authenticated && authStatus.type === 'staff' && authStatus.user) {
         setActiveStaffUser(authStatus.user);
         setActiveDocenteTab((prev) => sanitizeTabForRole(prev, authStatus.user?.rol));
+        if (authStatus.idleTimeoutMs && authStatus.maxSessionMs) {
+          setStaffSessionTiming({
+            idleTimeoutMs: authStatus.idleTimeoutMs,
+            maxSessionMs: authStatus.maxSessionMs,
+          });
+        }
       }
       setAnos(anosData);
       setSecciones(seccionesData);
@@ -392,14 +444,21 @@ export default function App() {
         const currentAuth = await fetchAuthMe();
         if (!active) return;
 
+        const openedForRepPortal =
+          typeof window !== 'undefined' &&
+          window.location.hash.replace('#', '').trim().toLowerCase() === 'portal-representante';
+
         if (currentAuth.authenticated) {
           if (currentAuth.type === 'staff' && currentAuth.user) {
-            const openedForRepPortal =
-              typeof window !== 'undefined' &&
-              window.location.hash.replace('#', '').trim().toLowerCase() === 'portal-representante';
             setActiveStaffUser(currentAuth.user);
             setCurrentRepresentante(null);
             setActiveDocenteTab((prev) => sanitizeTabForRole(prev, currentAuth.user?.rol));
+            if (currentAuth.idleTimeoutMs && currentAuth.maxSessionMs) {
+              setStaffSessionTiming({
+                idleTimeoutMs: currentAuth.idleTimeoutMs,
+                maxSessionMs: currentAuth.maxSessionMs,
+              });
+            }
             setPortalMode(openedForRepPortal ? 'representante' : 'staff');
             await loadAllData({ skipAuthCheck: true });
           } else if (currentAuth.type === 'representante' && currentAuth.representante) {
@@ -413,6 +472,10 @@ export default function App() {
         } else {
           setActiveStaffUser(null);
           setCurrentRepresentante(null);
+          clearStaffActivityStorage();
+          if (currentAuth.code === 'SESSION_IDLE_TIMEOUT' && !openedForRepPortal) {
+            setError(STAFF_IDLE_LOGOUT_MESSAGE);
+          }
           setLoading(false);
         }
       } catch (err: any) {
@@ -437,6 +500,12 @@ export default function App() {
 
     setError(null);
     if (response.type === 'staff' && response.user) {
+      if (response.idleTimeoutMs && response.maxSessionMs) {
+        setStaffSessionTiming({
+          idleTimeoutMs: response.idleTimeoutMs,
+          maxSessionMs: response.maxSessionMs,
+        });
+      }
       setActiveStaffUser(response.user);
       setCurrentRepresentante(null);
       setActiveDocenteTab('horarios');
@@ -453,35 +522,50 @@ export default function App() {
 
   // Strict Logout Handler: Destroy token and reset state to pristine state
   const handleLogoutStaff = async () => {
+    clearStaffActivityStorage();
     try {
-      await logoutSession();
+      await logoutSession('manual');
     } catch (_) {}
-    setActiveStaffUser(null);
-    setCurrentRepresentante(null);
-    setAnos([]);
-    setSecciones([]);
-    setMaterias([]);
-    setDocenteMaterias([]);
-    setSuplencias([]);
-    setRepresentantes([]);
-    setEstudiantes([]);
-    setStaffUsers([]);
-    setActiveLapso(null);
-    setLapsoLoaded(false);
-    setAcademicRequestedTab(null);
+    loadSeqRef.current += 1;
+    clearSessionState();
     setActiveDocenteTab('horarios');
-    setMobileMoreDrawerOpen(false);
+    setError(null);
     setPortalMode('staff');
+  };
+
+  const handleIdleLogoutStaff = async (options?: { fromOtherTab?: boolean }) => {
+    clearStaffActivityStorage();
+    if (options?.fromOtherTab) {
+      clearStoredAuthTokens();
+    } else {
+      try {
+        await logoutSession('idle_timeout');
+      } catch (_) {}
+    }
+    loadSeqRef.current += 1;
+    clearSessionState();
+    setActiveDocenteTab('horarios');
+    setLoading(false);
+    setPortalMode('staff');
+    setError(STAFF_IDLE_LOGOUT_MESSAGE);
   };
 
   const handleLogoutRepresentante = async () => {
     try {
-      await logoutSession();
+      await logoutSession('manual');
     } catch (_) {}
     setCurrentRepresentante(null);
     setActiveStaffUser(null);
+    setError(null);
     setPortalMode('representante');
   };
+
+  const staffInactivityGuard = useStaffInactivityGuard({
+    enabled: !loading && portalMode === 'staff' && Boolean(activeStaffUser),
+    idleTimeoutMs: staffSessionTiming.idleTimeoutMs,
+    onIdleLogout: handleIdleLogoutStaff,
+    onManualLogout: handleLogoutStaff,
+  });
 
   const [attendanceTarget, setAttendanceTarget] = useState<{
     idAno?: number;
@@ -530,6 +614,7 @@ export default function App() {
           if (activeStaffUser || currentRepresentante) {
             return;
           }
+          setError(null);
           if (view === 'docente') {
             setPortalMode('staff');
           } else {
@@ -596,7 +681,10 @@ export default function App() {
               /* CRITICAL REQUIREMENT 1: Only Institutional Login Form + Link to Parent Portal */
               <StaffLogin
                 onLoginSuccess={handleAuthSuccess}
-                onSwitchToRepresentante={() => setPortalMode('representante')}
+                onSwitchToRepresentante={() => {
+                  setError(null);
+                  setPortalMode('representante');
+                }}
               />
             ) : (
               /* Authenticated Staff Workspace */
@@ -779,7 +867,10 @@ export default function App() {
               <div className="mb-4">
                 <button
                   type="button"
-                  onClick={() => setPortalMode('staff')}
+                  onClick={() => {
+                    setError(null);
+                    setPortalMode('staff');
+                  }}
                   className="inline-flex items-center space-x-1.5 text-xs font-bold text-slate-500 dark:text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 transition-colors cursor-pointer"
                 >
                   <ArrowLeft className="w-4 h-4" />
@@ -794,6 +885,7 @@ export default function App() {
               onLogout={handleLogoutRepresentante}
               onSwitchToStaff={() => {
                 if (!currentRepresentante) {
+                  setError(null);
                   setPortalMode('staff');
                 }
               }}
@@ -1020,6 +1112,86 @@ export default function App() {
                   <span>Cerrar Sesión</span>
                 </button>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal de advertencia de cierre automático por inactividad (Personal Institucional) */}
+      {staffInactivityGuard.warningOpen && !loading && portalMode === 'staff' && activeStaffUser && (
+        <div
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="staff-idle-modal-title"
+          aria-describedby="staff-idle-modal-desc"
+        >
+          <div className="bg-white dark:bg-[#121212] w-full max-w-md rounded-3xl border border-amber-200 dark:border-amber-800/80 shadow-2xl p-6 space-y-5 animate-in fade-in zoom-in-95 duration-150">
+            <div className="flex items-start gap-3.5">
+              <div className="w-11 h-11 rounded-2xl bg-amber-100 dark:bg-amber-950/70 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0 border border-amber-200 dark:border-amber-800">
+                <ShieldAlert className="w-6 h-6" />
+              </div>
+              <div className="space-y-1">
+                <h3
+                  id="staff-idle-modal-title"
+                  className="text-base font-extrabold text-slate-900 dark:text-[#F4F4F5]"
+                >
+                  Sesión próxima a cerrarse por inactividad
+                </h3>
+                <p
+                  id="staff-idle-modal-desc"
+                  className="text-xs text-slate-600 dark:text-zinc-300 leading-relaxed"
+                >
+                  Para proteger la información institucional del plantel, su sesión se cerrará automáticamente en:
+                </p>
+              </div>
+            </div>
+
+            <div className="rounded-2xl bg-amber-50 dark:bg-amber-950/35 border border-amber-200/80 dark:border-amber-900/80 p-4 flex items-center justify-between">
+              <span className="text-xs font-bold text-amber-900 dark:text-amber-200 flex items-center gap-2">
+                <Clock className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+                Tiempo restante
+              </span>
+              <span className="text-2xl font-black tabular-nums text-amber-700 dark:text-amber-300">
+                {staffInactivityGuard.remainingSeconds} s
+              </span>
+            </div>
+
+            {staffInactivityGuard.extendError && (
+              <div
+                role="alert"
+                className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-900 text-xs font-semibold text-rose-700 dark:text-rose-300"
+              >
+                {staffInactivityGuard.extendError}
+              </div>
+            )}
+
+            <div className="flex flex-col-reverse sm:flex-row gap-2.5 pt-1">
+              <button
+                type="button"
+                onClick={staffInactivityGuard.handleLogoutNow}
+                disabled={staffInactivityGuard.extendingSession}
+                className="flex-1 py-2.5 px-4 min-h-[42px] rounded-xl text-xs font-bold bg-slate-100 hover:bg-slate-200 dark:bg-[#181818] dark:hover:bg-[#222226] text-slate-700 dark:text-zinc-200 border border-slate-200 dark:border-[#27272A] flex items-center justify-center gap-1.5 transition-colors disabled:opacity-50 cursor-pointer"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span>Cerrar sesión</span>
+              </button>
+              <button
+                type="button"
+                onClick={staffInactivityGuard.handleContinueSession}
+                disabled={staffInactivityGuard.extendingSession}
+                autoFocus
+                className="flex-1 py-2.5 px-4 min-h-[42px] rounded-xl text-xs font-extrabold bg-indigo-600 hover:bg-indigo-700 text-white shadow-md shadow-indigo-100 dark:shadow-none flex items-center justify-center gap-1.5 transition-colors disabled:opacity-60 cursor-pointer"
+              >
+                {staffInactivityGuard.extendingSession ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>Renovando...</span>
+                  </>
+                ) : (
+                  <span>Continuar sesión</span>
+                )}
+              </button>
             </div>
           </div>
         </div>

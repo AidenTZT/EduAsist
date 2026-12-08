@@ -507,6 +507,7 @@ export interface AuthTokenPayload {
   emailOrCedula: string;
   rol?: RolUsuario | 'representante';
   type: 'staff' | 'representante';
+  sid?: string;
   iat?: number;
   exp?: number;
 }
@@ -518,6 +519,10 @@ export interface AuthMeResponse {
   token?: string;
   user?: Usuario;
   representante?: Representante;
+  idleTimeoutMs?: number;
+  maxSessionMs?: number;
+  code?: string;
+  error?: string;
 }
 
 export interface LoginResponse {
@@ -527,6 +532,8 @@ export interface LoginResponse {
   token?: string;
   user?: Usuario;
   representante?: Representante;
+  idleTimeoutMs?: number;
+  maxSessionMs?: number;
   mensaje?: string;
 }
 

@@ -62,6 +62,7 @@ app.use((req, res, next) => {
     credentials: true, // Habilita la transmisión de cookies HttpOnly seguras
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
     allowedHeaders: ['Content-Type', 'Authorization', 'x-requested-with'],
+    exposedHeaders: ['X-Eduasist-Refreshed-Token'],
   })(req, res, next);
 });
 

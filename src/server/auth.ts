@@ -86,17 +86,250 @@ declare global {
 }
 
 export const STAFF_SESSION_MS = 8 * 60 * 60 * 1000;
-export const REP_SESSION_MS = 14 * 24 * 60 * 60 * 1000;
-export const REP_SLIDING_REFRESH_THRESHOLD_MS = 7 * 24 * 60 * 60 * 1000;
+const parsedIdleMinutes = Number(process.env.STAFF_IDLE_TIMEOUT_MINUTES);
+export const STAFF_INACTIVITY_MINUTES =
+  Number.isFinite(parsedIdleMinutes) && parsedIdleMinutes >= 1 && parsedIdleMinutes <= 480
+    ? parsedIdleMinutes
+    : 15;
+export const STAFF_INACTIVITY_TIMEOUT_MS = STAFF_INACTIVITY_MINUTES * 60 * 1000;
+export const STAFF_ACTIVITY_PERSIST_THROTTLE_MS = 30 * 1000;
+
+export const REP_SESSION_MS = 90 * 24 * 60 * 60 * 1000;
+export const REP_SLIDING_REFRESH_THRESHOLD_MS = 60 * 24 * 60 * 60 * 1000;
+
+interface StaffSessionRecord {
+  userId: number;
+  lastActivityAt: number;
+  expiresAt: number;
+  revoked?: boolean;
+  revokedReason?: 'manual' | 'idle_timeout';
+}
+
+const STAFF_SESSIONS_FILE = path.join(getDataDir(), 'staff-sessions.json');
+let staffSessionsCache: Map<string, StaffSessionRecord> | null = null;
+let staffSessionsLoadPromise: Promise<Map<string, StaffSessionRecord>> | null = null;
+let staffSessionsWriteQueue: Promise<void> = Promise.resolve();
+let lastStaffSessionsPersistAt = 0;
+
+function pruneExpiredStaffSessions(map: Map<string, StaffSessionRecord>, nowMs: number): boolean {
+  let changed = false;
+  for (const [sid, rec] of map.entries()) {
+    if (rec.expiresAt <= nowMs) {
+      map.delete(sid);
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+async function ensureStaffSessionsLoaded(): Promise<Map<string, StaffSessionRecord>> {
+  if (staffSessionsCache) {
+    return staffSessionsCache;
+  }
+  if (staffSessionsLoadPromise) {
+    return staffSessionsLoadPromise;
+  }
+
+  staffSessionsLoadPromise = (async () => {
+    const map = new Map<string, StaffSessionRecord>();
+    try {
+      if (fs.existsSync(STAFF_SESSIONS_FILE)) {
+        const raw = await fs.promises.readFile(STAFF_SESSIONS_FILE, 'utf-8');
+        const parsed = JSON.parse(raw) as Record<string, Partial<StaffSessionRecord>> | null;
+        if (parsed && typeof parsed === 'object') {
+          const nowMs = Date.now();
+          for (const [sid, rec] of Object.entries(parsed)) {
+            if (
+              rec &&
+              typeof rec.userId === 'number' &&
+              typeof rec.lastActivityAt === 'number' &&
+              typeof rec.expiresAt === 'number' &&
+              rec.expiresAt > nowMs
+            ) {
+              map.set(sid, {
+                userId: rec.userId,
+                lastActivityAt: rec.lastActivityAt,
+                expiresAt: rec.expiresAt,
+                ...(rec.revoked ? { revoked: true } : {}),
+                ...(rec.revokedReason === 'idle_timeout' || rec.revokedReason === 'manual'
+                  ? { revokedReason: rec.revokedReason }
+                  : {}),
+              });
+            }
+          }
+        }
+      }
+    } catch {
+      // Si el archivo auxiliar no existe o está corrupto, iniciar mapa limpio sin bloquear
+    }
+    staffSessionsCache = map;
+    return map;
+  })();
+
+  try {
+    return await staffSessionsLoadPromise;
+  } finally {
+    staffSessionsLoadPromise = null;
+  }
+}
+
+async function persistStaffSessionsFileNow(map: Map<string, StaffSessionRecord>): Promise<void> {
+  const nowMs = Date.now();
+  pruneExpiredStaffSessions(map, nowMs);
+  const serialized: Record<string, StaffSessionRecord> = {};
+  for (const [sid, rec] of map.entries()) {
+    serialized[sid] = rec;
+  }
+  const json = JSON.stringify(serialized);
+  staffSessionsWriteQueue = staffSessionsWriteQueue
+    .catch(() => {})
+    .then(async () => {
+      try {
+        await fs.promises.mkdir(path.dirname(STAFF_SESSIONS_FILE), { recursive: true });
+        const tmpPath = `${STAFF_SESSIONS_FILE}.${process.pid}.${Date.now()}.tmp`;
+        await fs.promises.writeFile(tmpPath, json, { encoding: 'utf-8', mode: 0o600 });
+        await fs.promises.rename(tmpPath, STAFF_SESSIONS_FILE);
+        lastStaffSessionsPersistAt = Date.now();
+      } catch {
+        // Nunca interrumpir flujo principal si falla persistencia auxiliar
+      }
+    });
+  return staffSessionsWriteQueue;
+}
+
+export function resolveStaffSessionId(decoded: Pick<AuthTokenPayload, 'userId' | 'sid' | 'iat'>): string {
+  if (decoded.sid && decoded.sid.trim()) {
+    return decoded.sid.trim();
+  }
+  return `legacy-staff-${decoded.userId}-${decoded.iat || 0}`;
+}
+
+export async function registerStaffSession(
+  sid: string,
+  userId: number,
+  nowMs: number = Date.now()
+): Promise<void> {
+  const map = await ensureStaffSessionsLoaded();
+  map.set(sid, {
+    userId,
+    lastActivityAt: nowMs,
+    expiresAt: nowMs + STAFF_SESSION_MS,
+  });
+  await persistStaffSessionsFileNow(map);
+}
+
+export async function revokeStaffSession(
+  sid: string,
+  userId?: number,
+  expiresAt?: number,
+  reason: 'manual' | 'idle_timeout' = 'manual'
+): Promise<void> {
+  const map = await ensureStaffSessionsLoaded();
+  const existing = map.get(sid);
+  const nowMs = Date.now();
+  const effectiveExpiresAt =
+    expiresAt && expiresAt > nowMs
+      ? expiresAt
+      : existing?.expiresAt && existing.expiresAt > nowMs
+      ? existing.expiresAt
+      : nowMs + STAFF_SESSION_MS;
+  map.set(sid, {
+    userId: userId ?? existing?.userId ?? 0,
+    lastActivityAt: existing?.lastActivityAt ?? nowMs,
+    expiresAt: effectiveExpiresAt,
+    revoked: true,
+    revokedReason: existing?.revokedReason === 'idle_timeout' ? 'idle_timeout' : reason,
+  });
+  await persistStaffSessionsFileNow(map);
+}
+
+export async function validateAndTouchStaffSession(
+  decoded: AuthTokenPayload & { exp?: number; iat?: number },
+  nowMs: number = Date.now(),
+  options?: { forcePersist?: boolean }
+): Promise<{ valid: true; sid: string } | { valid: false; code: 'SESSION_IDLE_TIMEOUT' | 'TOKEN_EXPIRED_OR_INVALID' }> {
+  const sid = resolveStaffSessionId(decoded);
+  const map = await ensureStaffSessionsLoaded();
+  const existing = map.get(sid);
+  const tokenExpMs = decoded.exp ? decoded.exp * 1000 : nowMs + STAFF_SESSION_MS;
+
+  if (existing) {
+    if (existing.revoked) {
+      return {
+        valid: false,
+        code: existing.revokedReason === 'idle_timeout' ? 'SESSION_IDLE_TIMEOUT' : 'TOKEN_EXPIRED_OR_INVALID',
+      };
+    }
+    if (nowMs > existing.expiresAt || nowMs > tokenExpMs) {
+      map.delete(sid);
+      void persistStaffSessionsFileNow(map);
+      return { valid: false, code: 'TOKEN_EXPIRED_OR_INVALID' };
+    }
+    if (nowMs - existing.lastActivityAt > STAFF_INACTIVITY_TIMEOUT_MS) {
+      map.set(sid, {
+        ...existing,
+        revoked: true,
+        revokedReason: 'idle_timeout',
+        expiresAt: Math.min(existing.expiresAt, tokenExpMs),
+      });
+      await persistStaffSessionsFileNow(map);
+      return { valid: false, code: 'SESSION_IDLE_TIMEOUT' };
+    }
+
+    existing.lastActivityAt = nowMs;
+    if (options?.forcePersist || nowMs - lastStaffSessionsPersistAt >= STAFF_ACTIVITY_PERSIST_THROTTLE_MS) {
+      if (options?.forcePersist) {
+        await persistStaffSessionsFileNow(map);
+      } else {
+        void persistStaffSessionsFileNow(map);
+      }
+    }
+    return { valid: true, sid };
+  }
+
+  // Fallback seguro para tokens emitidos antes de este despliegue o tras reinicio sin archivo previo
+  const issuedAtMs = decoded.iat ? decoded.iat * 1000 : nowMs;
+  if (nowMs > tokenExpMs) {
+    return { valid: false, code: 'TOKEN_EXPIRED_OR_INVALID' };
+  }
+  if (nowMs - issuedAtMs > STAFF_INACTIVITY_TIMEOUT_MS) {
+    map.set(sid, {
+      userId: decoded.userId,
+      lastActivityAt: issuedAtMs,
+      expiresAt: tokenExpMs,
+      revoked: true,
+      revokedReason: 'idle_timeout',
+    });
+    await persistStaffSessionsFileNow(map);
+    return { valid: false, code: 'SESSION_IDLE_TIMEOUT' };
+  }
+
+  map.set(sid, {
+    userId: decoded.userId,
+    lastActivityAt: nowMs,
+    expiresAt: Math.min(tokenExpMs, issuedAtMs + STAFF_SESSION_MS),
+  });
+  if (options?.forcePersist || nowMs - lastStaffSessionsPersistAt >= STAFF_ACTIVITY_PERSIST_THROTTLE_MS) {
+    if (options?.forcePersist) {
+      await persistStaffSessionsFileNow(map);
+    } else {
+      void persistStaffSessionsFileNow(map);
+    }
+  }
+  return { valid: true, sid };
+}
 
 export function generateToken(payload: AuthTokenPayload): string {
-  const expiresIn = payload.type === 'representante' ? '14d' : '8h';
+  const expiresIn = payload.type === 'representante' ? '90d' : '8h';
+  const sid =
+    payload.type === 'staff' ? payload.sid || crypto.randomUUID() : payload.sid;
   return jwt.sign(
     {
       userId: payload.userId,
       emailOrCedula: payload.emailOrCedula,
       rol: payload.rol,
       type: payload.type,
+      ...(sid ? { sid } : {}),
     },
     JWT_SECRET,
     { expiresIn }
@@ -352,6 +585,21 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
     req.authType = decoded.type;
 
     if (decoded.type === 'staff') {
+      const isHeartbeat = req.path === '/auth/heartbeat' || req.originalUrl?.endsWith('/auth/heartbeat');
+      const sessionCheck = await validateAndTouchStaffSession(decoded, Date.now(), {
+        forcePersist: Boolean(isHeartbeat),
+      });
+      if (!sessionCheck.valid) {
+        clearAuthCookie(res);
+        return res.status(401).json({
+          error:
+            sessionCheck.code === 'SESSION_IDLE_TIMEOUT'
+              ? 'Sesión cerrada automáticamente por inactividad para proteger la información del plantel.'
+              : 'Sesión inválida o expirada. Por favor, vuelva a iniciar sesión.',
+          code: sessionCheck.code,
+        });
+      }
+
       let user = await getUserById(decoded.userId);
       if (!user && decoded.emailOrCedula) {
         user = await getUserByEmailOrCedula(decoded.emailOrCedula);
@@ -361,8 +609,9 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
             emailOrCedula: user.email,
             rol: user.rol,
             type: 'staff',
+            sid: sessionCheck.sid,
           });
-          setAuthCookie(res, refreshedToken);
+          setAuthCookie(res, refreshedToken, STAFF_SESSION_MS);
         }
       }
 
@@ -375,6 +624,7 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
       }
 
       if (user.activo === false) {
+        await revokeStaffSession(sessionCheck.sid, user.id, decoded.exp ? decoded.exp * 1000 : undefined);
         clearAuthCookie(res);
         return res.status(403).json({
           error: 'Su cuenta institucional ha sido desactivada. Contacte a la Dirección del plantel.',
@@ -426,6 +676,7 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
           type: 'representante',
         });
         setAuthCookie(res, refreshedToken, REP_SESSION_MS);
+        res.setHeader('X-Eduasist-Refreshed-Token', refreshedToken);
       }
 
       req.representante = rep;
