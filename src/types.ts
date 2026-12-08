@@ -35,6 +35,8 @@ export interface ConfiguracionInstitucional {
 export interface InstitutionalConfigSummary {
   anoLectivo: string;
   nombreInstitucion: string;
+  codigoPlantel?: string;
+  institutionId?: string;
   horaRecesoInicio: string;
   horaRecesoFin: string;
   horaSalida: string;
@@ -51,6 +53,8 @@ export interface MilestoneDispatchRecord {
   failed: number;
   targetReps: number;
   trigger: 'auto' | 'manual';
+  institutionId?: string | null;
+  institutionName?: string | null;
 }
 
 export interface MilestonePushStatusResponse {

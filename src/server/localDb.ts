@@ -154,6 +154,29 @@ function normalizeEmail(email: string): string {
   return String(email || '').trim().toLowerCase();
 }
 
+function normalizeInstitutionToken(value?: string | null): string {
+  return String(value || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, ' ');
+}
+
+function resolveInstitutionIdentityInDb(db: DatabaseState): {
+  institutionId: string;
+  institutionName: string;
+} {
+  const sorted = [...db.configuracionInstitucional].sort((a, b) => a.idConfig - b.idConfig);
+  const findCfg = (clave: string) =>
+    sorted.find((c) => c.clave === clave)?.valor?.trim() || '';
+  const institutionId =
+    process.env.EDUASIST_INSTITUTION_ID?.trim() || findCfg('codigo_plantel') || '';
+  const institutionName =
+    findCfg('nombre_institucion') || 'Liceo Nacional Bolivariano Gran Mariscal de Ayacucho';
+  return { institutionId, institutionName };
+}
+
 function numericCedulaValue(cedula: string): number {
   const digits = String(cedula || '').replace(/\D/g, '');
   return digits ? Number(digits) : Number.MAX_SAFE_INTEGER;
@@ -1354,12 +1377,16 @@ function buildConfiguracionSummary(
     if (!entry) return fallback;
     return entry.valor !== 'false' && entry.valor !== '0';
   };
+  const codigoPlantel = findVal('codigo_plantel', '');
+  const institutionId = process.env.EDUASIST_INSTITUTION_ID?.trim() || codigoPlantel;
   return {
     anoLectivo: findVal('ano_lectivo', '2025 - 2026'),
     nombreInstitucion: findVal(
       'nombre_institucion',
       'Liceo Nacional Bolivariano Gran Mariscal de Ayacucho'
     ),
+    codigoPlantel,
+    institutionId,
     horaRecesoInicio: findVal('hora_receso_inicio', '09:15').slice(0, 5),
     horaRecesoFin: findVal('hora_receso_fin', '09:45').slice(0, 5),
     horaSalida: findVal('hora_salida', '13:00').slice(0, 5),
@@ -4520,6 +4547,8 @@ export interface RegistrarAsistenciaBatchResult {
     estadoActual: EstadoAsistencia;
   }>;
   telegramSummary?: {
+    institutionId: string;
+    institutionName: string;
     nombreInstitucion: string;
     nombreNivel: string;
     secciones: string[];
@@ -4803,9 +4832,7 @@ export async function registrarAsistenciaBatch(
         if (secName) seccionesSet.add(secName);
       }
     }
-    const nombreInstitucion =
-      db.configuracionInstitucional.find((c) => c.clave === 'nombre_institucion')?.valor ||
-      'EduAsist';
+    const identity = resolveInstitutionIdentityInDb(db);
 
     return {
       records: results,
@@ -4814,7 +4841,9 @@ export async function registrarAsistenciaBatch(
       skippedCount,
       skippedStudents,
       telegramSummary: {
-        nombreInstitucion,
+        institutionId: identity.institutionId,
+        institutionName: identity.institutionName,
+        nombreInstitucion: identity.institutionName,
         nombreNivel: anoForSummary?.nombreNivel || 'Año Escolar',
         secciones: Array.from(seccionesSet).sort((a, b) => a.localeCompare(b)),
         nombreMateria: matForSummary?.nombreMateria || 'Asignatura',
@@ -7448,13 +7477,13 @@ export async function getSalidasPushDispatchPayload(idSalida: number) {
     ).values()
   );
 
-  const nombreInstitucion =
-    db.configuracionInstitucional.find((c) => c.clave === 'nombre_institucion')?.valor ||
-    'la institución';
+  const identity = resolveInstitutionIdentityInDb(db);
 
   return {
     salida,
-    nombreInstitucion,
+    institutionId: identity.institutionId,
+    institutionName: identity.institutionName,
+    nombreInstitucion: identity.institutionName,
     targets,
     subscriptions,
   };
@@ -7696,9 +7725,7 @@ export async function notificarHoraLibreInDb(params: {
       ).values()
     );
 
-    const nombreInstitucion =
-      db.configuracionInstitucional.find((c) => c.clave === 'nombre_institucion')?.valor ||
-      'la institución';
+    const identity = resolveInstitutionIdentityInDb(db);
 
     return {
       fecha,
@@ -7712,7 +7739,9 @@ export async function notificarHoraLibreInDb(params: {
       horaBloque: horaBloque || null,
       docenteTitularNombre,
       descripcion,
-      nombreInstitucion,
+      institutionId: identity.institutionId,
+      institutionName: identity.institutionName,
+      nombreInstitucion: identity.institutionName,
       totalEstudiantes: matchingEstudiantes.length,
       targets,
       subscriptions,
@@ -7801,12 +7830,21 @@ export async function recordMilestoneDispatch(
 export async function hasMilestoneDispatchedToday(
   date: string,
   tipo: 'receso' | 'salida',
-  trigger: 'auto' | 'manual'
+  trigger: 'auto' | 'manual',
+  institution?: { institutionId?: string | null; institutionName?: string | null }
 ): Promise<boolean> {
   const db = await readDb();
-  return db.milestoneDispatches.some(
-    (d) => d.date === date && d.tipo === tipo && d.trigger === trigger
-  );
+  const targetId = normalizeInstitutionToken(institution?.institutionId);
+  const targetName = normalizeInstitutionToken(institution?.institutionName);
+  return db.milestoneDispatches.some((d) => {
+    if (d.date !== date || d.tipo !== tipo || d.trigger !== trigger) return false;
+    const recId = normalizeInstitutionToken(d.institutionId);
+    const recName = normalizeInstitutionToken(d.institutionName);
+    if (!recId && !recName) return true;
+    if (targetId && recId && recId !== targetId) return false;
+    if (targetName && recName && recName !== targetName) return false;
+    return true;
+  });
 }
 
 export async function getMilestoneDispatches(

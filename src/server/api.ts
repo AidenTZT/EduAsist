@@ -118,6 +118,7 @@ import {
 } from '../lib/utils.ts';
 import {
   getTelegramChannelConfigStatus,
+  getAuthorizedTelegramInstitutionFilter,
   updateTelegramChannelConfig,
   announceAttendancePassToTelegram,
   announceHoraLibreToTelegram,
@@ -846,6 +847,8 @@ apiRouter.post(
       if (payload.subscriptions.length === 0 || payload.targets.length === 0) {
         await db.markSalidaNotified(payload.salida.idSalida, clock.dateYmd, clock.timeHHMM);
         void announceSalidaRuleToTelegram({
+          institutionId: payload.institutionId,
+          institutionName: payload.institutionName,
           nombreInstitucion: payload.nombreInstitucion,
           nombreSalida: payload.salida.nombre,
           horaSalida: payload.salida.horaSalida,
@@ -994,6 +997,8 @@ apiRouter.post(
 
       // Difusión pública opcional en canal único de Telegram (sin PII, fuera de write lock)
       void announceHoraLibreToTelegram({
+        institutionId: result.institutionId,
+        institutionName: result.institutionName,
         nombreInstitucion: result.nombreInstitucion,
         nombreNivel: result.nombreNivel,
         nombreSeccion: result.nombreSeccion,
@@ -2508,6 +2513,8 @@ apiRouter.post(
       });
       const config = await db.getConfiguracion();
       void announceNonWorkingDayToTelegram({
+        institutionId: config.institutionId || config.codigoPlantel,
+        institutionName: config.nombreInstitucion,
         nombreInstitucion: config.nombreInstitucion,
         fechaInicio: created.fechaInicio,
         fechaFin: created.fechaFin,
@@ -4076,6 +4083,8 @@ apiRouter.post(
         : undefined;
 
       const result = await sendTelegramTestAnnouncement({
+        institutionId: config.institutionId || config.codigoPlantel,
+        institutionName: config.nombreInstitucion,
         nombreInstitucion: config.nombreInstitucion,
         actorNombre,
       });
@@ -4087,12 +4096,31 @@ apiRouter.post(
         idEntidad: 'institutional_board',
         detalles: {
           ok: result.ok,
+          skipped: Boolean(result.skipped),
+          reason: result.reason ?? null,
+          institutionId: config.institutionId || config.codigoPlantel || null,
+          institutionName: config.nombreInstitucion,
           statusCode: result.statusCode ?? null,
           error: result.error ?? null,
         },
       });
 
       if (!result.ok) {
+        if (result.skipped && result.reason === 'INSTITUTION_NOT_AUTHORIZED') {
+          const authFilter = getAuthorizedTelegramInstitutionFilter();
+          const expectedLabel =
+            authFilter.institutionName || authFilter.institutionId || 'la institución autorizada';
+          return res.status(403).json({
+            ok: false,
+            configured: true,
+            notificationsEnabled: true,
+            missing: [],
+            skipped: true,
+            reason: result.reason,
+            error: `Envío omitido: "${config.nombreInstitucion}" no está autorizada para publicar en este canal de Telegram (canal restringido a "${expectedLabel}").`,
+          });
+        }
+
         return res.status(502).json({
           ok: false,
           configured: true,

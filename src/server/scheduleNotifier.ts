@@ -95,6 +95,20 @@ function hhmmToMinutes(hhmm: string): number {
   return (h || 0) * 60 + (m || 0);
 }
 
+function buildInstitutionScopeKey(
+  institutionId?: string | null,
+  institutionName?: string | null
+): string {
+  const normId = String(institutionId || '').trim().toLowerCase();
+  const normName = String(institutionName || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, ' ');
+  return `${normId}::${normName}`;
+}
+
 export async function triggerMilestonePush(
   tipo: 'receso' | 'salida',
   options: {
@@ -132,6 +146,33 @@ export async function triggerMilestonePush(
     db.getConfiguracion(),
     db.getMilestonePushTargets(),
   ]);
+  const institutionId = config.institutionId || config.codigoPlantel || '';
+  const institutionName = config.nombreInstitucion;
+
+  if (options.trigger === 'auto') {
+    const alreadyDispatched = await db.hasMilestoneDispatchedToday(
+      clock.dateYmd,
+      tipo,
+      'auto',
+      { institutionId, institutionName }
+    );
+    if (alreadyDispatched) {
+      return {
+        success: true,
+        tipo,
+        trigger: 'auto',
+        date: clock.dateYmd,
+        sentAt: new Date().toISOString(),
+        sent: 0,
+        failed: 0,
+        targetRepresentantes: targets.targetRepresentantes,
+        targetDevices: targets.targetDevices,
+        expiredRemoved: 0,
+        duracionMs: 0,
+        message: 'Hito diario ya despachado hoy para esta institución.',
+      };
+    }
+  }
 
   // Registrar en la bandeja persistente de todos los representantes elegibles (tengan o no push activo)
   if (targets.eligibleRepresentanteIds.length > 0) {
@@ -194,6 +235,8 @@ export async function triggerMilestonePush(
       failed,
       targetReps: targets.targetRepresentantes,
       trigger: options.trigger,
+      institutionId: institutionId || null,
+      institutionName,
     },
     {
       idUsuario: options.author?.idUsuario ?? null,
@@ -214,6 +257,8 @@ export async function triggerMilestonePush(
       detalles: {
         tipo,
         trigger: options.trigger,
+        institutionId: institutionId || null,
+        institutionName,
         horaConfigurada: tipo === 'receso' ? config.horaRecesoInicio : config.horaSalida,
         targetRepresentantes: targets.targetRepresentantes,
         totalObjetivos: targets.targetDevices,
@@ -229,6 +274,8 @@ export async function triggerMilestonePush(
   void announceMilestoneToTelegram({
     tipo,
     trigger: options.trigger,
+    institutionId,
+    institutionName,
     nombreInstitucion: config.nombreInstitucion,
     horaRecesoInicio: config.horaRecesoInicio,
     horaRecesoFin: config.horaRecesoFin,
@@ -397,6 +444,19 @@ export async function executeSalidaPushNotification(
   const clock = clockOverride || getSchoolClockInTimezone();
   const payload = preloadedPayload || (await db.getSalidasPushDispatchPayload(idSalida));
 
+  if (motivo === 'auto' && payload.salida.ultimaNotificacionAutoFecha === clock.dateYmd) {
+    return {
+      salida: payload.salida,
+      sent: 0,
+      failed: 0,
+      totalDispositivos: 0,
+      totalRepresentantes: 0,
+      expiredRemoved: 0,
+      fallidosRed: 0,
+      duracionMs: 0,
+    };
+  }
+
   if (!skipInboxPersist) {
     await recordSalidaInboxNotifications(payload, clock);
   }
@@ -433,6 +493,8 @@ export async function executeSalidaPushNotification(
 
   // Difusión pública opcional en canal único de Telegram (sin PII, fuera de write lock)
   void announceSalidaRuleToTelegram({
+    institutionId: payload.institutionId,
+    institutionName: payload.institutionName,
     nombreInstitucion: payload.nombreInstitucion,
     nombreSalida: payload.salida.nombre,
     horaSalida: payload.salida.horaSalida,
@@ -511,6 +573,10 @@ export async function checkAndDispatchDailyMilestones(): Promise<void> {
       db.getConfiguracion(),
       db.getSalidas(true),
     ]);
+    const institutionId = config.institutionId || config.codigoPlantel || '';
+    const institutionName = config.nombreInstitucion;
+    const institutionScopeKey = buildInstitutionScopeKey(institutionId, institutionName);
+
     // Ventana tolerante ante reinicios breves de instancia en Cloud Run dentro de la jornada escolar, manteniendo control estricto de envío diario único
     const RECESO_WINDOW_MINUTES = 180;
     const SALIDA_WINDOW_MINUTES = 240;
@@ -523,14 +589,19 @@ export async function checkAndDispatchDailyMilestones(): Promise<void> {
           ? Math.min(recesoMin + RECESO_WINDOW_MINUTES, salidaGlobalMin)
           : recesoMin + RECESO_WINDOW_MINUTES;
 
-      const recesoKey = `${clock.dateYmd}:receso`;
+      const recesoKey = `${clock.dateYmd}:receso:${institutionScopeKey}`;
       if (
         recesoMin > 0 &&
         clock.minutesOfDay >= recesoMin &&
         clock.minutesOfDay <= recesoEndLimit &&
         !inFlightAutoMilestoneKeys.has(recesoKey)
       ) {
-        const alreadySent = await db.hasMilestoneDispatchedToday(clock.dateYmd, 'receso', 'auto');
+        const alreadySent = await db.hasMilestoneDispatchedToday(
+          clock.dateYmd,
+          'receso',
+          'auto',
+          { institutionId, institutionName }
+        );
         if (!alreadySent) {
           inFlightAutoMilestoneKeys.add(recesoKey);
           try {
@@ -550,7 +621,7 @@ export async function checkAndDispatchDailyMilestones(): Promise<void> {
       if (!s.notificarPush) continue;
       if (s.ultimaNotificacionAutoFecha === clock.dateYmd) continue;
 
-      const salidaRuleKey = `${clock.dateYmd}:salidaRule:${s.idSalida}`;
+      const salidaRuleKey = `${clock.dateYmd}:salidaRule:${s.idSalida}:${institutionScopeKey}`;
       if (inFlightAutoMilestoneKeys.has(salidaRuleKey)) continue;
 
       const salidaMins = hhmmToMinutes(s.horaSalida);
@@ -576,6 +647,8 @@ export async function checkAndDispatchDailyMilestones(): Promise<void> {
               nombre: s.nombre,
               horaSalida: s.horaSalida,
               fecha: clock.dateYmd,
+              institutionId: institutionId || null,
+              institutionName,
               totalObjetivos: result.totalDispositivos,
               enviadosExitosos: result.sent,
               eliminados410: result.expiredRemoved,
@@ -597,7 +670,7 @@ export async function checkAndDispatchDailyMilestones(): Promise<void> {
           s.idAno === null &&
           s.horaSalida.slice(0, 5) === config.horaSalida.slice(0, 5)
       );
-      const salidaKey = `${clock.dateYmd}:salida`;
+      const salidaKey = `${clock.dateYmd}:salida:${institutionScopeKey}`;
       if (!globalSalidaCoveredByRule && !inFlightAutoMilestoneKeys.has(salidaKey)) {
         const salidaMin = hhmmToMinutes(config.horaSalida);
         const salidaMaxMin = Math.min(23 * 60 + 59, salidaMin + SALIDA_WINDOW_MINUTES);
@@ -606,7 +679,12 @@ export async function checkAndDispatchDailyMilestones(): Promise<void> {
           clock.minutesOfDay >= salidaMin &&
           clock.minutesOfDay <= salidaMaxMin
         ) {
-          const alreadySent = await db.hasMilestoneDispatchedToday(clock.dateYmd, 'salida', 'auto');
+          const alreadySent = await db.hasMilestoneDispatchedToday(
+            clock.dateYmd,
+            'salida',
+            'auto',
+            { institutionId, institutionName }
+          );
           if (!alreadySent) {
             inFlightAutoMilestoneKeys.add(salidaKey);
             try {
