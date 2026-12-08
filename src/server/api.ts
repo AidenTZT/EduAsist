@@ -87,6 +87,7 @@ import {
   suplenciasQuerySchema,
   horaLibreNotificationSchema,
   updateTelegramConfigSchema,
+  telegramBroadcastSchema,
 } from './validation.ts';
 import type { EstadoAsistencia, RolUsuario } from '../types.ts';
 import {
@@ -118,13 +119,13 @@ import {
 } from '../lib/utils.ts';
 import {
   getTelegramChannelConfigStatus,
-  getAuthorizedTelegramInstitutionFilter,
   updateTelegramChannelConfig,
   announceAttendancePassToTelegram,
   announceHoraLibreToTelegram,
   announceSalidaRuleToTelegram,
   announceNonWorkingDayToTelegram,
   sendTelegramTestAnnouncement,
+  sendTelegramCustomBroadcast,
 } from './telegramChannelService.ts';
 
 export { startInstitutionalMilestoneScheduler, warnProductionPushPersistenceConfig };
@@ -3926,23 +3927,32 @@ apiRouter.post(
   }
 );
 
+const handleGetTelegramConfig = async (_req: Request, res: Response) => {
+  try {
+    const status = await getTelegramChannelConfigStatus();
+    res.json(status);
+  } catch (e: any) {
+    sendInternalError(
+      res,
+      'GET /telegram/config',
+      e,
+      'No se pudo consultar la configuración del canal institucional de Telegram.'
+    );
+  }
+};
+
+apiRouter.get(
+  '/telegram/config',
+  requireAuth,
+  requireRole('director', 'coordinador'),
+  handleGetTelegramConfig
+);
+
 apiRouter.get(
   '/telegram/status',
   requireAuth,
   requireRole('director', 'coordinador'),
-  async (_req: Request, res: Response) => {
-    try {
-      const status = await getTelegramChannelConfigStatus();
-      res.json(status);
-    } catch (e: any) {
-      sendInternalError(
-        res,
-        'GET /telegram/status',
-        e,
-        'No se pudo consultar el estado del canal institucional de Telegram.'
-      );
-    }
-  }
+  handleGetTelegramConfig
 );
 
 apiRouter.put(
@@ -3952,10 +3962,28 @@ apiRouter.put(
   validateBody(updateTelegramConfigSchema),
   async (req: Request, res: Response) => {
     try {
-      const { enabled, botToken, channelId, clearCredentials, useEnvDefaults } = req.body as {
+      const {
+        enabled,
+        botToken,
+        channelId,
+        institutionFilterId,
+        institutionDisplayName,
+        events,
+        clearCredentials,
+        useEnvDefaults,
+      } = req.body as {
         enabled?: boolean;
         botToken?: string;
         channelId?: string;
+        institutionFilterId?: string;
+        institutionDisplayName?: string;
+        events?: Partial<{
+          asistenciaSeccion: boolean;
+          horaLibre: boolean;
+          receso: boolean;
+          salida: boolean;
+          diasFeriados: boolean;
+        }>;
         clearCredentials?: boolean;
         useEnvDefaults?: boolean;
       };
@@ -3964,6 +3992,9 @@ apiRouter.put(
         enabled,
         botToken,
         channelId,
+        institutionFilterId,
+        institutionDisplayName,
+        events,
         clearCredentials,
         useEnvDefaults,
       });
@@ -3981,6 +4012,9 @@ apiRouter.put(
           hasBotToken: status.hasBotToken,
           hasChannelId: status.hasChannelId,
           channelId: status.channelId || null,
+          institutionFilterId: status.institutionFilterId || null,
+          institutionDisplayName: status.institutionDisplayName,
+          events: status.events,
           source: status.source,
           tokenUpdated,
           cleared: Boolean(clearCredentials),
@@ -4089,6 +4123,8 @@ apiRouter.post(
         actorNombre,
       });
 
+      const refreshedStatus = await getTelegramChannelConfigStatus();
+
       await db.logAuditEvent({
         ...getAuditAuthorFromReq(req),
         accion: 'TELEGRAM_CANAL_TEST',
@@ -4099,7 +4135,7 @@ apiRouter.post(
           skipped: Boolean(result.skipped),
           reason: result.reason ?? null,
           institutionId: config.institutionId || config.codigoPlantel || null,
-          institutionName: config.nombreInstitucion,
+          institutionName: refreshedStatus.institutionDisplayName || config.nombreInstitucion,
           statusCode: result.statusCode ?? null,
           error: result.error ?? null,
         },
@@ -4107,9 +4143,12 @@ apiRouter.post(
 
       if (!result.ok) {
         if (result.skipped && result.reason === 'INSTITUTION_NOT_AUTHORIZED') {
-          const authFilter = getAuthorizedTelegramInstitutionFilter();
           const expectedLabel =
-            authFilter.institutionName || authFilter.institutionId || 'la institución autorizada';
+            status.envInstitutionName ||
+            status.institutionDisplayName ||
+            status.envInstitutionId ||
+            status.institutionFilterId ||
+            'la institución autorizada';
           return res.status(403).json({
             ok: false,
             configured: true,
@@ -4117,7 +4156,8 @@ apiRouter.post(
             missing: [],
             skipped: true,
             reason: result.reason,
-            error: `Envío omitido: "${config.nombreInstitucion}" no está autorizada para publicar en este canal de Telegram (canal restringido a "${expectedLabel}").`,
+            status: refreshedStatus,
+            error: `Envío omitido: "${config.nombreInstitucion}" no coincide con la institución autorizada para este canal ("${expectedLabel}").`,
           });
         }
 
@@ -4127,6 +4167,7 @@ apiRouter.post(
           notificationsEnabled: true,
           missing: [],
           statusCode: result.statusCode ?? null,
+          status: refreshedStatus,
           error: result.error || 'Telegram no pudo entregar el mensaje de prueba.',
         });
       }
@@ -4136,7 +4177,8 @@ apiRouter.post(
         configured: true,
         notificationsEnabled: true,
         missing: [],
-        message: 'Aviso de prueba publicado correctamente en el canal institucional de Telegram.',
+        status: refreshedStatus,
+        message: `Aviso de prueba publicado correctamente en el canal de Telegram (${refreshedStatus.institutionDisplayName}).`,
       });
     } catch (e: any) {
       return sendInternalError(
@@ -4144,6 +4186,117 @@ apiRouter.post(
         'POST /telegram/test',
         e,
         'Error al verificar la conexión con el canal institucional de Telegram.'
+      );
+    }
+  }
+);
+
+apiRouter.post(
+  '/telegram/broadcast',
+  requireAuth,
+  requireRole('director', 'coordinador'),
+  validateBody(telegramBroadcastSchema),
+  async (req: Request, res: Response) => {
+    try {
+      const status = await getTelegramChannelConfigStatus();
+      if (!status.configured) {
+        return res.status(400).json({
+          ok: false,
+          configured: false,
+          notificationsEnabled: false,
+          missing: status.missing,
+          error: `Canal de Telegram sin configurar: falta ${status.missing
+            .map((m) => (m === 'TELEGRAM_BOT_TOKEN' ? 'Token del Bot' : 'ID del Canal'))
+            .join(' y ')}.`,
+        });
+      }
+
+      if (!status.notificationsEnabled) {
+        return res.status(400).json({
+          ok: false,
+          configured: true,
+          notificationsEnabled: false,
+          missing: [],
+          error: 'Las notificaciones de Telegram están desactivadas. Actívalas primero para publicar comunicados.',
+        });
+      }
+
+      const { title, message } = req.body as { title?: string; message: string };
+      const config = await db.getConfiguracion();
+      const actorNombre = req.user
+        ? `${req.user.nombre} ${req.user.apellidos || ''}`.trim()
+        : undefined;
+
+      const result = await sendTelegramCustomBroadcast({
+        institutionId: config.institutionId || config.codigoPlantel,
+        institutionName: config.nombreInstitucion,
+        title,
+        message,
+        actorNombre,
+      });
+
+      const refreshedStatus = await getTelegramChannelConfigStatus();
+
+      await db.logAuditEvent({
+        ...getAuditAuthorFromReq(req),
+        accion: 'TELEGRAM_COMUNICADO_PERSONALIZADO',
+        entidad: 'telegram_channel',
+        idEntidad: 'institutional_board',
+        detalles: {
+          ok: result.ok,
+          skipped: Boolean(result.skipped),
+          reason: result.reason ?? null,
+          titulo: title?.trim() || 'Comunicado Institucional',
+          longitudMensaje: message.trim().length,
+          institutionId: config.institutionId || config.codigoPlantel || null,
+          institutionName: refreshedStatus.institutionDisplayName || config.nombreInstitucion,
+          statusCode: result.statusCode ?? null,
+          error: result.error ?? null,
+        },
+      });
+
+      if (!result.ok) {
+        if (result.skipped && result.reason === 'INSTITUTION_NOT_AUTHORIZED') {
+          const expectedLabel =
+            status.envInstitutionName ||
+            status.institutionDisplayName ||
+            status.envInstitutionId ||
+            status.institutionFilterId ||
+            'la institución autorizada';
+          return res.status(403).json({
+            ok: false,
+            configured: true,
+            notificationsEnabled: true,
+            skipped: true,
+            reason: result.reason,
+            status: refreshedStatus,
+            error: `Publicación omitida: "${config.nombreInstitucion}" no coincide con la institución autorizada ("${expectedLabel}").`,
+          });
+        }
+
+        return res.status(502).json({
+          ok: false,
+          configured: true,
+          notificationsEnabled: true,
+          statusCode: result.statusCode ?? null,
+          status: refreshedStatus,
+          error: result.error || 'Telegram rechazó el comunicado institucional.',
+        });
+      }
+
+      return res.json({
+        ok: true,
+        configured: true,
+        notificationsEnabled: true,
+        status: refreshedStatus,
+        message: `Comunicado institucional publicado en Telegram para ${refreshedStatus.institutionDisplayName}.`,
+      });
+    } catch (e: any) {
+      return sendInternalError(
+        res,
+        'POST /telegram/broadcast',
+        e,
+        'Error al publicar el comunicado en el canal institucional de Telegram.'
       );
     }
   }

@@ -41,6 +41,9 @@ import type {
   OrigenBackupLog,
   EstadoBackupLog,
   HoraLibreNotificationResult,
+  TelegramEventSwitches,
+  TelegramLastStatus,
+  TelegramAvailableInstitution,
 } from '../types.ts';
 
 export type { InstitutionalConfigSummary, MilestonePushStatusResponse };
@@ -1298,15 +1301,33 @@ export interface TelegramChannelStatus {
   hasChannelId: boolean;
   maskedBotToken: string | null;
   channelId: string;
+  configChannelId: string;
   source: 'panel' | 'env' | 'none';
   envFallbackAvailable: boolean;
   missing: Array<'TELEGRAM_BOT_TOKEN' | 'TELEGRAM_CHANNEL_ID'>;
+  institutionFilterId: string;
+  institutionDisplayName: string;
+  events: TelegramEventSwitches;
+  lastSentAt: string | null;
+  lastStatus: TelegramLastStatus;
+  lastError: string | null;
+  updatedAt: string;
+  currentPlantelId: string;
+  currentPlantelName: string;
+  institutionAuthorized: boolean;
+  envInstitutionFilterActive: boolean;
+  envInstitutionId: string;
+  envInstitutionName: string;
+  availableInstitutions: TelegramAvailableInstitution[];
 }
 
 export interface TelegramConfigUpdatePayload {
   enabled?: boolean;
   botToken?: string;
   channelId?: string;
+  institutionFilterId?: string;
+  institutionDisplayName?: string;
+  events?: Partial<TelegramEventSwitches>;
   clearCredentials?: boolean;
   useEnvDefaults?: boolean;
 }
@@ -1322,12 +1343,31 @@ export interface TelegramTestResponse {
   configured: boolean;
   notificationsEnabled?: boolean;
   missing?: Array<'TELEGRAM_BOT_TOKEN' | 'TELEGRAM_CHANNEL_ID'>;
+  status?: TelegramChannelStatus;
   message?: string;
   error?: string;
 }
 
+export interface TelegramBroadcastPayload {
+  title?: string;
+  message: string;
+}
+
+export interface TelegramBroadcastResponse {
+  ok: boolean;
+  configured: boolean;
+  notificationsEnabled?: boolean;
+  status?: TelegramChannelStatus;
+  message?: string;
+  error?: string;
+}
+
+export async function fetchTelegramConfig(): Promise<TelegramChannelStatus> {
+  return apiFetch<TelegramChannelStatus>('/telegram/config');
+}
+
 export async function fetchTelegramStatus(): Promise<TelegramChannelStatus> {
-  return apiFetch<TelegramChannelStatus>('/telegram/status');
+  return apiFetch<TelegramChannelStatus>('/telegram/config');
 }
 
 export async function updateTelegramConfig(
@@ -1348,5 +1388,14 @@ export async function clearTelegramConfig(): Promise<TelegramConfigUpdateRespons
 export async function testTelegramChannel(): Promise<TelegramTestResponse> {
   return apiFetch<TelegramTestResponse>('/telegram/test', {
     method: 'POST',
+  });
+}
+
+export async function sendTelegramBroadcast(
+  payload: TelegramBroadcastPayload
+): Promise<TelegramBroadcastResponse> {
+  return apiFetch<TelegramBroadcastResponse>('/telegram/broadcast', {
+    method: 'POST',
+    body: JSON.stringify(payload),
   });
 }

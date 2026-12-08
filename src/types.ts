@@ -45,6 +45,34 @@ export interface InstitutionalConfigSummary {
   raw?: ConfiguracionInstitucional[];
 }
 
+export interface TelegramEventSwitches {
+  asistenciaSeccion: boolean;
+  horaLibre: boolean;
+  receso: boolean;
+  salida: boolean;
+  diasFeriados: boolean;
+}
+
+export type TelegramLastStatus = 'ok' | 'error' | 'disabled';
+
+export interface TelegramInstitutionalConfig {
+  enabled: boolean;
+  institutionFilterId: string;
+  institutionDisplayName: string;
+  channelId: string;
+  events: TelegramEventSwitches;
+  lastSentAt: string | null;
+  lastStatus: TelegramLastStatus;
+  lastError: string | null;
+  updatedAt: string;
+}
+
+export interface TelegramAvailableInstitution {
+  id: string;
+  name: string;
+  source: 'plantel' | 'respaldo' | 'predeterminado';
+}
+
 export interface MilestoneDispatchRecord {
   date: string;
   tipo: 'receso' | 'salida';

@@ -310,6 +310,14 @@ export const configuracionEntrySchema = z.object({
 const TELEGRAM_BOT_TOKEN_REGEX = /^\d{4,20}:[A-Za-z0-9_-]{15,120}$/;
 const TELEGRAM_CHANNEL_ID_REGEX = /^(?:-?\d{5,20}|@[A-Za-z0-9_]{4,64})$/;
 
+export const telegramEventsPatchSchema = z.object({
+  asistenciaSeccion: z.boolean().optional(),
+  horaLibre: z.boolean().optional(),
+  receso: z.boolean().optional(),
+  salida: z.boolean().optional(),
+  diasFeriados: z.boolean().optional(),
+});
+
 export const updateTelegramConfigSchema = z.object({
   enabled: z.boolean().optional(),
   botToken: z
@@ -330,8 +338,32 @@ export const updateTelegramConfigSchema = z.object({
         'Formato de canal inválido. Usa un ID numérico (ej. -1001234567890) o usuario público (ej. @canal_institucional).',
     })
     .optional(),
+  institutionFilterId: z
+    .string()
+    .trim()
+    .max(120, 'El identificador de institución no puede exceder 120 caracteres.')
+    .optional(),
+  institutionDisplayName: z
+    .string()
+    .trim()
+    .max(220, 'El nombre de institución no puede exceder 220 caracteres.')
+    .optional(),
+  events: telegramEventsPatchSchema.optional(),
   clearCredentials: z.boolean().optional(),
   useEnvDefaults: z.boolean().optional(),
+});
+
+export const telegramBroadcastSchema = z.object({
+  title: z
+    .string()
+    .trim()
+    .max(140, 'El título del comunicado no puede exceder 140 caracteres.')
+    .optional(),
+  message: z
+    .string()
+    .trim()
+    .min(1, 'Debe escribir el contenido del mensaje institucional.')
+    .max(3500, 'El comunicado no puede exceder los 3500 caracteres.'),
 });
 
 const recesoBaseObject = z.object({
@@ -1261,6 +1293,7 @@ export const restoreBackupSchema = z.object({
       backupLogs: backupArrayField.optional(),
       pushSubscriptions: backupArrayField.optional(),
       milestoneDispatches: backupArrayField.optional(),
+      telegramConfig: z.record(z.string(), z.unknown()).optional(),
     })
     .passthrough(),
 });

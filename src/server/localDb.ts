@@ -58,6 +58,10 @@ import type {
   TipoBackupLog,
   OrigenBackupLog,
   EstadoBackupLog,
+  TelegramInstitutionalConfig,
+  TelegramEventSwitches,
+  TelegramLastStatus,
+  TelegramAvailableInstitution,
 } from '../types.ts';
 
 // ---------------------------------------------------------------------------
@@ -133,6 +137,7 @@ export interface DatabaseState {
   notificacionesRepresentante: NotificacionRepresentante[];
   resumenesAsistencia: ResumenAsistenciaConsolidado[];
   backupLogs: BackupLog[];
+  telegramConfig?: TelegramInstitutionalConfig;
 }
 
 let cachedDb: DatabaseState | null = null;
@@ -294,6 +299,89 @@ function deduplicateConfigEntries(rawList: unknown): ConfiguracionInstitucional[
     }
   }
   return Array.from(byKey.values()).sort((a, b) => a.idConfig - b.idConfig);
+}
+
+const DEFAULT_TELEGRAM_INSTITUTION_NAME = 'Liceo Bolivariano Vuelvan Caras';
+
+function normalizeTelegramEvents(raw?: Partial<TelegramEventSwitches> | null): TelegramEventSwitches {
+  return {
+    asistenciaSeccion: raw?.asistenciaSeccion !== false,
+    horaLibre: raw?.horaLibre !== false,
+    receso: raw?.receso !== false,
+    salida: raw?.salida !== false,
+    diasFeriados: raw?.diasFeriados !== false,
+  };
+}
+
+function normalizeTelegramConfig(
+  raw?: Partial<TelegramInstitutionalConfig> | Record<string, unknown> | null,
+  plantelIdentity?: { institutionId: string; institutionName: string },
+  nombrePlantelUpdatedAt?: string | Date | null
+): TelegramInstitutionalConfig {
+  const src = (raw && typeof raw === 'object' ? raw : {}) as Partial<TelegramInstitutionalConfig>;
+  const hasEnvCreds = Boolean(
+    process.env.TELEGRAM_BOT_TOKEN?.trim() && process.env.TELEGRAM_CHANNEL_ID?.trim()
+  );
+  const enabled = typeof src.enabled === 'boolean' ? src.enabled : hasEnvCreds;
+  const rawLastStatus = String(src.lastStatus || '');
+  const lastStatus: TelegramLastStatus =
+    rawLastStatus === 'ok' || rawLastStatus === 'error' || rawLastStatus === 'disabled'
+      ? (rawLastStatus as TelegramLastStatus)
+      : enabled
+      ? 'ok'
+      : 'disabled';
+  const envName = process.env.TELEGRAM_INSTITUTION_NAME?.trim() || '';
+  const envId = process.env.TELEGRAM_INSTITUTION_ID?.trim() || '';
+  const plantelName = plantelIdentity?.institutionName?.trim() || DEFAULT_TELEGRAM_INSTITUTION_NAME;
+  const plantelId = plantelIdentity?.institutionId?.trim() || '';
+
+  const rawUpdatedAtIso =
+    typeof src.updatedAt === 'string' && src.updatedAt.trim()
+      ? normalizeIsoWithTimezone(src.updatedAt)
+      : null;
+  const nombreUpdatedAtIso =
+    nombrePlantelUpdatedAt instanceof Date
+      ? normalizeIsoWithTimezone(nombrePlantelUpdatedAt.toISOString())
+      : typeof nombrePlantelUpdatedAt === 'string' && nombrePlantelUpdatedAt.trim()
+      ? normalizeIsoWithTimezone(nombrePlantelUpdatedAt)
+      : null;
+  const plantelUpdatedMoreRecently = Boolean(
+    nombreUpdatedAtIso &&
+      (!rawUpdatedAtIso ||
+        Date.parse(nombreUpdatedAtIso) > Date.parse(rawUpdatedAtIso))
+  );
+
+  const resolvedDisplayName = envName
+    ? envName
+    : plantelUpdatedMoreRecently
+    ? plantelName
+    : typeof src.institutionDisplayName === 'string' && src.institutionDisplayName.trim()
+    ? src.institutionDisplayName.trim()
+    : plantelName;
+
+  const resolvedFilterId = envId
+    ? envId
+    : plantelUpdatedMoreRecently
+    ? plantelId
+    : typeof src.institutionFilterId === 'string'
+    ? src.institutionFilterId.trim()
+    : plantelId;
+
+  return {
+    enabled,
+    institutionFilterId: resolvedFilterId,
+    institutionDisplayName: resolvedDisplayName,
+    channelId: typeof src.channelId === 'string' ? src.channelId.trim() : '',
+    events: normalizeTelegramEvents(src.events),
+    lastSentAt:
+      typeof src.lastSentAt === 'string' && src.lastSentAt.trim()
+        ? normalizeIsoWithTimezone(src.lastSentAt)
+        : null,
+    lastStatus: enabled ? lastStatus : 'disabled',
+    lastError:
+      typeof src.lastError === 'string' && src.lastError.trim() ? src.lastError.trim() : null,
+    updatedAt: rawUpdatedAtIso || new Date().toISOString(),
+  };
 }
 
 async function normalizeAndEnsureIntegrity(raw: Partial<DatabaseState>): Promise<DatabaseState> {
@@ -572,6 +660,18 @@ async function normalizeAndEnsureIntegrity(raw: Partial<DatabaseState>): Promise
     if (!hasKey('codigo_plantel') && state.configuracionInstitucional.length <= 2) {
       upsertConfigEntry(state, 'codigo_plantel', 'S0424D0101', 'Código DEA oficial', nowIso);
     }
+  }
+
+  {
+    const plantelIdentity = resolveInstitutionIdentityInDb(state);
+    const nombreEntryUpdatedAt =
+      state.configuracionInstitucional.find((c) => c.clave === 'nombre_institucion')?.updatedAt ||
+      null;
+    state.telegramConfig = normalizeTelegramConfig(
+      raw.telegramConfig,
+      plantelIdentity,
+      nombreEntryUpdatedAt
+    );
   }
 
   // Garantizar configuración inicial de los 3 lapsos escolares oficiales si está vacía
@@ -1448,7 +1548,30 @@ export async function setConfiguracion(
   valor: string,
   descripcion?: string
 ): Promise<ConfiguracionInstitucional> {
-  return withWriteLock((db) => upsertConfigEntry(db, clave, valor, descripcion));
+  return withWriteLock((db) => {
+    const updated = upsertConfigEntry(db, clave, valor, descripcion);
+    const cleanKey = clave.trim();
+    if (cleanKey === 'nombre_institucion' || cleanKey === 'codigo_plantel') {
+      const identity = resolveInstitutionIdentityInDb(db);
+      const currentTg = normalizeTelegramConfig(
+        db.telegramConfig,
+        identity,
+        updated.updatedAt
+      );
+      db.telegramConfig = {
+        ...currentTg,
+        institutionDisplayName:
+          process.env.TELEGRAM_INSTITUTION_NAME?.trim() || identity.institutionName,
+        institutionFilterId:
+          process.env.TELEGRAM_INSTITUTION_ID?.trim() || identity.institutionId,
+        updatedAt:
+          updated.updatedAt instanceof Date
+            ? updated.updatedAt.toISOString()
+            : updated.updatedAt || new Date().toISOString(),
+      };
+    }
+    return updated;
+  });
 }
 
 export async function updateHorariosConfiguracion(data: {
@@ -1491,6 +1614,140 @@ export async function updateHorariosConfiguracion(data: {
     );
     return buildConfiguracionSummary(db);
   });
+}
+
+export async function getTelegramConfigFromDb(): Promise<TelegramInstitutionalConfig> {
+  const db = await readDb();
+  const identity = resolveInstitutionIdentityInDb(db);
+  const nombreEntryUpdatedAt =
+    db.configuracionInstitucional.find((c) => c.clave === 'nombre_institucion')?.updatedAt ||
+    null;
+  return normalizeTelegramConfig(db.telegramConfig, identity, nombreEntryUpdatedAt);
+}
+
+export async function updateTelegramConfigInDb(patch: {
+  enabled?: boolean;
+  institutionFilterId?: string;
+  institutionDisplayName?: string;
+  channelId?: string;
+  events?: Partial<TelegramEventSwitches>;
+  lastStatus?: TelegramLastStatus;
+  lastError?: string | null;
+}): Promise<TelegramInstitutionalConfig> {
+  return withWriteLock((db) => {
+    const identity = resolveInstitutionIdentityInDb(db);
+    const nombreEntryUpdatedAt =
+      db.configuracionInstitucional.find((c) => c.clave === 'nombre_institucion')?.updatedAt ||
+      null;
+    const current = normalizeTelegramConfig(db.telegramConfig, identity, nombreEntryUpdatedAt);
+    const nextEnabled =
+      patch.enabled !== undefined ? Boolean(patch.enabled) : current.enabled;
+    const nextEvents = normalizeTelegramEvents({
+      ...current.events,
+      ...(patch.events || {}),
+    });
+    const next: TelegramInstitutionalConfig = {
+      enabled: nextEnabled,
+      institutionFilterId:
+        patch.institutionFilterId !== undefined
+          ? patch.institutionFilterId.trim()
+          : current.institutionFilterId,
+      institutionDisplayName:
+        patch.institutionDisplayName !== undefined
+          ? patch.institutionDisplayName.trim() || identity.institutionName
+          : current.institutionDisplayName,
+      channelId:
+        patch.channelId !== undefined ? patch.channelId.trim() : current.channelId,
+      events: nextEvents,
+      lastSentAt: current.lastSentAt,
+      lastStatus:
+        patch.lastStatus !== undefined
+          ? patch.lastStatus
+          : !nextEnabled
+          ? 'disabled'
+          : current.lastStatus === 'disabled'
+          ? 'ok'
+          : current.lastStatus,
+      lastError: patch.lastError !== undefined ? patch.lastError : current.lastError,
+      updatedAt: new Date().toISOString(),
+    };
+    db.telegramConfig = next;
+    return next;
+  });
+}
+
+export async function recordTelegramSendResultInDb(result: {
+  status: TelegramLastStatus;
+  sentAt?: string | null;
+  error?: string | null;
+}): Promise<void> {
+  try {
+    await withWriteLock((db) => {
+      const identity = resolveInstitutionIdentityInDb(db);
+      const nombreEntryUpdatedAt =
+        db.configuracionInstitucional.find((c) => c.clave === 'nombre_institucion')?.updatedAt ||
+        null;
+      const current = normalizeTelegramConfig(db.telegramConfig, identity, nombreEntryUpdatedAt);
+      db.telegramConfig = {
+        ...current,
+        lastSentAt: result.sentAt ? result.sentAt : current.lastSentAt,
+        lastStatus: result.status,
+        lastError: result.error !== undefined ? result.error : null,
+        updatedAt: new Date().toISOString(),
+      };
+    });
+  } catch (err) {
+    console.warn('[LocalDB] No se pudo registrar telemetría de envío Telegram:', err);
+  }
+}
+
+export async function getAvailableInstitutionsForTelegram(): Promise<{
+  currentPlantelId: string;
+  currentPlantelName: string;
+  availableInstitutions: TelegramAvailableInstitution[];
+}> {
+  const db = await readDb();
+  const identity = resolveInstitutionIdentityInDb(db);
+  const seen = new Map<string, TelegramAvailableInstitution>();
+
+  const addInstitution = (
+    id: string,
+    name: string,
+    source: TelegramAvailableInstitution['source']
+  ) => {
+    const cleanName = String(name || '').trim();
+    if (!cleanName) return;
+    const key = normalizeInstitutionToken(cleanName);
+    if (!seen.has(key)) {
+      seen.set(key, {
+        id: String(id || '').trim(),
+        name: cleanName,
+        source,
+      });
+    } else if (id && !seen.get(key)!.id) {
+      seen.get(key)!.id = String(id).trim();
+    }
+  };
+
+  addInstitution(identity.institutionId, identity.institutionName, 'plantel');
+  addInstitution('', DEFAULT_TELEGRAM_INSTITUTION_NAME, 'predeterminado');
+
+  for (const log of db.backupLogs || []) {
+    if (log?.nombreInstitucion) {
+      addInstitution('', log.nombreInstitucion, 'respaldo');
+    }
+  }
+  for (const m of db.milestoneDispatches || []) {
+    if (m?.institutionName) {
+      addInstitution(m.institutionId || '', m.institutionName, 'respaldo');
+    }
+  }
+
+  return {
+    currentPlantelId: identity.institutionId,
+    currentPlantelName: identity.institutionName,
+    availableInstitutions: Array.from(seen.values()),
+  };
 }
 
 export async function getRecesos(soloActivos: boolean = false): Promise<RecesoInstitucional[]> {
@@ -6524,6 +6781,11 @@ export async function createFullDatabaseBackup(authorInfo?: {
       backupLogs: db.backupLogs,
       pushSubscriptions: db.pushSubscriptions,
       milestoneDispatches: db.milestoneDispatches,
+      telegramConfig: normalizeTelegramConfig(
+        db.telegramConfig,
+        resolveInstitutionIdentityInDb(db),
+        db.configuracionInstitucional.find((c) => c.clave === 'nombre_institucion')?.updatedAt || null
+      ),
     });
     const checksumSha256 = computeBackupChecksum(data);
 
@@ -6763,6 +7025,10 @@ export async function restoreFullDatabaseBackup(
       resumenesAsistencia: Array.isArray(backupData.resumenesAsistencia)
         ? backupData.resumenesAsistencia
         : [],
+      telegramConfig:
+        backupData.telegramConfig && typeof backupData.telegramConfig === 'object'
+          ? (backupData.telegramConfig as TelegramInstitutionalConfig)
+          : db.telegramConfig,
     });
 
     // Preservar al Director activo que ejecuta la restauración para evitar pérdida de acceso o sesión vigente
