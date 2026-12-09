@@ -30,6 +30,7 @@ import type {
   Horario,
   ConfiguracionInstitucional,
   RecesoInstitucional,
+  EntradaInstitucional,
   SalidaInstitucional,
   ConflictoHorarioResult,
   ConflictoHorarioItem,
@@ -117,6 +118,7 @@ export interface PushRotationHistoryRecord {
 export interface DatabaseState {
   configuracionInstitucional: ConfiguracionInstitucional[];
   recesosInstitucionales: RecesoInstitucional[];
+  entradasInstitucionales: EntradaInstitucional[];
   salidasInstitucionales: SalidaInstitucional[];
   lapsosEscolares: LapsoEscolar[];
   anosEscolares: AnoEscolar[];
@@ -323,6 +325,7 @@ const DEFAULT_PLANTEL_INSTITUTION_NAME = 'Liceo Nacional Bolivariano Gran Marisc
 
 function normalizeTelegramEvents(raw?: Partial<TelegramEventSwitches> | null): TelegramEventSwitches {
   return {
+    entrada: raw?.entrada !== false,
     asistenciaSeccion: raw?.asistenciaSeccion !== false,
     horaLibre: raw?.horaLibre !== false,
     receso: raw?.receso !== false,
@@ -376,6 +379,25 @@ async function normalizeAndEnsureIntegrity(raw: Partial<DatabaseState>): Promise
   const state: DatabaseState = {
     configuracionInstitucional: deduplicateConfigEntries(raw.configuracionInstitucional),
     recesosInstitucionales: Array.isArray(raw.recesosInstitucionales) ? raw.recesosInstitucionales : [],
+    entradasInstitucionales: Array.isArray(raw.entradasInstitucionales)
+      ? raw.entradasInstitucionales.map((e, idx) => ({
+          idEntrada: Number(e.idEntrada) || idx + 1,
+          nombre: String(e.nombre || 'Hora de Entrada Oficial').trim(),
+          horaEntrada: String(e.horaEntrada || '07:00').trim().slice(0, 5),
+          idAno: e.idAno != null && Number(e.idAno) > 0 ? Number(e.idAno) : null,
+          activo: typeof e.activo === 'boolean' ? e.activo : true,
+          notificarPush: typeof e.notificarPush === 'boolean' ? e.notificarPush : true,
+          descripcion: e.descripcion ? String(e.descripcion).trim() : null,
+          ultimaNotificacionFecha: e.ultimaNotificacionFecha ? String(e.ultimaNotificacionFecha).trim() : null,
+          ultimaNotificacionHora: e.ultimaNotificacionHora ? String(e.ultimaNotificacionHora).trim() : null,
+          ultimaNotificacionAutoFecha: e.ultimaNotificacionAutoFecha
+            ? String(e.ultimaNotificacionAutoFecha).trim()
+            : null,
+          ultimaNotificacionAutoHora: e.ultimaNotificacionAutoHora
+            ? String(e.ultimaNotificacionAutoHora).trim()
+            : null,
+        }))
+      : [],
     salidasInstitucionales: Array.isArray(raw.salidasInstitucionales)
       ? raw.salidasInstitucionales.map((s, idx) => ({
           idSalida: Number(s.idSalida) || idx + 1,
@@ -480,7 +502,7 @@ async function normalizeAndEnsureIntegrity(raw: Partial<DatabaseState>): Promise
       ? raw.notificacionesRepresentante.map((n, idx) => ({
           idNotificacion: Number(n.idNotificacion) || idx + 1,
           idRepresentante: Number(n.idRepresentante),
-          tipo: (['asistencia', 'justificacion', 'receso', 'salida', 'hora_libre'].includes(String(n.tipo))
+          tipo: (['entrada', 'asistencia', 'justificacion', 'receso', 'salida', 'hora_libre'].includes(String(n.tipo))
             ? n.tipo
             : 'asistencia') as TipoNotificacionRepresentante,
           titulo: String(n.titulo || 'Notificación Escolar'),
@@ -1468,9 +1490,11 @@ function buildConfiguracionSummary(
     ),
     codigoPlantel,
     institutionId,
+    horaEntrada: findVal('hora_entrada', '07:00').slice(0, 5),
     horaRecesoInicio: findVal('hora_receso_inicio', '09:15').slice(0, 5),
     horaRecesoFin: findVal('hora_receso_fin', '09:45').slice(0, 5),
     horaSalida: findVal('hora_salida', '13:00').slice(0, 5),
+    alertaEntradaActiva: findBool('alerta_entrada_activa', false),
     alertaRecesoActiva: findBool('alerta_receso_activa', true),
     alertaSalidaActiva: findBool('alerta_salida_activa', true),
     raw,
@@ -1550,13 +1574,23 @@ export async function setConfiguracion(
 }
 
 export async function updateHorariosConfiguracion(data: {
+  horaEntrada?: string;
   horaRecesoInicio: string;
   horaRecesoFin: string;
   horaSalida: string;
+  alertaEntradaActiva?: boolean;
   alertaRecesoActiva: boolean;
   alertaSalidaActiva: boolean;
 }): Promise<InstitutionalConfigSummary> {
   return withWriteLock((db) => {
+    if (data.horaEntrada !== undefined) {
+      upsertConfigEntry(
+        db,
+        'hora_entrada',
+        data.horaEntrada.slice(0, 5),
+        'Hora oficial de entrada institucional'
+      );
+    }
     upsertConfigEntry(
       db,
       'hora_receso_inicio',
@@ -1575,6 +1609,14 @@ export async function updateHorariosConfiguracion(data: {
       data.horaSalida.slice(0, 5),
       'Hora oficial de salida institucional'
     );
+    if (data.alertaEntradaActiva !== undefined) {
+      upsertConfigEntry(
+        db,
+        'alerta_entrada_activa',
+        String(Boolean(data.alertaEntradaActiva)),
+        'Activar notificación push automática de entrada'
+      );
+    }
     upsertConfigEntry(
       db,
       'alerta_receso_activa',
@@ -1789,6 +1831,157 @@ export async function toggleReceso(idReceso: number): Promise<RecesoInstituciona
 export async function deleteReceso(idReceso: number): Promise<void> {
   return withWriteLock((db) => {
     db.recesosInstitucionales = db.recesosInstitucionales.filter((r) => r.idReceso !== Number(idReceso));
+  });
+}
+
+// ---------------------------------------------------------------------------
+// 2.0.0 HORA DE ENTRADA INSTITUCIONAL
+// ---------------------------------------------------------------------------
+export async function getEntradas(soloActivos: boolean = false): Promise<EntradaInstitucional[]> {
+  const db = await readDb();
+  const anoMap = new Map(db.anosEscolares.map((a) => [a.idAno, a.nombreNivel]));
+  let list = db.entradasInstitucionales.map((e) => ({
+    ...e,
+    idAno: e.idAno != null && Number(e.idAno) > 0 ? Number(e.idAno) : null,
+    nombreNivel: e.idAno ? anoMap.get(Number(e.idAno)) || 'Año Escolar' : 'Toda la institución',
+  }));
+  if (soloActivos) {
+    list = list.filter((e) => e.activo);
+  }
+  return list.sort((a, b) => a.horaEntrada.localeCompare(b.horaEntrada));
+}
+
+export async function createEntrada(data: {
+  nombre: string;
+  horaEntrada: string;
+  idAno?: number | null;
+  activo?: boolean;
+  notificarPush?: boolean;
+  descripcion?: string | null;
+}): Promise<EntradaInstitucional> {
+  return withWriteLock((db) => {
+    const cleanIdAno = data.idAno && Number(data.idAno) > 0 ? Number(data.idAno) : null;
+    if (cleanIdAno && !db.anosEscolares.some((a) => a.idAno === cleanIdAno)) {
+      throw new Error('El Año Escolar seleccionado no existe.');
+    }
+    const nueva: EntradaInstitucional = {
+      idEntrada: nextNumericId(db.entradasInstitucionales, (e) => e.idEntrada),
+      nombre: data.nombre.trim(),
+      horaEntrada: data.horaEntrada.trim().slice(0, 5),
+      idAno: cleanIdAno,
+      activo: data.activo !== undefined ? Boolean(data.activo) : true,
+      notificarPush: data.notificarPush !== undefined ? Boolean(data.notificarPush) : true,
+      descripcion: data.descripcion?.trim() || null,
+      ultimaNotificacionFecha: null,
+      ultimaNotificacionHora: null,
+      ultimaNotificacionAutoFecha: null,
+      ultimaNotificacionAutoHora: null,
+    };
+    db.entradasInstitucionales.push(nueva);
+    const anoName = cleanIdAno
+      ? db.anosEscolares.find((a) => a.idAno === cleanIdAno)?.nombreNivel || 'Año Escolar'
+      : 'Toda la institución';
+    return { ...nueva, nombreNivel: anoName };
+  });
+}
+
+export async function updateEntrada(
+  idEntrada: number,
+  data: Partial<EntradaInstitucional>
+): Promise<EntradaInstitucional> {
+  return withWriteLock((db) => {
+    const idx = db.entradasInstitucionales.findIndex((e) => e.idEntrada === Number(idEntrada));
+    if (idx === -1) throw new Error('Configuración de hora de entrada no encontrada.');
+    const curr = db.entradasInstitucionales[idx];
+    let nextIdAno = curr.idAno ?? null;
+    if (data.idAno !== undefined) {
+      nextIdAno = data.idAno && Number(data.idAno) > 0 ? Number(data.idAno) : null;
+      if (nextIdAno && !db.anosEscolares.some((a) => a.idAno === nextIdAno)) {
+        throw new Error('El Año Escolar seleccionado no existe.');
+      }
+    }
+    const updated: EntradaInstitucional = {
+      ...curr,
+      ...(data.nombre !== undefined ? { nombre: data.nombre.trim() } : {}),
+      ...(data.horaEntrada !== undefined ? { horaEntrada: data.horaEntrada.trim().slice(0, 5) } : {}),
+      idAno: nextIdAno,
+      ...(data.activo !== undefined ? { activo: Boolean(data.activo) } : {}),
+      ...(data.notificarPush !== undefined ? { notificarPush: Boolean(data.notificarPush) } : {}),
+      ...(data.descripcion !== undefined ? { descripcion: data.descripcion?.trim() || null } : {}),
+    };
+    db.entradasInstitucionales[idx] = updated;
+    const anoName = nextIdAno
+      ? db.anosEscolares.find((a) => a.idAno === nextIdAno)?.nombreNivel || 'Año Escolar'
+      : 'Toda la institución';
+    return { ...updated, nombreNivel: anoName };
+  });
+}
+
+export async function toggleEntrada(idEntrada: number): Promise<EntradaInstitucional> {
+  return withWriteLock((db) => {
+    const idx = db.entradasInstitucionales.findIndex((e) => e.idEntrada === Number(idEntrada));
+    if (idx === -1) throw new Error('Configuración de hora de entrada no encontrada.');
+    db.entradasInstitucionales[idx] = {
+      ...db.entradasInstitucionales[idx],
+      activo: !db.entradasInstitucionales[idx].activo,
+    };
+    const item = db.entradasInstitucionales[idx];
+    const anoName = item.idAno
+      ? db.anosEscolares.find((a) => a.idAno === item.idAno)?.nombreNivel || 'Año Escolar'
+      : 'Toda la institución';
+    return { ...item, nombreNivel: anoName };
+  });
+}
+
+export async function deleteEntrada(idEntrada: number): Promise<void> {
+  return withWriteLock((db) => {
+    db.entradasInstitucionales = db.entradasInstitucionales.filter(
+      (e) => e.idEntrada !== Number(idEntrada)
+    );
+  });
+}
+
+export async function markEntradaNotified(
+  idEntrada: number,
+  fechaYmd: string,
+  horaHhmm: string,
+  trigger: 'auto' | 'manual' = 'manual'
+): Promise<void> {
+  await withWriteLock((db) => {
+    const idx = db.entradasInstitucionales.findIndex((e) => e.idEntrada === Number(idEntrada));
+    if (idx !== -1) {
+      db.entradasInstitucionales[idx] = {
+        ...db.entradasInstitucionales[idx],
+        ultimaNotificacionFecha: fechaYmd,
+        ultimaNotificacionHora: horaHhmm,
+        ...(trigger === 'auto'
+          ? {
+              ultimaNotificacionAutoFecha: fechaYmd,
+              ultimaNotificacionAutoHora: horaHhmm,
+            }
+          : {}),
+      };
+    }
+  });
+}
+
+export async function tryClaimAutoEntradaNotification(
+  idEntrada: number,
+  fechaYmd: string,
+  horaHhmm: string
+): Promise<boolean> {
+  return withWriteLock((db) => {
+    const idx = db.entradasInstitucionales.findIndex((e) => e.idEntrada === Number(idEntrada));
+    if (idx === -1) return false;
+    const current = db.entradasInstitucionales[idx];
+    if (!current.activo || !current.notificarPush) return false;
+    if (current.ultimaNotificacionAutoFecha === fechaYmd) return false;
+    db.entradasInstitucionales[idx] = {
+      ...current,
+      ultimaNotificacionAutoFecha: fechaYmd,
+      ultimaNotificacionAutoHora: horaHhmm,
+    };
+    return true;
   });
 }
 
@@ -5467,6 +5660,22 @@ function detectHorarioConflictInDb(
     }
   }
 
+  const activeEntradas = db.entradasInstitucionales
+    .filter((e) => e.activo)
+    .sort((a, b) => a.horaEntrada.localeCompare(b.horaEntrada));
+  for (const entrada of activeEntradas) {
+    const entradaIdAno =
+      entrada.idAno != null && Number(entrada.idAno) > 0 ? Number(entrada.idAno) : null;
+    if (entradaIdAno && entradaIdAno !== Number(idAno)) continue;
+    if (timeToMinutes(horaInicio) < timeToMinutes(entrada.horaEntrada)) {
+      conflicts.push({
+        type: 'entrada',
+        message: `El bloque (${horaInicio} - ${horaFin}) inicia antes de la ${entrada.nombre} (${entrada.horaEntrada}).`,
+        details: { horarioExistente: `Entrada: ${entrada.horaEntrada}` },
+      });
+    }
+  }
+
   const activeSalidas = db.salidasInstitucionales
     .filter((s) => s.activo)
     .sort((a, b) => a.horaSalida.localeCompare(b.horaSalida));
@@ -5629,6 +5838,18 @@ export async function suggestConflictFreeSlots(data: {
   const targetMateria = Number(data.idMateria);
   const excludeId = data.idHorarioExcluir ? Number(data.idHorarioExcluir) : undefined;
 
+  const activeEntradas = db.entradasInstitucionales
+    .filter((e) => e.activo)
+    .filter((e) => {
+      const eAno = e.idAno != null && Number(e.idAno) > 0 ? Number(e.idAno) : null;
+      return eAno === null || eAno === targetAno;
+    });
+
+  const applicableEntradaMin =
+    activeEntradas.length > 0
+      ? Math.max(...activeEntradas.map((e) => timeToMinutes(e.horaEntrada)))
+      : null;
+
   const activeSalidas = db.salidasInstitucionales
     .filter((s) => s.activo)
     .filter((s) => {
@@ -5651,7 +5872,11 @@ export async function suggestConflictFreeSlots(data: {
     0
   );
 
-  const dayStartMin = Math.min(7 * 60, minExistingStart > 0 ? minExistingStart : 7 * 60);
+  const defaultDayStartMin = Math.min(7 * 60, minExistingStart > 0 ? minExistingStart : 7 * 60);
+  const dayStartMin =
+    applicableEntradaMin !== null && applicableEntradaMin > 0
+      ? applicableEntradaMin
+      : defaultDayStartMin;
   const rawDayEndMin =
     applicableSalidaMin !== null && applicableSalidaMin > dayStartMin
       ? applicableSalidaMin
@@ -5828,6 +6053,18 @@ export async function autoResolveHorarioConflicts(): Promise<AutoResolveResult> 
       .filter((r) => r.endMin > r.startMin)
       .sort((a, b) => a.startMin - b.startMin);
 
+    const activeEntradas = db.entradasInstitucionales
+      .filter((e) => e.activo)
+      .map((e) => ({
+        idAno: e.idAno ?? null,
+        entradaMin: timeToMinutes(e.horaEntrada),
+      }));
+    const globalEntradaCandidates = activeEntradas
+      .filter((e) => e.idAno === null)
+      .map((e) => e.entradaMin);
+    const globalEntradaMin =
+      globalEntradaCandidates.length > 0 ? Math.max(...globalEntradaCandidates) : 7 * 60;
+
     const activeSalidas = db.salidasInstitucionales
       .filter((s) => s.activo)
       .map((s) => ({
@@ -5841,16 +6078,17 @@ export async function autoResolveHorarioConflicts(): Promise<AutoResolveResult> 
       (max, h) => Math.max(max, timeToMinutes(h.horaFin)),
       12 * 60
     );
+    const startOfDayMin = globalEntradaMin > 0 && globalEntradaMin < 12 * 60 ? globalEntradaMin : 7 * 60;
     const endOfDayMin = Math.max(
-      12 * 60,
-      Math.min(globalSalidaMin > 7 * 60 ? globalSalidaMin : 13 * 60, Math.max(maxHorarioEnd, 12 * 60 + 30))
+      startOfDayMin + 45,
+      Math.min(globalSalidaMin > startOfDayMin ? globalSalidaMin : 13 * 60, Math.max(maxHorarioEnd, 12 * 60 + 30))
     );
 
     const minsToHHMM = (m: number) =>
       `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
 
     const BLOQUES: Array<{ inicio: string; fin: string; startMin: number; endMin: number }> = [];
-    let cursorMin = 7 * 60;
+    let cursorMin = startOfDayMin;
     while (cursorMin + 45 <= endOfDayMin && BLOQUES.length < 12) {
       const slotEnd = cursorMin + 45;
       const hitReceso = activeRecesos.find(
@@ -5922,7 +6160,16 @@ export async function autoResolveHorarioConflicts(): Promise<AutoResolveResult> 
     }));
 
     const slotTeacherCounts: Map<number, number>[] = Array.from({ length: totalSlots }, () => new Map());
+    const slotEntradaPenaltyByAno = new Map<string, number>();
     const slotSalidaPenaltyByAno = new Map<string, number>();
+
+    for (const e of activeEntradas) {
+      for (let bIdx = 0; bIdx < blocksPerDay; bIdx++) {
+        if (BLOQUES[bIdx].startMin < e.entradaMin) {
+          slotEntradaPenaltyByAno.set(`${e.idAno ?? 'all'}:${bIdx}`, 100);
+        }
+      }
+    }
 
     for (const s of activeSalidas) {
       for (let bIdx = 0; bIdx < blocksPerDay; bIdx++) {
@@ -5935,6 +6182,8 @@ export async function autoResolveHorarioConflicts(): Promise<AutoResolveResult> 
     const getSalidaPenaltyForBlock = (block: Block, sIdx: number): number => {
       const bIdx = sIdx % blocksPerDay;
       return (
+        (slotEntradaPenaltyByAno.get(`${block.idAno}:${bIdx}`) || 0) +
+        (slotEntradaPenaltyByAno.get(`all:${bIdx}`) || 0) +
         (slotSalidaPenaltyByAno.get(`${block.idAno}:${bIdx}`) || 0) +
         (slotSalidaPenaltyByAno.get(`all:${bIdx}`) || 0)
       );
@@ -6070,7 +6319,7 @@ export async function autoResolveHorarioConflicts(): Promise<AutoResolveResult> 
       finalConflicts: totalScore,
       message:
         totalScore === 0
-          ? 'Todos los choques y conflictos de horarios, secciones, docentes, recesos y salidas fueron resueltos con éxito (0 conflictos).'
+          ? 'Todos los choques y conflictos de horarios, secciones, docentes, entrada, recesos y salidas fueron resueltos con éxito (0 conflictos).'
           : `Se optimizó la malla horaria reduciendo los conflictos de ${initialConflicts} a ${totalScore}.`,
     };
   });
@@ -6191,9 +6440,10 @@ export async function getPortalRepresentanteData(
   const rep = await getRepresentanteById(idRepresentante);
   if (!rep) return null;
 
-  const [config, recesos, salidasAll, lapsos, misEstudiantes, allHorarios] = await Promise.all([
+  const [config, recesos, entradasAll, salidasAll, lapsos, misEstudiantes, allHorarios] = await Promise.all([
     getConfiguracion(),
     getRecesos(true),
+    getEntradas(true),
     getSalidas(true),
     getLapsos(),
     getEstudiantes({ idRepresentante }, false),
@@ -6206,6 +6456,7 @@ export async function getPortalRepresentanteData(
       .map((e) => e.idAnoActual)
       .filter((id): id is number => id != null)
   );
+  const entradas = entradasAll.filter((e) => !e.idAno || studentAnoIds.has(e.idAno));
   const salidas = salidasAll.filter((s) => !s.idAno || studentAnoIds.has(s.idAno));
 
   const asistenciasAll = await getAsistencia({ idRepresentante });
@@ -6252,6 +6503,7 @@ export async function getPortalRepresentanteData(
     lapsos,
     lapsoActivo,
     recesos,
+    entradas,
     salidas,
     notificaciones: inboxResult.notificaciones,
     notificacionesNoLeidas: inboxResult.unreadCount,
@@ -6302,6 +6554,8 @@ const ROUTINE_AUDIT_ACTIONS = new Set([
   'PUSH_PRUEBA_ENVIADA',
   'PUSH_SUSCRIPCION_REGISTRADA',
   'PUSH_SUSCRIPCION_ROTADA',
+  'PUSH_AUTO_ENTRADA_ENVIADO',
+  'PUSH_MANUAL_ENTRADA_ENVIADO',
   'PUSH_AUTO_RECESO_ENVIADO',
   'PUSH_MANUAL_RECESO_ENVIADO',
   'PUSH_AUTO_SALIDA_ENVIADO',
@@ -6546,6 +6800,7 @@ export async function getDatabaseStats() {
     asistencias: db.asistencia.length,
     resumenesAsistencia: db.resumenesAsistencia.length,
     horarios: db.horarios.length,
+    entradasInstitucionales: db.entradasInstitucionales.length,
     salidasInstitucionales: db.salidasInstitucionales.length,
     diasNoLaborables: db.diasNoLaborables.length,
     usuariosPersonal: db.users.length,
@@ -6849,6 +7104,7 @@ export async function createFullDatabaseBackup(authorInfo?: {
     const data = structuredClone({
       configuracionInstitucional: cleanConfiguracion,
       recesosInstitucionales: db.recesosInstitucionales,
+      entradasInstitucionales: db.entradasInstitucionales,
       salidasInstitucionales: db.salidasInstitucionales,
       lapsosEscolares: db.lapsosEscolares,
       diasNoLaborables: db.diasNoLaborables,
@@ -6878,6 +7134,7 @@ export async function createFullDatabaseBackup(authorInfo?: {
     const resumenConteos = {
       configuracion: data.configuracionInstitucional.length,
       recesos: data.recesosInstitucionales.length,
+      entradas: data.entradasInstitucionales.length,
       salidas: data.salidasInstitucionales.length,
       lapsosEscolares: data.lapsosEscolares.length,
       diasNoLaborables: data.diasNoLaborables.length,
@@ -7743,6 +8000,87 @@ export async function getPushDispatchPayloadForBatch(
   };
 }
 
+export async function getEntradasPushDispatchPayload(idEntrada: number) {
+  const db = await readDb();
+  const entradaRaw = db.entradasInstitucionales.find((e) => e.idEntrada === Number(idEntrada));
+  if (!entradaRaw) {
+    throw new Error('Configuración de hora de entrada no encontrada.');
+  }
+
+  const anoMap = new Map(db.anosEscolares.map((a) => [a.idAno, a.nombreNivel]));
+  const activeRepIds = new Set(
+    db.representantes.filter((r) => r.activo !== false).map((r) => r.idRepresentante)
+  );
+  const nombreNivel = entradaRaw.idAno
+    ? anoMap.get(Number(entradaRaw.idAno)) || 'Año Escolar'
+    : 'Toda la institución';
+
+  const entrada: EntradaInstitucional = {
+    ...entradaRaw,
+    idAno: entradaRaw.idAno != null && Number(entradaRaw.idAno) > 0 ? Number(entradaRaw.idAno) : null,
+    nombreNivel,
+  };
+
+  const matchingEstudiantes = db.estudiantes.filter(
+    (est) =>
+      est.estadoAcademico !== 'EGRESADO' &&
+      est.estadoAcademico !== 'RETIRADO' &&
+      est.idAnoActual != null &&
+      activeRepIds.has(est.idRepresentante) &&
+      (!entrada.idAno || est.idAnoActual === entrada.idAno)
+  );
+
+  const groupedByRep = new Map<
+    number,
+    {
+      idRepresentante: number;
+      estudiantes: Array<{ idEstudiante: number; nombre: string }>;
+    }
+  >();
+
+  for (const est of matchingEstudiantes) {
+    if (!est.idRepresentante) continue;
+    let bucket = groupedByRep.get(est.idRepresentante);
+    if (!bucket) {
+      bucket = { idRepresentante: est.idRepresentante, estudiantes: [] };
+      groupedByRep.set(est.idRepresentante, bucket);
+    }
+    bucket.estudiantes.push({
+      idEstudiante: est.idEstudiante,
+      nombre: `${est.nombres} ${est.apellidos}`.trim(),
+    });
+  }
+
+  const targets = Array.from(groupedByRep.values());
+  const repIds = new Set(targets.map((t) => t.idRepresentante));
+
+  const rawSubs = db.pushSubscriptions.filter((s) => s.activa && repIds.has(s.idRepresentante));
+  const subscriptions = Array.from(
+    new Map(
+      rawSubs.map((s) => [
+        `${s.idRepresentante}::${s.endpoint}`,
+        {
+          idRepresentante: s.idRepresentante,
+          endpoint: s.endpoint,
+          p256dh: s.p256dh,
+          auth: s.auth,
+        },
+      ])
+    ).values()
+  );
+
+  const identity = resolveInstitutionIdentityInDb(db);
+
+  return {
+    entrada,
+    institutionId: identity.institutionId,
+    institutionName: identity.institutionName,
+    nombreInstitucion: identity.institutionName,
+    targets,
+    subscriptions,
+  };
+}
+
 export async function getSalidasPushDispatchPayload(idSalida: number) {
   const db = await readDb();
   const salidaRaw = db.salidasInstitucionales.find((s) => s.idSalida === Number(idSalida));
@@ -8150,7 +8488,7 @@ export async function getMilestonePushTargets(): Promise<{
 function hasMilestoneDispatchInDb(
   db: DatabaseState,
   date: string,
-  tipo: 'receso' | 'salida',
+  tipo: 'entrada' | 'receso' | 'salida',
   trigger: 'auto' | 'manual',
   institution?: { institutionId?: string | null; institutionName?: string | null }
 ): boolean {
@@ -8184,7 +8522,7 @@ export async function recordMilestoneDispatch(
 
 export async function tryClaimAutoMilestoneDispatch(params: {
   date: string;
-  tipo: 'receso' | 'salida';
+  tipo: 'entrada' | 'receso' | 'salida';
   sentAt: string;
   targetReps: number;
   institutionId?: string | null;
@@ -8259,7 +8597,7 @@ export async function updateMilestoneDispatchResult(
 
 export async function hasMilestoneDispatchedToday(
   date: string,
-  tipo: 'receso' | 'salida',
+  tipo: 'entrada' | 'receso' | 'salida',
   trigger: 'auto' | 'manual',
   institution?: { institutionId?: string | null; institutionName?: string | null }
 ): Promise<boolean> {

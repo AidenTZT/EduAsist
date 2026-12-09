@@ -311,6 +311,7 @@ const TELEGRAM_BOT_TOKEN_REGEX = /^\d{4,20}:[A-Za-z0-9_-]{15,120}$/;
 const TELEGRAM_CHANNEL_ID_REGEX = /^(?:-?\d{5,20}|@[A-Za-z0-9_]{4,64})$/;
 
 export const telegramEventsPatchSchema = z.object({
+  entrada: z.boolean().optional(),
   asistenciaSeccion: z.boolean().optional(),
   horaLibre: z.boolean().optional(),
   receso: z.boolean().optional(),
@@ -486,6 +487,24 @@ export const salidaSchema = z.object({
 });
 
 export const updateSalidaSchema = salidaSchema.partial();
+
+export const entradaSchema = z.object({
+  nombre: z
+    .string()
+    .trim()
+    .min(2, 'El nombre de la hora de entrada es obligatorio')
+    .max(80, 'El nombre no puede exceder los 80 caracteres'),
+  horaEntrada: z.string().regex(TIME_24H_REGEX, 'Formato 24h HH:MM requerido para la hora de entrada'),
+  idAno: z.preprocess(
+    (v) => (v === '' || v === null || v === undefined || Number(v) === 0 ? null : Number(v)),
+    z.number().int().positive().nullable().optional()
+  ),
+  activo: z.boolean().optional(),
+  notificarPush: z.boolean().optional(),
+  descripcion: z.string().trim().max(250).optional().nullable(),
+});
+
+export const updateEntradaSchema = entradaSchema.partial();
 
 const normalizeLapsoInput = (raw: unknown): Record<string, unknown> => {
   if (!raw || typeof raw !== 'object') return {};
@@ -818,11 +837,24 @@ export const pushTestSchema = z
 
 export const updateHorariosConfigSchema = z
   .object({
+    horaEntrada: z
+      .string()
+      .regex(TIME_24H_REGEX, 'Formato 24h HH:MM requerido para hora de entrada')
+      .optional(),
     horaRecesoInicio: z.string().regex(TIME_24H_REGEX, 'Formato 24h HH:MM requerido para inicio de receso'),
     horaRecesoFin: z.string().regex(TIME_24H_REGEX, 'Formato 24h HH:MM requerido para fin de receso'),
     horaSalida: z.string().regex(TIME_24H_REGEX, 'Formato 24h HH:MM requerido para hora de salida'),
+    alertaEntradaActiva: z.boolean().optional(),
     alertaRecesoActiva: z.boolean(),
     alertaSalidaActiva: z.boolean(),
+  })
+  .refine((d) => !d.horaEntrada || d.horaEntrada < d.horaRecesoInicio, {
+    message: 'La hora de entrada debe ser anterior al inicio del receso.',
+    path: ['horaEntrada'],
+  })
+  .refine((d) => !d.horaEntrada || d.horaEntrada < d.horaSalida, {
+    message: 'La hora de entrada debe ser anterior a la hora oficial de salida.',
+    path: ['horaEntrada'],
   })
   .refine((d) => d.horaRecesoInicio < d.horaRecesoFin, {
     message: 'La hora de fin del receso debe ser posterior a la hora de inicio.',
@@ -834,7 +866,15 @@ export const updateHorariosConfigSchema = z
   });
 
 export const triggerMilestonePushSchema = z.object({
-  tipo: z.enum(['receso', 'salida']),
+  tipo: z.enum(['entrada', 'receso', 'salida']),
+  mensajePersonalizado: z
+    .string()
+    .trim()
+    .max(240, 'El mensaje personalizado no puede exceder 240 caracteres.')
+    .optional(),
+});
+
+export const entradaInstitucionalTriggerSchema = z.object({
   mensajePersonalizado: z
     .string()
     .trim()
@@ -1264,6 +1304,7 @@ export const restoreBackupSchema = z.object({
     .object({
       configuracionInstitucional: backupArrayField,
       recesosInstitucionales: backupArrayField.optional(),
+      entradasInstitucionales: backupArrayField.optional(),
       salidasInstitucionales: backupArrayField.optional(),
       lapsosEscolares: backupArrayField.optional(),
       diasNoLaborables: backupArrayField.optional(),

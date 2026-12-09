@@ -9,6 +9,7 @@ import {
   XCircle,
   AlertCircle,
   HelpCircle,
+  LogIn,
   LogOut,
   ChevronRight,
   Printer,
@@ -47,6 +48,7 @@ import type {
   EstadoAsistencia,
   Horario,
   RecesoInstitucional,
+  EntradaInstitucional,
   SalidaInstitucional,
   LoginResponse,
   LapsoEscolar,
@@ -1638,6 +1640,9 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
   };
 
   const recesos: RecesoInstitucional[] = portalData?.recesos || [];
+  const studentEntradas: EntradaInstitucional[] = (portalData?.entradas || [])
+    .filter((e) => e.activo !== false && (!e.idAno || e.idAno === currentStudent?.idAnoActual))
+    .sort((a, b) => a.horaEntrada.localeCompare(b.horaEntrada));
   const studentSalidas: SalidaInstitucional[] = (portalData?.salidas || [])
     .filter((s) => s.activo !== false && (!s.idAno || s.idAno === currentStudent?.idAnoActual))
     .sort((a, b) => a.horaSalida.localeCompare(b.horaSalida));
@@ -2468,7 +2473,7 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
                       {currentStudent.nombreNivel}
                       {currentStudent.nombreSeccion ? ` · Sección ${currentStudent.nombreSeccion}` : ''}
                     </span>
-                    <span className="hidden sm:inline"> · Asignaturas, docentes, recesos y salida</span>
+                    <span className="hidden sm:inline"> · Asignaturas, docentes, entrada, recesos y salida</span>
                   </p>
                 </div>
                 <span className="text-[11px] font-medium text-slate-500 dark:text-zinc-400 tabular-nums">
@@ -2476,8 +2481,22 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
                 </span>
               </div>
 
-              {(recesos.some((r) => r.activo !== false) || studentSalidas.length > 0) && (
+              {(studentEntradas.length > 0 || recesos.some((r) => r.activo !== false) || studentSalidas.length > 0) && (
                 <div className="px-3.5 py-1.5 sm:px-4 bg-slate-50/50 dark:bg-[#141416] border-b border-slate-200 dark:border-[#27272A] flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px]">
+                  {studentEntradas.map((ent) => (
+                    <div
+                      key={ent.idEntrada}
+                      className="inline-flex items-center gap-1.5 text-emerald-800 dark:text-emerald-300"
+                      title={ent.descripcion || ent.nombre}
+                    >
+                      <LogIn className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                      <span className="font-semibold">{ent.nombre}:</span>
+                      <span className="font-mono tabular-nums text-emerald-700 dark:text-emerald-400">
+                        {ent.horaEntrada.slice(0, 5)}
+                      </span>
+                    </div>
+                  ))}
+
                   {recesos
                     .filter((r) => r.activo !== false)
                     .map((rec) => (
@@ -2610,6 +2629,23 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
                           </div>
 
                           <div className="divide-y divide-slate-200/70 dark:divide-[#27272A]/80 sm:divide-y-0 sm:grid sm:grid-cols-2 sm:gap-2 sm:p-2.5">
+                            {dayClasses.length > 0 &&
+                              studentEntradas.map((ent) => (
+                                <div
+                                  key={`mob-parent-ent-${dia}-${ent.idEntrada}`}
+                                  className="sm:col-span-2 py-1 px-3 bg-emerald-50/85 dark:bg-emerald-950/30 text-emerald-800 dark:text-emerald-300 sm:rounded-lg sm:border sm:border-dashed sm:border-emerald-300/80 sm:dark:border-emerald-800/70 text-[11px] font-semibold flex items-center justify-between gap-2"
+                                  title={ent.descripcion || ent.nombre}
+                                >
+                                  <div className="flex items-center gap-1.5 min-w-0">
+                                    <LogIn className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                                    <span className="truncate">{ent.nombre}</span>
+                                  </div>
+                                  <span className="font-mono tabular-nums text-emerald-700 dark:text-emerald-400 shrink-0">
+                                    {ent.horaEntrada.slice(0, 5)}
+                                  </span>
+                                </div>
+                              ))}
+
                             {dayClasses.length === 0 ? (
                               <p className="sm:col-span-2 text-xs text-slate-500 dark:text-zinc-400 text-center py-6">
                                 Sin clases programadas para este día
@@ -2780,6 +2816,23 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
                           </div>
 
                           <div className="p-1.5 lg:p-2 space-y-1.5 flex-1">
+                            {dayClasses.length > 0 &&
+                              studentEntradas.map((ent) => (
+                                <div
+                                  key={`parent-ent-${dia}-${ent.idEntrada}`}
+                                  className="py-1 px-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/35 text-emerald-900 dark:text-emerald-200 border border-dashed border-emerald-300 dark:border-emerald-800/70 text-[10px] font-semibold flex items-center justify-between gap-1"
+                                  title={`${ent.nombre} (${ent.horaEntrada.slice(0, 5)})`}
+                                >
+                                  <span className="flex items-center gap-1 min-w-0">
+                                    <LogIn className="w-3 h-3 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                                    <span className="truncate">{ent.nombre}</span>
+                                  </span>
+                                  <span className="font-mono text-[9px] lg:text-[10px] tabular-nums text-emerald-700 dark:text-emerald-400 shrink-0">
+                                    {ent.horaEntrada.slice(0, 5)}
+                                  </span>
+                                </div>
+                              ))}
+
                             {dayClasses.length === 0 ? (
                               <p className="text-[11px] text-slate-500 dark:text-zinc-400 text-center py-5">
                                 Sin clases
@@ -3185,7 +3238,7 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
                           : 'Aún no hay notificaciones registradas'}
                       </p>
                       <p className="text-xs mt-1">
-                        Aquí aparecerán los registros de asistencia, justificaciones, horas libres, recesos y horas de salida.
+                        Aquí aparecerán los registros de asistencia, justificaciones, horas libres, entradas, recesos y horas de salida.
                       </p>
                     </div>
                   );
@@ -3196,7 +3249,11 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
                     'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-400 border-emerald-200 dark:border-emerald-800';
                   let IconComp = CheckCircle2;
 
-                  if (notif.tipo === 'hora_libre') {
+                  if (notif.tipo === 'entrada') {
+                    iconBox =
+                      'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-400 border-emerald-200 dark:border-emerald-800';
+                    IconComp = LogIn;
+                  } else if (notif.tipo === 'hora_libre') {
                     iconBox =
                       'bg-amber-50 dark:bg-amber-950/50 text-amber-600 dark:text-amber-400 border-amber-200 dark:border-amber-800';
                     IconComp = AlertTriangle;

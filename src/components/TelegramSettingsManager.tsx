@@ -34,6 +34,7 @@ interface TelegramSettingsManagerProps {
 }
 
 const DEFAULT_EVENTS: TelegramEventSwitches = {
+  entrada: true,
   asistenciaSeccion: true,
   horaLibre: true,
   receso: true,
@@ -46,6 +47,11 @@ const EVENT_DEFINITIONS: Array<{
   label: string;
   description: string;
 }> = [
+  {
+    key: 'entrada',
+    label: 'Hora de Entrada institucional',
+    description: 'Anuncia el inicio de la jornada escolar según la hora oficial de entrada.',
+  },
   {
     key: 'asistenciaSeccion',
     label: 'Pase de asistencia por sección',
@@ -128,6 +134,7 @@ export const TelegramSettingsManager: React.FC<TelegramSettingsManagerProps> = (
       setEnabledInput(Boolean(next.enabled));
       setChannelIdInput(next.channelId || '');
       setEventsInput({
+        entrada: next.events?.entrada !== false,
         asistenciaSeccion: next.events?.asistenciaSeccion !== false,
         horaLibre: next.events?.horaLibre !== false,
         receso: next.events?.receso !== false,

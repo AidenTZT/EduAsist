@@ -14,6 +14,7 @@ import type {
   Horario,
   ConfiguracionInstitucional,
   RecesoInstitucional,
+  EntradaInstitucional,
   SalidaInstitucional,
   ConflictoHorarioResult,
   AutoResolveResult,
@@ -42,6 +43,7 @@ import type {
   EstadoBackupLog,
   HoraLibreNotificationResult,
   TelegramEventSwitches,
+  TelegramAnnouncementSummary,
   TelegramLastStatus,
   TelegramAvailableInstitution,
 } from '../types.ts';
@@ -398,9 +400,11 @@ export async function updateConfiguracion(
 }
 
 export async function updateHorariosConfiguracion(data: {
+  horaEntrada?: string;
   horaRecesoInicio: string;
   horaRecesoFin: string;
   horaSalida: string;
+  alertaEntradaActiva?: boolean;
   alertaRecesoActiva: boolean;
   alertaSalidaActiva: boolean;
 }): Promise<InstitutionalConfigSummary> {
@@ -443,6 +447,56 @@ export async function toggleReceso(idReceso: number): Promise<RecesoInstituciona
 
 export async function deleteReceso(idReceso: number): Promise<void> {
   await apiFetch(`/recesos/${idReceso}`, { method: 'DELETE' });
+}
+
+export async function fetchEntradas(soloActivos: boolean = false): Promise<EntradaInstitucional[]> {
+  return apiFetch(`/entradas${buildQuery({ soloActivos: soloActivos ? 'true' : undefined })}`);
+}
+
+export async function createEntrada(data: {
+  nombre: string;
+  horaEntrada: string;
+  idAno?: number | null;
+  activo?: boolean;
+  notificarPush?: boolean;
+  descripcion?: string;
+}): Promise<EntradaInstitucional> {
+  return apiFetch('/entradas', {
+    method: 'POST',
+    body: JSON.stringify(data),
+  });
+}
+
+export async function updateEntrada(
+  idEntrada: number,
+  data: Partial<EntradaInstitucional>
+): Promise<EntradaInstitucional> {
+  return apiFetch(`/entradas/${idEntrada}`, {
+    method: 'PUT',
+    body: JSON.stringify(data),
+  });
+}
+
+export async function toggleEntrada(idEntrada: number): Promise<EntradaInstitucional> {
+  return apiFetch(`/entradas/${idEntrada}/toggle`, { method: 'PATCH' });
+}
+
+export async function deleteEntrada(idEntrada: number): Promise<void> {
+  await apiFetch(`/entradas/${idEntrada}`, { method: 'DELETE' });
+}
+
+export async function notifyEntradaPush(idEntrada: number): Promise<{
+  success: boolean;
+  queued?: boolean;
+  sent: number;
+  failed: number;
+  totalDispositivos: number;
+  totalRepresentantes: number;
+  expiredRemoved: number;
+  entrada: EntradaInstitucional;
+  mensaje: string;
+}> {
+  return apiFetch(`/entradas/${idEntrada}/notificar`, { method: 'POST' });
 }
 
 export async function fetchSalidas(soloActivos: boolean = false): Promise<SalidaInstitucional[]> {
@@ -1272,13 +1326,10 @@ export async function fetchMilestonePushStatus(): Promise<MilestonePushStatusRes
   return apiFetch('/push/milestones/status');
 }
 
-export async function triggerMilestonePush(data: {
-  tipo: 'receso' | 'salida';
-  mensajePersonalizado?: string;
-}): Promise<{
+export interface MilestonePushTriggerResponse {
   success: boolean;
   queued?: boolean;
-  tipo: 'receso' | 'salida';
+  tipo: 'entrada' | 'receso' | 'salida';
   trigger: 'auto' | 'manual';
   date: string;
   sentAt: string;
@@ -1286,12 +1337,29 @@ export async function triggerMilestonePush(data: {
   failed: number;
   targetRepresentantes: number;
   targetDevices: number;
+  eligibleRepresentantes?: number;
+  inboxCreated?: number;
   expiredRemoved: number;
+  telegram?: TelegramAnnouncementSummary;
   message: string;
-}> {
+}
+
+export async function triggerMilestonePush(data: {
+  tipo: 'entrada' | 'receso' | 'salida';
+  mensajePersonalizado?: string;
+}): Promise<MilestonePushTriggerResponse> {
   return apiFetch('/push/milestones/trigger', {
     method: 'POST',
     body: JSON.stringify(data),
+  });
+}
+
+export async function triggerEntradaInstitucional(data?: {
+  mensajePersonalizado?: string;
+}): Promise<MilestonePushTriggerResponse> {
+  return apiFetch('/entrada-institucional/disparar', {
+    method: 'POST',
+    body: JSON.stringify(data || {}),
   });
 }
 

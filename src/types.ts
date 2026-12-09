@@ -37,20 +37,31 @@ export interface InstitutionalConfigSummary {
   nombreInstitucion: string;
   codigoPlantel?: string;
   institutionId?: string;
+  horaEntrada?: string;
   horaRecesoInicio: string;
   horaRecesoFin: string;
   horaSalida: string;
+  alertaEntradaActiva?: boolean;
   alertaRecesoActiva: boolean;
   alertaSalidaActiva: boolean;
   raw?: ConfiguracionInstitucional[];
 }
 
 export interface TelegramEventSwitches {
+  entrada: boolean;
   asistenciaSeccion: boolean;
   horaLibre: boolean;
   receso: boolean;
   salida: boolean;
   diasFeriados: boolean;
+}
+
+export interface TelegramAnnouncementSummary {
+  ok: boolean;
+  skipped?: boolean;
+  reason?: string;
+  statusCode?: number;
+  error?: string;
 }
 
 export type TelegramLastStatus = 'ok' | 'error' | 'disabled';
@@ -73,9 +84,11 @@ export interface TelegramAvailableInstitution {
   source: 'plantel' | 'respaldo' | 'predeterminado';
 }
 
+export type MilestoneTipo = 'entrada' | 'receso' | 'salida';
+
 export interface MilestoneDispatchRecord {
   date: string;
-  tipo: 'receso' | 'salida';
+  tipo: MilestoneTipo;
   sentAt: string;
   sent: number;
   failed: number;
@@ -107,6 +120,21 @@ export interface SalidaInstitucional {
   idSalida: number;
   nombre: string;
   horaSalida: string;
+  idAno?: number | null;
+  nombreNivel?: string | null;
+  activo: boolean;
+  notificarPush: boolean;
+  descripcion?: string | null;
+  ultimaNotificacionFecha?: string | null;
+  ultimaNotificacionHora?: string | null;
+  ultimaNotificacionAutoFecha?: string | null;
+  ultimaNotificacionAutoHora?: string | null;
+}
+
+export interface EntradaInstitucional {
+  idEntrada: number;
+  nombre: string;
+  horaEntrada: string;
   idAno?: number | null;
   nombreNivel?: string | null;
   activo: boolean;
@@ -232,7 +260,7 @@ export interface Horario {
 }
 
 export interface ConflictoHorarioItem {
-  type: 'docente' | 'aula' | 'seccion' | 'receso' | 'salida';
+  type: 'docente' | 'aula' | 'seccion' | 'receso' | 'entrada' | 'salida';
   message: string;
   details?: {
     profesor?: string;
@@ -373,6 +401,7 @@ export interface RegistroAsistencia {
 }
 
 export type TipoNotificacionRepresentante =
+  | 'entrada'
   | 'asistencia'
   | 'justificacion'
   | 'receso'
@@ -396,6 +425,8 @@ export interface NotificacionRepresentante {
     idMateria?: number;
     nombreMateria?: string;
     estado?: EstadoAsistencia;
+    idEntrada?: number;
+    nombreEntrada?: string;
     idSalida?: number;
     nombreSalida?: string;
     alcance?: string;
@@ -441,6 +472,7 @@ export interface PortalRepresentanteData {
   lapsos?: LapsoEscolar[];
   lapsoActivo?: LapsoEscolar | null;
   recesos: RecesoInstitucional[];
+  entradas?: EntradaInstitucional[];
   salidas?: SalidaInstitucional[];
   notificaciones?: NotificacionRepresentante[];
   notificacionesNoLeidas?: number;

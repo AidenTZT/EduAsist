@@ -1105,6 +1105,144 @@ export function buildDepartureNotificationDetails(params: {
   };
 }
 
+export interface DirectEntradaPushDispatchParams {
+  idEntrada: number;
+  nombreEntrada: string;
+  horaEntrada: string;
+  alcanceNombre: string;
+  nombreInstitucion?: string;
+  fecha: string;
+  motivo?: 'auto' | 'manual';
+  targets: Array<{
+    idRepresentante: number;
+    estudiantes: Array<{ idEstudiante: number; nombre: string }>;
+  }>;
+  subscriptions: Array<{
+    idRepresentante: number;
+    endpoint: string;
+    p256dh: string;
+    auth: string;
+  }>;
+  author?: PushAuditAuthor;
+}
+
+export function buildEntradaNotificationDetails(params: {
+  nombreEntrada: string;
+  horaEntrada: string;
+  alcanceNombre: string;
+  nombreInstitucion?: string;
+  studentNames: string[];
+}): { title: string; body: string } {
+  const horaFormateada = params.horaEntrada ? formatSchoolWallTime12h(params.horaEntrada) : '';
+  const studentNamesText = formatStudentListForNotification(params.studentNames);
+  const scopeSuffix =
+    params.alcanceNombre && params.alcanceNombre !== 'Toda la institución'
+      ? ` (${params.alcanceNombre})`
+      : '';
+  return {
+    title: `Hora de Entrada Escolar • ${params.nombreEntrada}${scopeSuffix}`,
+    body: `Ha iniciado la jornada escolar de ${studentNamesText}${horaFormateada ? ` (${horaFormateada})` : ''}. Hora oficial de entrada en ${
+      params.nombreInstitucion || 'la institución'
+    }.`,
+  };
+}
+
+export async function dispatchEntradaPushNotificationsDirect(
+  params: DirectEntradaPushDispatchParams
+): Promise<ResilientPushDispatchResult> {
+  if (!params.targets?.length || !params.subscriptions?.length) {
+    return {
+      sent: 0,
+      failed: 0,
+      expiredEndpoints: [],
+      metrics: emptyPushMetrics(),
+    };
+  }
+
+  const subsByRep = new Map<number, typeof params.subscriptions>();
+  for (const sub of params.subscriptions) {
+    if (!sub.endpoint || !sub.p256dh || !sub.auth) continue;
+    let bucket = subsByRep.get(sub.idRepresentante);
+    if (!bucket) {
+      bucket = [];
+      subsByRep.set(sub.idRepresentante, bucket);
+    }
+    bucket.push(sub);
+  }
+
+  const horaCorta = params.horaEntrada ? params.horaEntrada.slice(0, 5) : '';
+  const horaCaracas = formatSchoolWallTime12h(horaCorta);
+  const nowMs = Date.now();
+  const sentAt = new Date(nowMs).toISOString();
+  const tasks: ResilientPushTask[] = [];
+
+  for (const target of params.targets) {
+    const matchingSubs = subsByRep.get(target.idRepresentante);
+    if (!matchingSubs?.length) continue;
+
+    const { title, body } = buildEntradaNotificationDetails({
+      nombreEntrada: params.nombreEntrada,
+      horaEntrada: params.horaEntrada,
+      alcanceNombre: params.alcanceNombre,
+      nombreInstitucion: params.nombreInstitucion,
+      studentNames: target.estudiantes.map((e) => e.nombre),
+    });
+
+    const payload = JSON.stringify({
+      title,
+      body,
+      icon: '/pwa-192x192.png',
+      badge: '/pwa-192x192.png',
+      tag: `entrada-${params.idEntrada}-${target.idRepresentante}-${params.fecha}`,
+      renotify: true,
+      requireInteraction: false,
+      timestamp: nowMs,
+      data: {
+        url: '/#portal-representante',
+        tipo: 'entrada',
+        idRepresentante: target.idRepresentante,
+        idEntrada: params.idEntrada,
+        horaEntrada: horaCorta,
+        horaCaracas,
+        fecha: params.fecha,
+        fechaCaracas: formatDateEs(params.fecha),
+        motivo: params.motivo || 'auto',
+        sentAt,
+        timezone: SCHOOL_TIMEZONE,
+      },
+    });
+
+    for (const sub of matchingSubs) {
+      tasks.push({
+        endpoint: sub.endpoint,
+        subscription: {
+          endpoint: sub.endpoint,
+          keys: {
+            p256dh: sub.p256dh,
+            auth: sub.auth,
+          },
+        },
+        payload,
+        TTL: 43200, // 12 horas para avisos de entrada
+        urgency: 'high',
+      });
+    }
+  }
+
+  return dispatchPushTasksResilient(tasks, {
+    context: `entrada_horaria_${params.motivo || 'auto'}`,
+    author: params.author,
+    auditMeta: {
+      idEntrada: params.idEntrada,
+      nombreEntrada: params.nombreEntrada,
+      horaEntrada: params.horaEntrada,
+      alcance: params.alcanceNombre,
+      fecha: params.fecha,
+      motivo: params.motivo || 'auto',
+    },
+  });
+}
+
 export async function dispatchDeparturePushNotificationsDirect(
   params: DirectSalidaPushDispatchParams
 ): Promise<ResilientPushDispatchResult> {
@@ -1342,8 +1480,9 @@ export async function dispatchHoraLibrePushNotificationsDirect(
 }
 
 export interface MilestonePushDispatchParams {
-  tipo: 'receso' | 'salida';
+  tipo: 'entrada' | 'receso' | 'salida';
   nombreInstitucion?: string;
+  horaEntrada?: string;
   horaRecesoInicio: string;
   horaRecesoFin: string;
   horaSalida: string;
@@ -1359,33 +1498,49 @@ export interface MilestonePushDispatchParams {
 }
 
 export function buildMilestoneNotificationDetails(params: {
-  tipo: 'receso' | 'salida';
+  tipo: 'entrada' | 'receso' | 'salida';
   nombreInstitucion?: string;
+  horaEntrada?: string;
   horaRecesoInicio: string;
   horaRecesoFin: string;
   horaSalida: string;
   mensajePersonalizado?: string;
-}): { title: string; body: string; recInicio: string; recFin: string; salidaHora: string } {
+}): {
+  title: string;
+  body: string;
+  entradaHora: string;
+  recInicio: string;
+  recFin: string;
+  salidaHora: string;
+} {
   const institucion = params.nombreInstitucion?.trim() || 'la institución';
+  const entradaHora = (params.horaEntrada || '07:00').slice(0, 5);
   const recInicio = (params.horaRecesoInicio || '09:15').slice(0, 5);
   const recFin = (params.horaRecesoFin || '09:45').slice(0, 5);
   const salidaHora = (params.horaSalida || '13:00').slice(0, 5);
+  const entradaHoraVe = formatSchoolWallTime12h(entradaHora);
   const recInicioVe = formatSchoolWallTime12h(recInicio);
   const recFinVe = formatSchoolWallTime12h(recFin);
   const salidaHoraVe = formatSchoolWallTime12h(salidaHora);
   const customMsg = params.mensajePersonalizado?.trim();
 
+  const isEntrada = params.tipo === 'entrada';
   const isReceso = params.tipo === 'receso';
-  const title = isReceso
+  const title = isEntrada
+    ? `Hora de Entrada Escolar • ${institucion}`
+    : isReceso
     ? `Receso Escolar • ${institucion}`
     : `Hora de Salida Escolar • ${institucion}`;
-  const defaultBody = isReceso
+  const defaultBody = isEntrada
+    ? `Ha iniciado la jornada escolar (${entradaHoraVe}) en ${institucion}. Los estudiantes se encuentran en hora de entrada.`
+    : isReceso
     ? `Inicia el receso escolar (${recInicioVe} - ${recFinVe}) en ${institucion}.`
     : `Ha culminado la jornada escolar (${salidaHoraVe}) en ${institucion}. Los estudiantes se encuentran en hora de salida.`;
 
   return {
     title,
     body: customMsg || defaultBody,
+    entradaHora,
     recInicio,
     recFin,
     salidaHora,
@@ -1410,14 +1565,14 @@ export async function dispatchMilestonePushNotifications(
   // Deduplicar por endpoint para evitar envíos duplicados al mismo dispositivo
   const uniqueSubs = Array.from(new Map(validSubs.map((s) => [s.endpoint, s])).values());
 
-  const { title, body, recInicio, recFin, salidaHora } =
+  const { title, body, entradaHora, recInicio, recFin, salidaHora } =
     buildMilestoneNotificationDetails(params);
 
   const nowMs = Date.now();
   const sentAt = new Date(nowMs).toISOString();
   const fechaCaracas = formatDateEs(getLocalTodayDateString());
   const horaCaracas = formatSchoolWallTime12h(
-    params.tipo === 'receso' ? recInicio : salidaHora
+    params.tipo === 'entrada' ? entradaHora : params.tipo === 'receso' ? recInicio : salidaHora
   );
 
   const payload = JSON.stringify({
@@ -1432,6 +1587,7 @@ export async function dispatchMilestonePushNotifications(
     data: {
       url: '/#portal-representante',
       tipo: params.tipo,
+      horaEntrada: entradaHora,
       horaRecesoInicio: recInicio,
       horaRecesoFin: recFin,
       horaSalida: salidaHora,
@@ -1442,7 +1598,7 @@ export async function dispatchMilestonePushNotifications(
     },
   });
 
-  const ttlSeconds = params.tipo === 'salida' ? 43200 : 1800;
+  const ttlSeconds = params.tipo === 'receso' ? 1800 : 43200;
 
   const tasks: ResilientPushTask[] = uniqueSubs.map((sub) => ({
     endpoint: sub.endpoint,

@@ -631,17 +631,23 @@ export async function announceHoraLibreToTelegram(params: {
 }
 
 export async function announceMilestoneToTelegram(params: {
-  tipo: 'receso' | 'salida';
+  tipo: 'entrada' | 'receso' | 'salida';
   trigger: 'auto' | 'manual';
   institutionId?: string | null;
   institutionName?: string | null;
   nombreInstitucion?: string;
+  horaEntrada?: string;
   horaRecesoInicio: string;
   horaRecesoFin: string;
   horaSalida: string;
   mensajePersonalizado?: string;
 }): Promise<TelegramAnnouncementResult> {
-  const eventType: TelegramEventType = params.tipo === 'receso' ? 'receso' : 'salida';
+  const eventType: TelegramEventType =
+    params.tipo === 'entrada'
+      ? 'entrada'
+      : params.tipo === 'receso'
+      ? 'receso'
+      : 'salida';
   const gate = await canBroadcastTelegramNow(eventType);
   if (gate.skip) return gate.skip;
 
@@ -649,16 +655,24 @@ export async function announceMilestoneToTelegram(params: {
     gate.currentPlantelName,
     params.institutionName ?? params.nombreInstitucion
   );
+  const isEntrada = params.tipo === 'entrada';
   const isReceso = params.tipo === 'receso';
   const fechaVe = formatDateEs(getLocalTodayDateString());
   const horaActualVe = formatSchoolWallTime12h(getLocalNowTimeHHMM());
+  const entradaHoraVe = formatSchoolWallTime12h(params.horaEntrada || '07:00');
   const recInicioVe = formatSchoolWallTime12h(params.horaRecesoInicio || '09:15');
   const recFinVe = formatSchoolWallTime12h(params.horaRecesoFin || '09:45');
   const salidaHoraVe = formatSchoolWallTime12h(params.horaSalida || '13:00');
   const modoLabel = params.trigger === 'auto' ? 'Automático' : 'Manual';
 
-  const header = isReceso ? '☕ INICIO DE RECESO ESCOLAR' : '🚪 HORA DE SALIDA INSTITUCIONAL';
-  const detalleHorario = isReceso
+  const header = isEntrada
+    ? '🏫 HORA DE ENTRADA INSTITUCIONAL'
+    : isReceso
+    ? '☕ INICIO DE RECESO ESCOLAR'
+    : '🚪 HORA DE SALIDA INSTITUCIONAL';
+  const detalleHorario = isEntrada
+    ? `Hora oficial de entrada: ${entradaHoraVe}`
+    : isReceso
     ? `Horario de receso: ${recInicioVe} - ${recFinVe}`
     : `Hora oficial de salida: ${salidaHoraVe}`;
 
@@ -673,6 +687,40 @@ export async function announceMilestoneToTelegram(params: {
   ];
 
   return sendTelegramChannelAnnouncement(lines.join('\n'), { eventType });
+}
+
+export async function announceEntradaRuleToTelegram(params: {
+  institutionId?: string | null;
+  institutionName?: string | null;
+  nombreInstitucion?: string;
+  nombreEntrada: string;
+  horaEntrada: string;
+  alcanceNombre: string;
+  fecha: string;
+  motivo: 'auto' | 'manual';
+}): Promise<TelegramAnnouncementResult> {
+  const gate = await canBroadcastTelegramNow('entrada');
+  if (gate.skip) return gate.skip;
+
+  const institucion = resolveHeaderInstitutionName(
+    gate.currentPlantelName,
+    params.institutionName ?? params.nombreInstitucion
+  );
+  const horaEntradaVe = formatSchoolWallTime12h(params.horaEntrada);
+  const horaActualVe = formatSchoolWallTime12h(getLocalNowTimeHHMM());
+  const fechaVe = formatDateEs(params.fecha || getLocalTodayDateString());
+  const modoLabel = params.motivo === 'auto' ? 'Automático' : 'Manual';
+
+  const lines = [
+    `🏫 HORA DE ENTRADA ESCOLAR`,
+    `🏫 ${institucion}`,
+    `🏷️ Horario: ${params.nombreEntrada}`,
+    `🎯 Alcance: ${params.alcanceNombre || 'Toda la institución'}`,
+    `🕒 Hora programada: ${horaEntradaVe}`,
+    `📅 Fecha: ${fechaVe} • Emitido: ${horaActualVe} (${modoLabel} • ${SCHOOL_TIMEZONE})`,
+  ];
+
+  return sendTelegramChannelAnnouncement(lines.join('\n'), { eventType: 'entrada' });
 }
 
 export async function announceSalidaRuleToTelegram(params: {

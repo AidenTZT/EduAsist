@@ -1,15 +1,19 @@
 import * as db from './localDb.ts';
 import {
   dispatchMilestonePushNotifications,
+  dispatchEntradaPushNotificationsDirect,
   dispatchDeparturePushNotificationsDirect,
   buildMilestoneNotificationDetails,
+  buildEntradaNotificationDetails,
   buildDepartureNotificationDetails,
   runBoundedPushDispatch,
   type PushAuditAuthor,
 } from './pushService.ts';
 import {
   announceMilestoneToTelegram,
+  announceEntradaRuleToTelegram,
   announceSalidaRuleToTelegram,
+  type TelegramAnnouncementResult,
 } from './telegramChannelService.ts';
 
 const DEFAULT_SCHOOL_TIMEZONE = process.env.SCHOOL_TIMEZONE || 'America/Caracas';
@@ -110,7 +114,7 @@ function buildInstitutionScopeKey(
 }
 
 export async function triggerMilestonePush(
-  tipo: 'receso' | 'salida',
+  tipo: 'entrada' | 'receso' | 'salida',
   options: {
     trigger: 'auto' | 'manual';
     mensajePersonalizado?: string;
@@ -124,7 +128,7 @@ export async function triggerMilestonePush(
   }
 ): Promise<{
   success: boolean;
-  tipo: 'receso' | 'salida';
+  tipo: 'entrada' | 'receso' | 'salida';
   trigger: 'auto' | 'manual';
   date: string;
   sentAt: string;
@@ -132,8 +136,11 @@ export async function triggerMilestonePush(
   failed: number;
   targetRepresentantes: number;
   targetDevices: number;
+  eligibleRepresentantes: number;
+  inboxCreated: number;
   expiredRemoved: number;
   duracionMs: number;
+  telegram: TelegramAnnouncementResult;
   message: string;
 }> {
   const activeLapso = await db.getActiveLapso();
@@ -169,25 +176,30 @@ export async function triggerMilestonePush(
         failed: 0,
         targetRepresentantes: targets.targetRepresentantes,
         targetDevices: targets.targetDevices,
+        eligibleRepresentantes: targets.eligibleRepresentanteIds.length,
+        inboxCreated: 0,
         expiredRemoved: 0,
         duracionMs: 0,
+        telegram: { ok: false, skipped: true, reason: 'ALREADY_DISPATCHED_TODAY' },
         message: 'Hito diario ya despachado hoy para esta institución.',
       };
     }
   }
 
   // Registrar en la bandeja persistente de todos los representantes elegibles (tengan o no push activo)
+  let inboxCreated = 0;
   if (targets.eligibleRepresentanteIds.length > 0) {
     try {
       const details = buildMilestoneNotificationDetails({
         tipo,
         nombreInstitucion: config.nombreInstitucion,
+        horaEntrada: config.horaEntrada,
         horaRecesoInicio: config.horaRecesoInicio,
         horaRecesoFin: config.horaRecesoFin,
         horaSalida: config.horaSalida,
         mensajePersonalizado: options.mensajePersonalizado,
       });
-      await db.createNotificacionesRepresentanteBatch(
+      const created = await db.createNotificacionesRepresentanteBatch(
         targets.eligibleRepresentanteIds.map((repId) => ({
           idRepresentante: repId,
           tipo,
@@ -197,6 +209,7 @@ export async function triggerMilestonePush(
           horaEvento: clock.timeHHMM,
         }))
       );
+      inboxCreated = created.length;
     } catch (inboxErr) {
       console.warn('[ScheduleNotifier] Error guardando hito en bandeja de notificaciones:', inboxErr);
     }
@@ -212,6 +225,7 @@ export async function triggerMilestonePush(
     const dispatchRes = await dispatchMilestonePushNotifications({
       tipo,
       nombreInstitucion: config.nombreInstitucion,
+      horaEntrada: config.horaEntrada,
       horaRecesoInicio: config.horaRecesoInicio,
       horaRecesoFin: config.horaRecesoFin,
       horaSalida: config.horaSalida,
@@ -245,7 +259,11 @@ export async function triggerMilestonePush(
       emailOCedula: options.author?.emailOCedula ?? 'sistema@eduasist.edu',
       rol: options.author?.rol ?? 'sistema',
       accion:
-        tipo === 'receso'
+        tipo === 'entrada'
+          ? options.trigger === 'auto'
+            ? 'PUSH_AUTO_ENTRADA_ENVIADO'
+            : 'PUSH_MANUAL_ENTRADA_ENVIADO'
+          : tipo === 'receso'
           ? options.trigger === 'auto'
             ? 'PUSH_AUTO_RECESO_ENVIADO'
             : 'PUSH_MANUAL_RECESO_ENVIADO'
@@ -261,7 +279,14 @@ export async function triggerMilestonePush(
         trigger: options.trigger,
         institutionId: institutionId || null,
         institutionName,
-        horaConfigurada: tipo === 'receso' ? config.horaRecesoInicio : config.horaSalida,
+        horaConfigurada:
+          tipo === 'entrada'
+            ? config.horaEntrada || '07:00'
+            : tipo === 'receso'
+            ? config.horaRecesoInicio
+            : config.horaSalida,
+        eligibleRepresentantes: targets.eligibleRepresentanteIds.length,
+        inboxCreated,
         targetRepresentantes: targets.targetRepresentantes,
         totalObjetivos: targets.targetDevices,
         enviadosExitosos: sent,
@@ -273,28 +298,47 @@ export async function triggerMilestonePush(
   );
 
   // Difusión pública opcional en canal único de Telegram (sin PII, fuera de write lock)
-  void announceMilestoneToTelegram({
+  const telegram = await announceMilestoneToTelegram({
     tipo,
     trigger: options.trigger,
     institutionId,
     institutionName,
     nombreInstitucion: config.nombreInstitucion,
+    horaEntrada: config.horaEntrada,
     horaRecesoInicio: config.horaRecesoInicio,
     horaRecesoFin: config.horaRecesoFin,
     horaSalida: config.horaSalida,
     mensajePersonalizado: options.mensajePersonalizado,
-  });
+  }).catch((err: any): TelegramAnnouncementResult => ({
+    ok: false,
+    error: err?.message || 'Error inesperado comunicando con Telegram.',
+  }));
 
-  const label = tipo === 'receso' ? 'Aviso de Receso' : 'Aviso de Salida';
-  const message =
+  const label =
+    tipo === 'entrada'
+      ? 'Aviso de Entrada'
+      : tipo === 'receso'
+      ? 'Aviso de Receso'
+      : 'Aviso de Salida';
+  const pushSummary =
     targets.targetDevices === 0
-      ? `${label} registrado. Actualmente no hay dispositivos de representantes suscritos en secciones activas.`
+      ? `${label} registrado en bandeja (${inboxCreated} representante(s)). Sin dispositivos Web Push suscritos.`
       : sent > 0
-      ? `${label} enviado a ${sent} dispositivo(s) de ${targets.targetRepresentantes} representante(s).`
-      : `Se intentó enviar ${label} a ${targets.targetDevices} dispositivo(s), pero falló la entrega.`;
+      ? `${label} enviado a ${sent} dispositivo(s) de ${targets.targetRepresentantes} representante(s) (${inboxCreated} en bandeja).`
+      : `Se intentó enviar ${label} a ${targets.targetDevices} dispositivo(s), pero falló la entrega Web Push (${inboxCreated} en bandeja).`;
+
+  const telegramSummary = telegram.ok
+    ? 'Telegram: publicado.'
+    : telegram.skipped
+    ? telegram.reason === 'EVENT_DISABLED'
+      ? 'Telegram: omitido (evento desactivado).'
+      : telegram.reason === 'TELEGRAM_DISABLED'
+      ? 'Telegram: omitido (canal desactivado).'
+      : 'Telegram: omitido (sin configurar).'
+    : `Telegram: error (${telegram.error || 'no disponible'}).`;
 
   return {
-    success: targets.targetDevices === 0 || sent > 0,
+    success: targets.targetDevices === 0 || sent > 0 || inboxCreated > 0,
     tipo,
     trigger: options.trigger,
     date: clock.dateYmd,
@@ -303,14 +347,17 @@ export async function triggerMilestonePush(
     failed,
     targetRepresentantes: targets.targetRepresentantes,
     targetDevices: targets.targetDevices,
+    eligibleRepresentantes: targets.eligibleRepresentanteIds.length,
+    inboxCreated,
     expiredRemoved,
     duracionMs,
-    message,
+    telegram,
+    message: `${pushSummary} ${telegramSummary}`,
   };
 }
 
 export async function enqueueManualMilestonePush(
-  tipo: 'receso' | 'salida',
+  tipo: 'entrada' | 'receso' | 'salida',
   options: {
     mensajePersonalizado?: string;
     author?: {
@@ -324,7 +371,7 @@ export async function enqueueManualMilestonePush(
 ): Promise<{
   success: boolean;
   queued: boolean;
-  tipo: 'receso' | 'salida';
+  tipo: 'entrada' | 'receso' | 'salida';
   trigger: 'manual';
   date: string;
   sentAt: string;
@@ -332,7 +379,10 @@ export async function enqueueManualMilestonePush(
   failed: number;
   targetRepresentantes: number;
   targetDevices: number;
+  eligibleRepresentantes?: number;
+  inboxCreated?: number;
   expiredRemoved: number;
+  telegram?: TelegramAnnouncementResult;
   message: string;
 }> {
   const activeLapso = await db.getActiveLapso();
@@ -376,7 +426,12 @@ export async function enqueueManualMilestonePush(
     throw new Error(dispatch.error);
   }
 
-  const label = tipo === 'receso' ? 'Aviso de Receso' : 'Aviso de Salida';
+  const label =
+    tipo === 'entrada'
+      ? 'Aviso de Entrada'
+      : tipo === 'receso'
+      ? 'Aviso de Receso'
+      : 'Aviso de Salida';
   return {
     success: true,
     queued: true,
@@ -388,8 +443,156 @@ export async function enqueueManualMilestonePush(
     failed: 0,
     targetRepresentantes: targets.targetRepresentantes,
     targetDevices: targets.targetDevices,
+    eligibleRepresentantes: targets.eligibleRepresentanteIds.length,
     expiredRemoved: 0,
-    message: `${label} en curso para ${targets.targetDevices} dispositivo(s) de ${targets.targetRepresentantes} representante(s).`,
+    message: `${label} en curso para ${targets.targetDevices} dispositivo(s) de ${targets.targetRepresentantes} representante(s) y canal Telegram.`,
+  };
+}
+
+export async function recordEntradaInboxNotifications(
+  payload: Awaited<ReturnType<typeof db.getEntradasPushDispatchPayload>>,
+  clock: { dateYmd: string; timeHHMM: string }
+): Promise<void> {
+  if (!payload.targets.length) return;
+  const activeLapso = await db.getActiveLapso();
+  if (!activeLapso) return;
+  try {
+    await db.createNotificacionesRepresentanteBatch(
+      payload.targets.map((target) => {
+        const { title, body } = buildEntradaNotificationDetails({
+          nombreEntrada: payload.entrada.nombre,
+          horaEntrada: payload.entrada.horaEntrada,
+          alcanceNombre: payload.entrada.nombreNivel || 'Toda la institución',
+          nombreInstitucion: payload.nombreInstitucion,
+          studentNames: target.estudiantes.map((e) => e.nombre),
+        });
+        return {
+          idRepresentante: target.idRepresentante,
+          tipo: 'entrada' as const,
+          titulo: title,
+          mensaje: body,
+          fechaEvento: clock.dateYmd,
+          horaEvento: clock.timeHHMM,
+          metadata: {
+            idEntrada: payload.entrada.idEntrada,
+            nombreEntrada: payload.entrada.nombre,
+            alcance: payload.entrada.nombreNivel || 'Toda la institución',
+          },
+        };
+      })
+    );
+  } catch (inboxErr) {
+    console.warn('[ScheduleNotifier] Error guardando entrada en bandeja de notificaciones:', inboxErr);
+  }
+}
+
+export async function executeEntradaPushNotification(
+  idEntrada: number,
+  motivo: 'auto' | 'manual',
+  clockOverride?: { dateYmd: string; timeHHMM: string },
+  author?: PushAuditAuthor,
+  preloadedPayload?: Awaited<ReturnType<typeof db.getEntradasPushDispatchPayload>>,
+  skipInboxPersist: boolean = false
+) {
+  const activeLapso = await db.getActiveLapso();
+  if (!activeLapso) {
+    throw new db.NoActiveLapsoError(db.NO_ACTIVE_LAPSO_NOTIFICATION_ERROR);
+  }
+
+  const clock = clockOverride || getSchoolClockInTimezone();
+  const payload = preloadedPayload || (await db.getEntradasPushDispatchPayload(idEntrada));
+
+  if (motivo === 'auto') {
+    const claimed = await db.tryClaimAutoEntradaNotification(
+      payload.entrada.idEntrada,
+      clock.dateYmd,
+      clock.timeHHMM
+    );
+    if (!claimed) {
+      return {
+        entrada: payload.entrada,
+        sent: 0,
+        failed: 0,
+        totalDispositivos: 0,
+        totalRepresentantes: 0,
+        expiredRemoved: 0,
+        fallidosRed: 0,
+        duracionMs: 0,
+        telegram: { ok: false, skipped: true, reason: 'ALREADY_DISPATCHED_TODAY' } as TelegramAnnouncementResult,
+      };
+    }
+  }
+
+  if (!skipInboxPersist) {
+    await recordEntradaInboxNotifications(payload, clock);
+  }
+
+  let sent = 0;
+  let failed = 0;
+  let expiredRemoved = 0;
+  let fallidosRed = 0;
+  let duracionMs = 0;
+  let lastError: string | undefined;
+
+  if (payload.subscriptions.length > 0 && payload.targets.length > 0) {
+    const pushRes = await dispatchEntradaPushNotificationsDirect({
+      idEntrada: payload.entrada.idEntrada,
+      nombreEntrada: payload.entrada.nombre,
+      horaEntrada: payload.entrada.horaEntrada,
+      alcanceNombre: payload.entrada.nombreNivel || 'Toda la institución',
+      nombreInstitucion: payload.nombreInstitucion,
+      fecha: clock.dateYmd,
+      motivo,
+      targets: payload.targets,
+      subscriptions: payload.subscriptions,
+      author,
+    });
+    sent = pushRes.sent;
+    failed = pushRes.failed;
+    expiredRemoved = pushRes.metrics.eliminados410;
+    fallidosRed = pushRes.metrics.fallidosRed;
+    duracionMs = pushRes.metrics.duracionMs;
+    lastError = pushRes.lastError;
+  }
+
+  await db.markEntradaNotified(payload.entrada.idEntrada, clock.dateYmd, clock.timeHHMM, motivo);
+
+  // Difusión pública opcional en canal único de Telegram (sin PII, fuera de write lock)
+  const telegram = await announceEntradaRuleToTelegram({
+    institutionId: payload.institutionId,
+    institutionName: payload.institutionName,
+    nombreInstitucion: payload.nombreInstitucion,
+    nombreEntrada: payload.entrada.nombre,
+    horaEntrada: payload.entrada.horaEntrada,
+    alcanceNombre: payload.entrada.nombreNivel || 'Toda la institución',
+    fecha: clock.dateYmd,
+    motivo,
+  }).catch((err: any): TelegramAnnouncementResult => ({
+    ok: false,
+    error: err?.message || 'Error inesperado comunicando con Telegram.',
+  }));
+
+  return {
+    entrada: {
+      ...payload.entrada,
+      ultimaNotificacionFecha: clock.dateYmd,
+      ultimaNotificacionHora: clock.timeHHMM,
+      ...(motivo === 'auto'
+        ? {
+            ultimaNotificacionAutoFecha: clock.dateYmd,
+            ultimaNotificacionAutoHora: clock.timeHHMM,
+          }
+        : {}),
+    },
+    sent,
+    failed,
+    totalDispositivos: payload.subscriptions.length,
+    totalRepresentantes: payload.targets.length,
+    expiredRemoved,
+    fallidosRed,
+    duracionMs,
+    lastError,
+    telegram,
   };
 }
 
@@ -578,8 +781,9 @@ export async function checkAndDispatchDailyMilestones(): Promise<void> {
     const nonWorkingCheck = await db.verificarDiaNoLaborable(clock.dateYmd);
     if (nonWorkingCheck.esNoLaborable) return;
 
-    const [config, activeSalidas] = await Promise.all([
+    const [config, activeEntradas, activeSalidas] = await Promise.all([
       db.getConfiguracion(),
+      db.getEntradas(true),
       db.getSalidas(true),
     ]);
     const institutionId = config.institutionId || config.codigoPlantel || '';
@@ -587,8 +791,98 @@ export async function checkAndDispatchDailyMilestones(): Promise<void> {
     const institutionScopeKey = buildInstitutionScopeKey(institutionId, institutionName);
 
     // Ventana tolerante ante reinicios breves de instancia en Cloud Run dentro de la jornada escolar, manteniendo control estricto de envío diario único
+    const ENTRADA_WINDOW_MINUTES = 180;
     const RECESO_WINDOW_MINUTES = 180;
     const SALIDA_WINDOW_MINUTES = 240;
+
+    // Evaluar reglas específicas de entradas institucionales (por nivel o toda la institución)
+    for (const ent of activeEntradas) {
+      if (!ent.notificarPush) continue;
+      if (ent.ultimaNotificacionAutoFecha === clock.dateYmd) continue;
+
+      const entradaRuleKey = `${clock.dateYmd}:entradaRule:${ent.idEntrada}:${institutionScopeKey}`;
+      if (inFlightAutoMilestoneKeys.has(entradaRuleKey)) continue;
+
+      const entradaMins = hhmmToMinutes(ent.horaEntrada);
+      const entradaMaxMins = Math.min(23 * 60 + 59, entradaMins + ENTRADA_WINDOW_MINUTES);
+      if (
+        entradaMins > 0 &&
+        clock.minutesOfDay >= entradaMins &&
+        clock.minutesOfDay <= entradaMaxMins
+      ) {
+        inFlightAutoMilestoneKeys.add(entradaRuleKey);
+        try {
+          const result = await executeEntradaPushNotification(ent.idEntrada, 'auto', clock, {
+            emailOCedula: 'sistema@eduasist.edu',
+            rol: 'sistema',
+          });
+          await db.logAuditEvent({
+            emailOCedula: 'sistema@eduasist.edu',
+            rol: 'sistema',
+            accion: 'ENTRADA_PUSH_AUTOMATICA_ENVIADA',
+            entidad: 'entradas_institucionales',
+            idEntidad: ent.idEntrada,
+            detalles: {
+              nombre: ent.nombre,
+              horaEntrada: ent.horaEntrada,
+              fecha: clock.dateYmd,
+              institutionId: institutionId || null,
+              institutionName,
+              totalObjetivos: result.totalDispositivos,
+              enviadosExitosos: result.sent,
+              eliminados410: result.expiredRemoved,
+              fallidosRed: result.fallidosRed,
+              duracionMs: result.duracionMs,
+            },
+          });
+        } finally {
+          inFlightAutoMilestoneKeys.delete(entradaRuleKey);
+        }
+      }
+    }
+
+    // Evaluar entrada global solo si no existe ya una regla institucional global (idAno === null) cubriendo esa hora
+    if (config.alertaEntradaActiva) {
+      const globalEntradaCoveredByRule = activeEntradas.some(
+        (e) =>
+          e.notificarPush &&
+          e.idAno === null &&
+          e.horaEntrada.slice(0, 5) === (config.horaEntrada || '07:00').slice(0, 5)
+      );
+      const entradaMin = hhmmToMinutes(config.horaEntrada || '07:00');
+      const recesoMin = hhmmToMinutes(config.horaRecesoInicio);
+      const entradaEndLimit =
+        recesoMin > entradaMin
+          ? Math.min(entradaMin + ENTRADA_WINDOW_MINUTES, recesoMin)
+          : entradaMin + ENTRADA_WINDOW_MINUTES;
+
+      const entradaKey = `${clock.dateYmd}:entrada:${institutionScopeKey}`;
+      if (
+        !globalEntradaCoveredByRule &&
+        entradaMin > 0 &&
+        clock.minutesOfDay >= entradaMin &&
+        clock.minutesOfDay <= entradaEndLimit &&
+        !inFlightAutoMilestoneKeys.has(entradaKey)
+      ) {
+        const alreadySent = await db.hasMilestoneDispatchedToday(
+          clock.dateYmd,
+          'entrada',
+          'auto',
+          { institutionId, institutionName }
+        );
+        if (!alreadySent) {
+          inFlightAutoMilestoneKeys.add(entradaKey);
+          try {
+            const res = await triggerMilestonePush('entrada', { trigger: 'auto' });
+            console.log(
+              `[ScheduleNotifier] Auto Entrada (${clock.dateYmd} ${clock.timeHHMM}): sent=${res.sent}, targets=${res.targetDevices}`
+            );
+          } finally {
+            inFlightAutoMilestoneKeys.delete(entradaKey);
+          }
+        }
+      }
+    }
 
     if (config.alertaRecesoActiva) {
       const recesoMin = hhmmToMinutes(config.horaRecesoInicio);

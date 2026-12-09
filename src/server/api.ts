@@ -43,6 +43,8 @@ import {
   auditLogsQuerySchema,
   createHorarioSchema,
   recesoSchema,
+  entradaSchema,
+  updateEntradaSchema,
   salidaSchema,
   updateSalidaSchema,
   createLapsoSchema,
@@ -54,6 +56,7 @@ import {
   pushTestSchema,
   updateHorariosConfigSchema,
   triggerMilestonePushSchema,
+  entradaInstitucionalTriggerSchema,
   promoverEstudiantesSchema,
   createDiaNoLaborableSchema,
   verificarFechaQuerySchema,
@@ -115,6 +118,8 @@ import {
   enqueueManualMilestonePush,
   startInstitutionalMilestoneScheduler,
   maybeTriggerMilestoneCheckFromTraffic,
+  recordEntradaInboxNotifications,
+  executeEntradaPushNotification,
   recordSalidaInboxNotifications,
   executeSalidaPushNotification,
 } from './scheduleNotifier.ts';
@@ -130,6 +135,7 @@ import {
   updateTelegramChannelConfig,
   announceAttendancePassToTelegram,
   announceHoraLibreToTelegram,
+  announceEntradaRuleToTelegram,
   announceSalidaRuleToTelegram,
   announceNonWorkingDayToTelegram,
   sendTelegramTestAnnouncement,
@@ -746,6 +752,263 @@ apiRouter.delete(
       res.json({ success: true });
     } catch (e: any) {
       res.status(400).json({ error: e.message });
+    }
+  }
+);
+
+// ---------------------------------------------------------------------------
+// 1.0 HORA DE ENTRADA INSTITUCIONAL & DESPACHO PUSH
+// ---------------------------------------------------------------------------
+
+apiRouter.get(
+  '/entradas',
+  requireAuth,
+  validateQuery(soloActivosQuerySchema),
+  async (_req: Request, res: Response) => {
+    try {
+      const { soloActivos } = res.locals.validatedQuery as { soloActivos: boolean };
+      res.json(await db.getEntradas(soloActivos));
+    } catch (e: any) {
+      sendInternalError(res, 'GET /entradas', e, 'Error al consultar las horas de entrada institucionales.');
+    }
+  }
+);
+
+apiRouter.post(
+  '/entradas',
+  requireAuth,
+  requireRole('director', 'coordinador'),
+  validateBody(entradaSchema),
+  async (req: Request, res: Response) => {
+    try {
+      const created = await db.createEntrada(req.body);
+      await db.logAuditEvent({
+        ...getAuditAuthorFromReq(req),
+        accion: 'ENTRADA_CREADA',
+        entidad: 'entradas_institucionales',
+        idEntidad: created.idEntrada,
+        detalles: req.body,
+      });
+      res.status(201).json(created);
+    } catch (e: any) {
+      res.status(400).json({ error: e.message });
+    }
+  }
+);
+
+apiRouter.put(
+  '/entradas/:id',
+  requireAuth,
+  requireRole('director', 'coordinador'),
+  validatePositiveIntParam('id', 'hora de entrada'),
+  validateBody(updateEntradaSchema),
+  async (req: Request, res: Response) => {
+    try {
+      const idEntrada = res.locals.validatedParams.id as number;
+      const updated = await db.updateEntrada(idEntrada, req.body || {});
+      await db.logAuditEvent({
+        ...getAuditAuthorFromReq(req),
+        accion: 'ENTRADA_ACTUALIZADA',
+        entidad: 'entradas_institucionales',
+        idEntidad: idEntrada,
+        detalles: req.body,
+      });
+      res.json(updated);
+    } catch (e: any) {
+      res.status(400).json({ error: e.message });
+    }
+  }
+);
+
+apiRouter.patch(
+  '/entradas/:id/toggle',
+  requireAuth,
+  requireRole('director', 'coordinador'),
+  validatePositiveIntParam('id', 'hora de entrada'),
+  async (req: Request, res: Response) => {
+    try {
+      const idEntrada = res.locals.validatedParams.id as number;
+      const updated = await db.toggleEntrada(idEntrada);
+      await db.logAuditEvent({
+        ...getAuditAuthorFromReq(req),
+        accion: 'ENTRADA_ESTADO_ALTERNADO',
+        entidad: 'entradas_institucionales',
+        idEntidad: idEntrada,
+        detalles: { idEntrada, nuevoEstado: updated.activo },
+      });
+      res.json(updated);
+    } catch (e: any) {
+      res.status(400).json({ error: e.message });
+    }
+  }
+);
+
+apiRouter.delete(
+  '/entradas/:id',
+  requireAuth,
+  requireRole('director', 'coordinador'),
+  validatePositiveIntParam('id', 'hora de entrada'),
+  async (req: Request, res: Response) => {
+    try {
+      const idEntrada = res.locals.validatedParams.id as number;
+      await db.deleteEntrada(idEntrada);
+      await db.logAuditEvent({
+        ...getAuditAuthorFromReq(req),
+        accion: 'ENTRADA_ELIMINADA',
+        entidad: 'entradas_institucionales',
+        idEntidad: idEntrada,
+      });
+      res.json({ success: true });
+    } catch (e: any) {
+      res.status(400).json({ error: e.message });
+    }
+  }
+);
+
+apiRouter.post(
+  '/entradas/:id/notificar',
+  requireAuth,
+  requireRole('director', 'coordinador'),
+  validatePositiveIntParam('id', 'hora de entrada'),
+  async (req: Request, res: Response) => {
+    try {
+      const idEntrada = res.locals.validatedParams.id as number;
+      if (
+        !(await ensureActiveLapsoOrBlock(req, res, {
+          entidad: 'entradas_institucionales',
+          idEntidad: idEntrada,
+          message: db.NO_ACTIVE_LAPSO_NOTIFICATION_ERROR,
+          operacion: 'notificar_entrada_manual',
+        }))
+      ) {
+        return;
+      }
+
+      const clock = getSchoolClockInTimezone();
+      const author = getAuditAuthorFromReq(req);
+      const payload = await db.getEntradasPushDispatchPayload(idEntrada);
+
+      await recordEntradaInboxNotifications(payload, clock);
+
+      const formatTgNote = (tg?: { ok?: boolean; skipped?: boolean; reason?: string; error?: string }) =>
+        tg?.ok
+          ? ' Telegram: publicado.'
+          : tg?.skipped
+          ? tg.reason === 'EVENT_DISABLED'
+            ? ' Telegram: omitido (evento desactivado).'
+            : tg.reason === 'TELEGRAM_DISABLED'
+            ? ' Telegram: omitido (canal desactivado).'
+            : ' Telegram: omitido (sin configurar).'
+          : tg?.error
+          ? ` Telegram: error (${tg.error}).`
+          : '';
+
+      if (payload.subscriptions.length === 0 || payload.targets.length === 0) {
+        await db.markEntradaNotified(payload.entrada.idEntrada, clock.dateYmd, clock.timeHHMM);
+        const telegram = await announceEntradaRuleToTelegram({
+          institutionId: payload.institutionId,
+          institutionName: payload.institutionName,
+          nombreInstitucion: payload.nombreInstitucion,
+          nombreEntrada: payload.entrada.nombre,
+          horaEntrada: payload.entrada.horaEntrada,
+          alcanceNombre: payload.entrada.nombreNivel || 'Toda la institución',
+          fecha: clock.dateYmd,
+          motivo: 'manual',
+        }).catch((err: any) => ({
+          ok: false,
+          error: err?.message || 'Error inesperado comunicando con Telegram.',
+        }));
+        return res.json({
+          success: true,
+          queued: false,
+          entrada: {
+            ...payload.entrada,
+            ultimaNotificacionFecha: clock.dateYmd,
+            ultimaNotificacionHora: clock.timeHHMM,
+          },
+          sent: 0,
+          failed: 0,
+          totalDispositivos: 0,
+          totalRepresentantes: payload.targets.length,
+          expiredRemoved: 0,
+          telegram,
+          mensaje: `Hora de entrada (${formatSchoolWallTime12h(payload.entrada.horaEntrada)}) registrada en el portal de representantes. No hay dispositivos suscritos a push para este alcance.${formatTgNote(telegram)}`,
+        });
+      }
+
+      await db.markEntradaNotified(payload.entrada.idEntrada, clock.dateYmd, clock.timeHHMM, 'manual');
+      const dispatch = await runBoundedPushDispatch(`entrada_manual_${idEntrada}`, 12_000, async () => {
+        const result = await executeEntradaPushNotification(
+          idEntrada,
+          'manual',
+          clock,
+          author,
+          payload,
+          true
+        );
+        await db.logAuditEvent({
+          ...author,
+          accion: 'ENTRADA_PUSH_MANUAL_ENVIADA',
+          entidad: 'entradas_institucionales',
+          idEntidad: idEntrada,
+          detalles: {
+            nombre: result.entrada.nombre,
+            horaEntrada: result.entrada.horaEntrada,
+            alcance: result.entrada.nombreNivel,
+            totalObjetivos: result.totalDispositivos,
+            enviadosExitosos: result.sent,
+            eliminados410: result.expiredRemoved,
+            fallidosRed: result.fallidosRed,
+            duracionMs: result.duracionMs,
+            totalRepresentantes: result.totalRepresentantes,
+          },
+        });
+        return result;
+      });
+
+      if (dispatch.completed && dispatch.result) {
+        const result = dispatch.result;
+        return res.json({
+          success: true,
+          queued: false,
+          entrada: result.entrada,
+          sent: result.sent,
+          failed: result.failed,
+          totalDispositivos: result.totalDispositivos,
+          totalRepresentantes: result.totalRepresentantes,
+          expiredRemoved: result.expiredRemoved,
+          telegram: result.telegram,
+          mensaje:
+            result.sent > 0
+              ? `Alerta de entrada enviada a ${result.sent} dispositivo(s) de ${result.totalRepresentantes} representante(s).${formatTgNote(result.telegram)}`
+              : `Alerta de entrada registrada en el portal, pero falló la entrega Web Push (${result.failed} fallo(s)${result.lastError ? `: ${result.lastError}` : ''}).${formatTgNote(result.telegram)}`,
+        });
+      }
+
+      res.status(202).json({
+        success: true,
+        queued: true,
+        entrada: {
+          ...payload.entrada,
+          ultimaNotificacionFecha: clock.dateYmd,
+          ultimaNotificacionHora: clock.timeHHMM,
+        },
+        sent: 0,
+        failed: 0,
+        totalDispositivos: payload.subscriptions.length,
+        totalRepresentantes: payload.targets.length,
+        expiredRemoved: 0,
+        mensaje: `Alerta de entrada en curso para ${payload.subscriptions.length} dispositivo(s) de ${payload.targets.length} representante(s) y canal Telegram.`,
+      });
+    } catch (e: any) {
+      const statusCode =
+        e instanceof db.NoActiveLapsoError || e?.code === db.NO_ACTIVE_LAPSO_ERROR_CODE || e?.status === 409
+          ? 409
+          : 400;
+      res.status(statusCode).json({
+        error: e.message || 'Error al enviar notificación de hora de entrada.',
+        ...(e?.code ? { code: e.code } : {}),
+      });
     }
   }
 );
@@ -3945,7 +4208,7 @@ apiRouter.post(
   async (req: Request, res: Response) => {
     try {
       const { tipo, mensajePersonalizado } = req.body as {
-        tipo: 'receso' | 'salida';
+        tipo: 'entrada' | 'receso' | 'salida';
         mensajePersonalizado?: string;
       };
       if (
@@ -3971,6 +4234,45 @@ apiRouter.post(
           : 400;
       res.status(statusCode).json({
         error: e.message || 'Error al disparar notificación de hito.',
+        ...(e?.code ? { code: e.code } : {}),
+      });
+    }
+  }
+);
+
+apiRouter.post(
+  '/entrada-institucional/disparar',
+  requireAuth,
+  requireRole('director', 'coordinador'),
+  validateBody(entradaInstitucionalTriggerSchema),
+  async (req: Request, res: Response) => {
+    try {
+      const { mensajePersonalizado } = (req.body || {}) as {
+        mensajePersonalizado?: string;
+      };
+      if (
+        !(await ensureActiveLapsoOrBlock(req, res, {
+          entidad: 'push_notifications',
+          idEntidad: 'entrada',
+          message: db.NO_ACTIVE_LAPSO_NOTIFICATION_ERROR,
+          operacion: 'disparar_entrada_institucional_manual',
+          detalles: { tipo: 'entrada' },
+        }))
+      ) {
+        return;
+      }
+      const result = await enqueueManualMilestonePush('entrada', {
+        mensajePersonalizado,
+        author: getAuditAuthorFromReq(req),
+      });
+      res.status(result.queued ? 202 : 200).json(result);
+    } catch (e: any) {
+      const statusCode =
+        e instanceof db.NoActiveLapsoError || e?.code === db.NO_ACTIVE_LAPSO_ERROR_CODE || e?.status === 409
+          ? 409
+          : 400;
+      res.status(statusCode).json({
+        error: e.message || 'Error al disparar notificación de entrada institucional.',
         ...(e?.code ? { code: e.code } : {}),
       });
     }
@@ -4064,6 +4366,7 @@ apiRouter.put(
         botToken?: string;
         channelId?: string;
         events?: Partial<{
+          entrada: boolean;
           asistenciaSeccion: boolean;
           horaLibre: boolean;
           receso: boolean;

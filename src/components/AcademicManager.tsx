@@ -20,6 +20,7 @@ import {
   Coffee,
   BellRing,
   Send,
+  LogIn,
   LogOut,
   Loader2,
   CalendarOff,
@@ -62,6 +63,7 @@ import {
   updateHorariosConfiguracion,
   fetchMilestonePushStatus,
   triggerMilestonePush,
+  triggerEntradaInstitucional,
   fetchHorarios,
   fetchLapsoActivo,
   fetchTelegramConfig,
@@ -167,16 +169,18 @@ export const AcademicManager: React.FC<AcademicManagerProps> = ({
   const [configNombrePlantel, setConfigNombrePlantel] = useState<string>('');
   const [savingConfig, setSavingConfig] = useState<boolean>(false);
 
-  // Horario de Receso, Salida & Alertas Push Automáticas
+  // Horario de Entrada, Receso, Salida & Alertas Push Automáticas
+  const [horaEntrada, setHoraEntrada] = useState<string>('07:00');
   const [horaRecesoInicio, setHoraRecesoInicio] = useState<string>('09:15');
   const [horaRecesoFin, setHoraRecesoFin] = useState<string>('09:45');
   const [horaSalida, setHoraSalida] = useState<string>('13:00');
+  const [alertaEntradaActiva, setAlertaEntradaActiva] = useState<boolean>(false);
   const [alertaRecesoActiva, setAlertaRecesoActiva] = useState<boolean>(true);
   const [alertaSalidaActiva, setAlertaSalidaActiva] = useState<boolean>(true);
   const [savingHorariosConfig, setSavingHorariosConfig] = useState<boolean>(false);
   const [milestoneStatus, setMilestoneStatus] = useState<MilestonePushStatusResponse | null>(null);
   const [customPushMsg, setCustomPushMsg] = useState<string>('');
-  const [sendingMilestone, setSendingMilestone] = useState<'receso' | 'salida' | null>(null);
+  const [sendingMilestone, setSendingMilestone] = useState<'entrada' | 'receso' | 'salida' | null>(null);
   const [milestoneFeedback, setMilestoneFeedback] = useState<{
     type: 'success' | 'error';
     text: string;
@@ -337,9 +341,13 @@ export const AcademicManager: React.FC<AcademicManagerProps> = ({
         if (aborted()) return;
         if (cfg.anoLectivo) setConfigAnoLectivo(cfg.anoLectivo);
         if (cfg.nombreInstitucion) setConfigNombrePlantel(cfg.nombreInstitucion);
+        if (cfg.horaEntrada) setHoraEntrada(cfg.horaEntrada);
         if (cfg.horaRecesoInicio) setHoraRecesoInicio(cfg.horaRecesoInicio);
         if (cfg.horaRecesoFin) setHoraRecesoFin(cfg.horaRecesoFin);
         if (cfg.horaSalida) setHoraSalida(cfg.horaSalida);
+        if (typeof cfg.alertaEntradaActiva === 'boolean') {
+          setAlertaEntradaActiva(cfg.alertaEntradaActiva);
+        }
         if (typeof cfg.alertaRecesoActiva === 'boolean') {
           setAlertaRecesoActiva(cfg.alertaRecesoActiva);
         }
@@ -921,6 +929,20 @@ export const AcademicManager: React.FC<AcademicManagerProps> = ({
   const handleSaveHorariosConfig = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!canManageHorariosConfig) return;
+    if (horaEntrada >= horaRecesoInicio) {
+      setMessage({
+        type: 'error',
+        text: 'La hora de entrada debe ser anterior al inicio del receso escolar.',
+      });
+      return;
+    }
+    if (horaEntrada >= horaSalida) {
+      setMessage({
+        type: 'error',
+        text: 'La hora de entrada debe ser anterior a la hora oficial de salida.',
+      });
+      return;
+    }
     if (horaRecesoInicio >= horaRecesoFin) {
       setMessage({
         type: 'error',
@@ -940,20 +962,26 @@ export const AcademicManager: React.FC<AcademicManagerProps> = ({
     setMessage(null);
     try {
       const updated = await updateHorariosConfiguracion({
+        horaEntrada,
         horaRecesoInicio,
         horaRecesoFin,
         horaSalida,
+        alertaEntradaActiva,
         alertaRecesoActiva,
         alertaSalidaActiva,
       });
+      if (updated.horaEntrada) setHoraEntrada(updated.horaEntrada);
       setHoraRecesoInicio(updated.horaRecesoInicio);
       setHoraRecesoFin(updated.horaRecesoFin);
       setHoraSalida(updated.horaSalida);
+      if (typeof updated.alertaEntradaActiva === 'boolean') {
+        setAlertaEntradaActiva(updated.alertaEntradaActiva);
+      }
       setAlertaRecesoActiva(updated.alertaRecesoActiva);
       setAlertaSalidaActiva(updated.alertaSalidaActiva);
       setMessage({
         type: 'success',
-        text: `Horario institucional actualizado: Receso ${updated.horaRecesoInicio} - ${updated.horaRecesoFin} • Salida ${updated.horaSalida}.`,
+        text: `Horario institucional actualizado: Entrada ${updated.horaEntrada || horaEntrada} • Receso ${updated.horaRecesoInicio} - ${updated.horaRecesoFin} • Salida ${updated.horaSalida}.`,
       });
       loadHorariosAndPushStatus();
       await onRefreshData();
@@ -967,7 +995,7 @@ export const AcademicManager: React.FC<AcademicManagerProps> = ({
     }
   };
 
-  const handleTriggerManualMilestone = async (tipo: 'receso' | 'salida') => {
+  const handleTriggerManualMilestone = async (tipo: 'entrada' | 'receso' | 'salida') => {
     if (!canManageHorariosConfig) return;
     if (isVacationNoLapso) {
       setMilestoneFeedback({
@@ -979,10 +1007,11 @@ export const AcademicManager: React.FC<AcademicManagerProps> = ({
     setSendingMilestone(tipo);
     setMilestoneFeedback(null);
     try {
-      const res = await triggerMilestonePush({
-        tipo,
-        mensajePersonalizado: customPushMsg.trim() ? customPushMsg.trim() : undefined,
-      });
+      const custom = customPushMsg.trim() ? customPushMsg.trim() : undefined;
+      const res =
+        tipo === 'entrada'
+          ? await triggerEntradaInstitucional({ mensajePersonalizado: custom })
+          : await triggerMilestonePush({ tipo, mensajePersonalizado: custom });
       setMilestoneFeedback({
         type: res.success ? 'success' : 'error',
         text: res.message,
@@ -1333,21 +1362,21 @@ export const AcademicManager: React.FC<AcademicManagerProps> = ({
                 </p>
                 <p className="text-amber-800 dark:text-amber-300 mt-0.5">
                   {canManageHorariosConfig
-                    ? 'Como Coordinador puede administrar el Horario de Receso, la Hora de Salida y las Alertas Push a representantes. El año lectivo y nombre oficial del plantel están reservados para Dirección.'
+                    ? 'Como Coordinador puede administrar la Hora de Entrada, el Horario de Receso, la Hora de Salida y las Alertas Push a representantes. El año lectivo y nombre oficial del plantel están reservados para Dirección.'
                     : 'La modificación de la configuración institucional está reservada para Dirección y Coordinación.'}
                 </p>
               </div>
             </div>
           )}
 
-          {/* Horario de Receso, Hora de Salida & Automatización de Alertas Push */}
+          {/* Horario de Entrada, Receso, Salida & Automatización de Alertas Push */}
           <div className="bg-white dark:bg-[#121212] rounded-2xl border border-slate-200 dark:border-[#27272A] overflow-hidden shadow-xs p-6 space-y-6">
             <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 border-b border-slate-100 dark:border-[#27272A] pb-4">
               <div>
                 <div className="flex flex-wrap items-center gap-2">
                   <h3 className="font-bold text-base text-slate-900 dark:text-[#F4F4F5] flex items-center gap-2">
                     <Clock className="w-4 h-4 text-purple-600" />
-                    <span>Horario de Receso, Salida &amp; Alertas Push</span>
+                    <span>Horario de Entrada, Receso, Salida &amp; Alertas Push</span>
                   </h3>
                   <SchoolScheduleStatusBanner
                     variant="pill"
@@ -1357,7 +1386,7 @@ export const AcademicManager: React.FC<AcademicManagerProps> = ({
                   />
                 </div>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                  Configure el receso escolar y la hora oficial de salida para activar los avisos automáticos vía Web Push hacia los representantes de secciones activas.
+                  Configure la entrada escolar, el receso y la hora oficial de salida para activar los avisos automáticos vía Web Push, bandeja interna y canal Telegram.
                 </p>
               </div>
 
@@ -1379,7 +1408,22 @@ export const AcademicManager: React.FC<AcademicManagerProps> = ({
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
               {/* Formulario de Configuración Horaria */}
               <form onSubmit={handleSaveHorariosConfig} className="space-y-4">
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider mb-1.5 flex items-center gap-1">
+                      <LogIn className="w-3.5 h-3.5 text-emerald-600" />
+                      <span>Hora Entrada</span>
+                    </label>
+                    <input
+                      type="time"
+                      required
+                      disabled={!canManageHorariosConfig}
+                      value={horaEntrada}
+                      onChange={(e) => setHoraEntrada(e.target.value)}
+                      className="w-full bg-slate-50 dark:bg-[#181818] border border-slate-200 dark:border-[#27272A] rounded-xl px-3 py-2.5 text-xs font-mono font-bold text-slate-900 dark:text-[#F4F4F5] focus:outline-none focus:ring-2 focus:ring-purple-500 disabled:opacity-60"
+                    />
+                  </div>
+
                   <div>
                     <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider mb-1.5 flex items-center gap-1">
                       <Coffee className="w-3.5 h-3.5 text-amber-600" />
@@ -1427,6 +1471,24 @@ export const AcademicManager: React.FC<AcademicManagerProps> = ({
                 </div>
 
                 <div className="space-y-2.5 pt-1">
+                  <label className="flex items-start gap-2.5 p-3 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/20 border border-emerald-200/80 dark:border-emerald-900/50 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      disabled={!canManageHorariosConfig}
+                      checked={alertaEntradaActiva}
+                      onChange={(e) => setAlertaEntradaActiva(e.target.checked)}
+                      className="mt-0.5 rounded border-emerald-400 text-emerald-600 focus:ring-emerald-500"
+                    />
+                    <div className="text-xs">
+                      <p className="font-bold text-slate-900 dark:text-slate-100">
+                        Notificación Push Automática de Entrada ({horaEntrada})
+                      </p>
+                      <p className="text-[11px] text-slate-600 dark:text-slate-400">
+                        Envía un aviso automático de lunes a viernes al iniciar la jornada escolar.
+                      </p>
+                    </div>
+                  </label>
+
                   <label className="flex items-start gap-2.5 p-3 rounded-xl bg-amber-50/70 dark:bg-amber-950/20 border border-amber-200/80 dark:border-amber-900/50 cursor-pointer">
                     <input
                       type="checkbox"
@@ -1479,7 +1541,7 @@ export const AcademicManager: React.FC<AcademicManagerProps> = ({
                       <span>
                         {savingHorariosConfig
                           ? 'Guardando horarios...'
-                          : 'Guardar Horario de Receso y Salida'}
+                          : 'Guardar Horario de Entrada, Receso y Salida'}
                       </span>
                     </button>
                   </div>
@@ -1528,7 +1590,26 @@ export const AcademicManager: React.FC<AcademicManagerProps> = ({
                 </div>
 
                 {canManageHorariosConfig && (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                    <button
+                      type="button"
+                      disabled={sendingMilestone !== null || isVacationNoLapso}
+                      onClick={() => handleTriggerManualMilestone('entrada')}
+                      title={
+                        isVacationNoLapso
+                          ? 'Envío pausado: no hay un lapso escolar activo'
+                          : 'Registrar y enviar aviso de entrada institucional'
+                      }
+                      className="px-3.5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                    >
+                      {sendingMilestone === 'entrada' ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                      ) : (
+                        <LogIn className="w-3.5 h-3.5 shrink-0" />
+                      )}
+                      <span>{isVacationNoLapso ? 'Entrada en pausa' : 'Registrar / Notificar Entrada'}</span>
+                    </button>
+
                     <button
                       type="button"
                       disabled={sendingMilestone !== null || isVacationNoLapso}
@@ -1541,9 +1622,9 @@ export const AcademicManager: React.FC<AcademicManagerProps> = ({
                       className="px-3.5 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                     >
                       {sendingMilestone === 'receso' ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
                       ) : (
-                        <Coffee className="w-3.5 h-3.5" />
+                        <Coffee className="w-3.5 h-3.5 shrink-0" />
                       )}
                       <span>{isVacationNoLapso ? 'Receso en pausa' : 'Enviar Aviso de Receso'}</span>
                     </button>
@@ -1560,9 +1641,9 @@ export const AcademicManager: React.FC<AcademicManagerProps> = ({
                       className="px-3.5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                     >
                       {sendingMilestone === 'salida' ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
                       ) : (
-                        <LogOut className="w-3.5 h-3.5" />
+                        <LogOut className="w-3.5 h-3.5 shrink-0" />
                       )}
                       <span>{isVacationNoLapso ? 'Salida en pausa' : 'Enviar Aviso de Salida'}</span>
                     </button>
@@ -1598,7 +1679,7 @@ export const AcademicManager: React.FC<AcademicManagerProps> = ({
                           className="flex items-center justify-between text-[11px] px-2.5 py-1.5 rounded-lg bg-white dark:bg-[#121212] border border-slate-200/80 dark:border-[#27272A]"
                         >
                           <span className="font-bold text-slate-700 dark:text-slate-200">
-                            {h.tipo === 'receso' ? 'Receso' : 'Salida'} ({h.trigger === 'auto' ? 'Auto' : 'Manual'})
+                            {h.tipo === 'entrada' ? 'Entrada' : h.tipo === 'receso' ? 'Receso' : 'Salida'} ({h.trigger === 'auto' ? 'Auto' : 'Manual'})
                           </span>
                           <span className="text-slate-500 dark:text-slate-400 font-mono">
                             {h.date} • {h.sent}/{h.sent + h.failed} env.

@@ -23,6 +23,7 @@ import {
   Check,
   Lightbulb,
   DoorOpen,
+  LogIn,
   BellRing,
   Send,
   Loader2,
@@ -36,6 +37,7 @@ import type {
   Usuario,
   Horario,
   RecesoInstitucional,
+  EntradaInstitucional,
   SalidaInstitucional,
   ConflictoHorarioResult,
   AutoResolveResult,
@@ -53,6 +55,12 @@ import {
   updateReceso,
   toggleReceso,
   deleteReceso,
+  fetchEntradas,
+  createEntrada,
+  updateEntrada,
+  toggleEntrada,
+  deleteEntrada,
+  notifyEntradaPush,
   fetchSalidas,
   createSalida,
   updateSalida,
@@ -105,6 +113,7 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
 }) => {
   const [horariosList, setHorariosList] = useState<Horario[]>([]);
   const [recesosList, setRecesosList] = useState<RecesoInstitucional[]>([]);
+  const [entradasList, setEntradasList] = useState<EntradaInstitucional[]>([]);
   const [salidasList, setSalidasList] = useState<SalidaInstitucional[]>([]);
   const [localActiveLapso, setLocalActiveLapso] = useState<LapsoEscolar | null>(null);
   const [localLapsoLoaded, setLocalLapsoLoaded] = useState<boolean>(false);
@@ -161,6 +170,30 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
   const [savingRecess, setSavingRecess] = useState<boolean>(false);
   const [recessMsg, setRecessMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [confirmDeleteRecesoId, setConfirmDeleteRecesoId] = useState<number | null>(null);
+
+  // Entrada (Entry Time) Management Modal & Push Dispatch
+  const [entradaModalOpen, setEntradaModalOpen] = useState<boolean>(false);
+  const [editingEntrada, setEditingEntrada] = useState<EntradaInstitucional | null>(null);
+  const [entradaForm, setEntradaForm] = useState<{
+    nombre: string;
+    horaEntrada: string;
+    idAno: number | null;
+    activo: boolean;
+    notificarPush: boolean;
+    descripcion: string;
+  }>({
+    nombre: 'Hora de Entrada Oficial',
+    horaEntrada: '07:00',
+    idAno: null,
+    activo: true,
+    notificarPush: true,
+    descripcion: '',
+  });
+  const [savingEntrada, setSavingEntrada] = useState<boolean>(false);
+  const [entradaMsg, setEntradaMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [confirmDeleteEntradaId, setConfirmDeleteEntradaId] = useState<number | null>(null);
+  const [notifyingEntradaId, setNotifyingEntradaId] = useState<number | null>(null);
+  const [entradaPushToast, setEntradaPushToast] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
   // Salida (Departure Time) Management Modal & Push Dispatch
   const [salidaModalOpen, setSalidaModalOpen] = useState<boolean>(false);
@@ -247,19 +280,20 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
   }, []);
 
   useEffect(() => {
-    if (!modalOpen && !recessModalOpen && !salidaModalOpen && !horaLibreModalOpen) return;
+    if (!modalOpen && !recessModalOpen && !entradaModalOpen && !salidaModalOpen && !horaLibreModalOpen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
       if (horaLibreModalOpen && !sendingHoraLibre) setHoraLibreModalOpen(false);
+      else if (entradaModalOpen && !savingEntrada) setEntradaModalOpen(false);
       else if (salidaModalOpen && !savingSalida) setSalidaModalOpen(false);
       else if (recessModalOpen && !savingRecess) setRecessModalOpen(false);
       else if (modalOpen && !formSaving) setModalOpen(false);
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [modalOpen, recessModalOpen, salidaModalOpen, horaLibreModalOpen, formSaving, savingRecess, savingSalida, sendingHoraLibre]);
+  }, [modalOpen, recessModalOpen, entradaModalOpen, salidaModalOpen, horaLibreModalOpen, formSaving, savingRecess, savingEntrada, savingSalida, sendingHoraLibre]);
 
-  // Fetch all schedules, recesses & departure times
+  // Fetch all schedules, recesses, entry & departure times
   const loadData = async (isManualRefresh = false) => {
     const seq = ++scheduleSeqRef.current;
     if (isManualRefresh) {
@@ -269,22 +303,24 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
     }
     setError(null);
     try {
-      const [hData, rData, sData, lapsoActivoData] = await Promise.all([
+      const [hData, rData, eData, sData, lapsoActivoData] = await Promise.all([
         fetchHorarios(),
         fetchRecesos(),
+        fetchEntradas(),
         fetchSalidas(),
         fetchLapsoActivo().catch(() => null),
       ]);
       if (seq !== scheduleSeqRef.current) return;
       setHorariosList(hData);
       setRecesosList(rData);
+      setEntradasList(eData);
       setSalidasList(sData);
       setLocalActiveLapso(lapsoActivoData?.lapsoActivo ?? null);
       setLocalLapsoLoaded(true);
     } catch (err: any) {
       if (seq !== scheduleSeqRef.current) return;
-      console.error('Error fetching schedules, recesses or departures:', err);
-      setError(err.message || 'Error al cargar datos de horarios, recesos y horas de salida');
+      console.error('Error fetching schedules, recesses, entries or departures:', err);
+      setError(err.message || 'Error al cargar datos de horarios, entrada, recesos y salidas');
     } finally {
       if (seq === scheduleSeqRef.current) {
         setLoading(false);
@@ -577,13 +613,33 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
     if (activeSalidaReached) {
       return {
         isRecess: false,
+        isEntrada: false,
         isSalida: true,
         isActive: false,
         salida: activeSalidaReached,
       };
     }
 
-    return { isRecess: false, isSalida: false, isActive: false };
+    const activeEntradaReached = entradasList
+      .filter((e) => e.activo !== false && (!e.idAno || e.idAno === selectedAnoId))
+      .filter((e) => {
+        const entradaMins = toMinutes(e.horaEntrada);
+        return currentMins >= entradaMins && currentMins <= entradaMins + 60;
+      })
+      .sort((a, b) => a.horaEntrada.localeCompare(b.horaEntrada))
+      .pop();
+
+    if (activeEntradaReached) {
+      return {
+        isRecess: false,
+        isEntrada: true,
+        isSalida: false,
+        isActive: false,
+        entrada: activeEntradaReached,
+      };
+    }
+
+    return { isRecess: false, isEntrada: false, isSalida: false, isActive: false };
   }, [
     activeDay,
     activeTime,
@@ -591,6 +647,7 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
     selectedSeccionId,
     horariosList,
     recesosList,
+    entradasList,
     salidasList,
     materias,
     secciones,
@@ -806,6 +863,123 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
       setRecessMsg({ type: 'success', text: 'Receso eliminado correctamente del sistema.' });
     } catch (err: any) {
       setRecessMsg({ type: 'error', text: err.message || 'Error al eliminar receso' });
+    }
+  };
+
+  // Entrada (Entry Time) CRUD & Push Handlers
+  const openEntradaModal = (ent?: EntradaInstitucional) => {
+    setEntradaMsg(null);
+    setConfirmDeleteEntradaId(null);
+    if (ent) {
+      setEditingEntrada(ent);
+      setEntradaForm({
+        nombre: ent.nombre,
+        horaEntrada: ent.horaEntrada.slice(0, 5),
+        idAno: ent.idAno ?? null,
+        activo: ent.activo,
+        notificarPush: ent.notificarPush !== false,
+        descripcion: ent.descripcion || '',
+      });
+    } else {
+      setEditingEntrada(null);
+      setEntradaForm({
+        nombre: 'Hora de Entrada Oficial',
+        horaEntrada: '07:00',
+        idAno: null,
+        activo: true,
+        notificarPush: true,
+        descripcion: 'Inicio oficial de la jornada académica escolar e ingreso de estudiantes',
+      });
+    }
+    setEntradaModalOpen(true);
+  };
+
+  const handleSaveEntrada = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingEntrada(true);
+    setEntradaMsg(null);
+    try {
+      const payload = {
+        nombre: entradaForm.nombre,
+        horaEntrada: entradaForm.horaEntrada,
+        idAno: entradaForm.idAno && Number(entradaForm.idAno) > 0 ? Number(entradaForm.idAno) : null,
+        activo: entradaForm.activo,
+        notificarPush: entradaForm.notificarPush,
+        descripcion: entradaForm.descripcion,
+      };
+      if (editingEntrada) {
+        await updateEntrada(editingEntrada.idEntrada, payload);
+        setEntradaMsg({ type: 'success', text: 'Hora de entrada actualizada correctamente.' });
+      } else {
+        await createEntrada(payload);
+        setEntradaMsg({ type: 'success', text: 'Hora de entrada registrada correctamente.' });
+      }
+      await loadData();
+      setEditingEntrada(null);
+      setEntradaForm({
+        nombre: 'Hora de Entrada Oficial',
+        horaEntrada: '07:00',
+        idAno: null,
+        activo: true,
+        notificarPush: true,
+        descripcion: '',
+      });
+    } catch (err: any) {
+      setEntradaMsg({ type: 'error', text: err.message || 'Error al guardar hora de entrada' });
+    } finally {
+      setSavingEntrada(false);
+    }
+  };
+
+  const handleToggleEntrada = async (idEntrada: number) => {
+    try {
+      await toggleEntrada(idEntrada);
+      await loadData();
+      setEntradaMsg({ type: 'success', text: 'Estado de la hora de entrada actualizado.' });
+    } catch (err: any) {
+      setEntradaMsg({ type: 'error', text: err.message || 'Error al alternar estado' });
+    }
+  };
+
+  const handleDeleteEntrada = async (idEntrada: number) => {
+    try {
+      await deleteEntrada(idEntrada);
+      setConfirmDeleteEntradaId(null);
+      await loadData();
+      setEntradaMsg({ type: 'success', text: 'Hora de entrada eliminada correctamente.' });
+    } catch (err: any) {
+      setEntradaMsg({ type: 'error', text: err.message || 'Error al eliminar hora de entrada' });
+    }
+  };
+
+  const handleNotifyEntrada = async (idEntrada: number) => {
+    if (isVacationNoLapso) {
+      const msg =
+        'No hay un lapso escolar activo (vacaciones o receso escolar). Las notificaciones de entrada están pausadas hasta activar el próximo lapso.';
+      setEntradaPushToast({ type: 'error', message: msg });
+      if (entradaModalOpen) setEntradaMsg({ type: 'error', text: msg });
+      return;
+    }
+    setNotifyingEntradaId(idEntrada);
+    setEntradaPushToast(null);
+    setEntradaMsg(null);
+    try {
+      const res = await notifyEntradaPush(idEntrada);
+      await loadData();
+      const msg = res.mensaje || 'Notificación de hora de entrada procesada.';
+      const isOk = Boolean(res.queued || res.sent > 0 || res.totalDispositivos === 0);
+      setEntradaPushToast({ type: isOk ? 'success' : 'error', message: msg });
+      if (entradaModalOpen) {
+        setEntradaMsg({ type: isOk ? 'success' : 'error', text: msg });
+      }
+    } catch (err: any) {
+      const errMsg = err.message || 'Error al enviar notificación push de entrada.';
+      setEntradaPushToast({ type: 'error', message: errMsg });
+      if (entradaModalOpen) {
+        setEntradaMsg({ type: 'error', text: errMsg });
+      }
+    } finally {
+      setNotifyingEntradaId(null);
     }
   };
 
@@ -1459,6 +1633,59 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
                 </button>
               )}
             </div>
+          ) : liveClassStatus?.isEntrada && liveClassStatus.entrada ? (
+            <div className="p-3.5 sm:p-4 lg:p-5 rounded-xl lg:rounded-2xl bg-emerald-50/90 dark:bg-[#181818] border border-emerald-200 dark:border-emerald-900/50 shadow-xs flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2.5 lg:gap-4">
+              <div className="flex items-center space-x-3">
+                <div className="w-10 h-10 lg:w-12 lg:h-12 rounded-xl bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400 flex items-center justify-center border border-emerald-200 dark:border-emerald-800/50 shrink-0">
+                  <LogIn className="w-5 h-5 lg:w-6 lg:h-6 text-emerald-600 dark:text-emerald-400" />
+                </div>
+                <div>
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px]">
+                    <span className="font-bold text-emerald-800 dark:text-emerald-300">
+                      Hora de Entrada Institucional
+                    </span>
+                    <span aria-hidden="true" className="text-emerald-500">·</span>
+                    <span className="font-mono tabular-nums font-bold text-emerald-800 dark:text-emerald-400">
+                      {liveClassStatus.entrada.horaEntrada.slice(0, 5)}
+                    </span>
+                    <span aria-hidden="true" className="text-emerald-500">·</span>
+                    <span className="font-semibold text-emerald-700 dark:text-emerald-300">
+                      {liveClassStatus.entrada.nombreNivel || 'Toda la institución'}
+                    </span>
+                  </div>
+                  <h3 className="text-base lg:text-lg font-black text-emerald-950 dark:text-[#F4F4F5] leading-snug">
+                    {liveClassStatus.entrada.nombre}
+                  </h3>
+                  <p className="text-xs text-emerald-800 dark:text-[#A1A1AA] line-clamp-1 sm:line-clamp-none">
+                    {liveClassStatus.entrada.descripcion ||
+                      'Inicio de la jornada escolar. Los representantes reciben alerta push y aviso en Telegram al llegar la hora de entrada.'}
+                  </p>
+                </div>
+              </div>
+
+              {canManageGlobalScheduleTools && (
+                <button
+                  type="button"
+                  onClick={() => handleNotifyEntrada(liveClassStatus.entrada!.idEntrada)}
+                  disabled={
+                    isVacationNoLapso || notifyingEntradaId === liveClassStatus.entrada.idEntrada
+                  }
+                  title={
+                    isVacationNoLapso
+                      ? 'Notificaciones pausadas: no hay un lapso escolar activo'
+                      : 'Notificar Entrada por Push'
+                  }
+                  className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition-all shadow-sm flex items-center space-x-1.5 shrink-0 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed min-h-[38px]"
+                >
+                  {notifyingEntradaId === liveClassStatus.entrada.idEntrada ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <BellRing className="w-4 h-4" />
+                  )}
+                  <span>{isVacationNoLapso ? 'Entrada en pausa' : 'Notificar Entrada por Push'}</span>
+                </button>
+              )}
+            </div>
           ) : (
             <div className="px-4 py-3.5 sm:py-4 lg:py-6 rounded-xl lg:rounded-2xl bg-slate-50 dark:bg-[#181818] border border-slate-200 dark:border-[#27272A] flex items-center justify-center gap-3 text-left sm:text-center sm:flex-col sm:gap-1">
               <Clock className="w-5 h-5 lg:w-7 lg:h-7 text-slate-400 dark:text-[#71717A] shrink-0" />
@@ -1510,7 +1737,7 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
               Malla Horaria Semanal Oficial
             </h2>
             <p className="text-[11px] sm:text-xs text-slate-500 dark:text-[#A1A1AA] hidden sm:block">
-              Distribución visual por días con detección inteligente de cruces de sección, docentes, recesos y salida institucional
+              Distribución visual por días con detección inteligente de cruces de sección, docentes, entrada, recesos y salida institucional
             </p>
           </div>
 
@@ -1527,10 +1754,20 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
                   onClick={handleAutoResolve}
                   disabled={autoResolving}
                   className="px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-xl text-xs font-bold text-emerald-800 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/50 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 border border-emerald-200 dark:border-emerald-800 transition-colors flex items-center space-x-1.5 cursor-pointer shadow-2xs disabled:opacity-50 whitespace-nowrap"
-                  title="Resolver automáticamente cualquier solapamiento o choque de materias, secciones, docentes, recesos o salida"
+                  title="Resolver automáticamente cualquier solapamiento o choque de materias, secciones, docentes, entrada, recesos o salida"
                 >
                   <Wand2 className={`w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 ${autoResolving ? 'animate-spin' : ''}`} />
                   <span>{autoResolving ? 'Resolviendo...' : 'Auto-Resolver'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => openEntradaModal()}
+                  className="px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-xl text-xs font-bold text-emerald-800 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/50 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 border border-emerald-200 dark:border-emerald-800 transition-colors flex items-center space-x-1.5 cursor-pointer shadow-2xs whitespace-nowrap"
+                  title="Configurar hora oficial de entrada y notificación push / Telegram"
+                >
+                  <LogIn className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                  <span>Entrada ({entradasList.length})</span>
                 </button>
 
                 <button
@@ -1612,6 +1849,33 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
           </div>
         )}
 
+        {/* Entry Push Dispatch Toast */}
+        {entradaPushToast && (
+          <div
+            className={`mt-3 p-3 rounded-xl flex items-center justify-between border ${
+              entradaPushToast.type === 'success'
+                ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-900 dark:text-emerald-200'
+                : 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800 text-rose-900 dark:text-rose-200'
+            }`}
+          >
+            <div className="flex items-center space-x-2 text-xs font-bold">
+              {entradaPushToast.type === 'success' ? (
+                <BellRing className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+              ) : (
+                <AlertCircle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
+              )}
+              <span>{entradaPushToast.message}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setEntradaPushToast(null)}
+              className="text-xs font-bold px-2 py-0.5 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+            >
+              ✕
+            </button>
+          </div>
+        )}
+
         {/* Departure Push Dispatch Toast */}
         {salidaPushToast && (
           <div
@@ -1639,9 +1903,52 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
           </div>
         )}
 
-        {/* Slim Unified Institutional Recesses & Departure Strip */}
-        {(recesosList.length > 0 || salidasList.length > 0) && (
+        {/* Slim Unified Institutional Entry, Recesses & Departure Strip */}
+        {(entradasList.length > 0 || recesosList.length > 0 || salidasList.length > 0) && (
           <div className="mt-3 px-3 py-2 rounded-xl bg-slate-50/90 dark:bg-[#181818] border border-slate-200 dark:border-[#27272A] flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[11px]">
+            {entradasList.map((ent) => (
+              <div
+                key={ent.idEntrada}
+                className={`inline-flex items-center gap-1.5 ${
+                  ent.activo !== false
+                    ? 'text-emerald-800 dark:text-emerald-300'
+                    : 'text-slate-400 dark:text-zinc-500 line-through'
+                }`}
+                title={ent.descripcion || ent.nombre}
+              >
+                <LogIn className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                <span className="font-semibold">{ent.nombre}</span>
+                <span className="font-mono tabular-nums font-bold">{ent.horaEntrada.slice(0, 5)}</span>
+                <span className="text-slate-500 dark:text-zinc-400">
+                  · {ent.nombreNivel || 'General'}
+                </span>
+                {canManageGlobalScheduleTools && ent.activo !== false && (
+                  <button
+                    type="button"
+                    onClick={() => handleNotifyEntrada(ent.idEntrada)}
+                    disabled={isVacationNoLapso || notifyingEntradaId === ent.idEntrada}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-bold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+                    title={
+                      isVacationNoLapso
+                        ? 'Notificaciones pausadas: no hay un lapso escolar activo'
+                        : 'Enviar notificación push y Telegram de hora de entrada ahora'
+                    }
+                  >
+                    {notifyingEntradaId === ent.idEntrada ? (
+                      <Loader2 className="w-2.5 h-2.5 animate-spin" />
+                    ) : (
+                      <Send className="w-2.5 h-2.5" />
+                    )}
+                    <span>{isVacationNoLapso ? 'Pausa' : 'Avisar'}</span>
+                  </button>
+                )}
+              </div>
+            ))}
+
+            {entradasList.length > 0 && (recesosList.length > 0 || salidasList.length > 0) && (
+              <span className="text-slate-300 dark:text-zinc-700 hidden sm:inline" aria-hidden="true">|</span>
+            )}
+
             {recesosList.map((rec) => (
               <div
                 key={rec.idReceso}
@@ -1833,6 +2140,9 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
                 const activeRecesos = recesosList
                   .filter((r) => r.activo !== false)
                   .sort((a, b) => a.horaInicio.localeCompare(b.horaInicio));
+                const activeEntradas = entradasList
+                  .filter((e) => e.activo !== false && (!e.idAno || e.idAno === selectedAnoId))
+                  .sort((a, b) => a.horaEntrada.localeCompare(b.horaEntrada));
                 const activeSalidas = salidasList
                   .filter((s) => s.activo !== false && (!s.idAno || s.idAno === selectedAnoId))
                   .sort((a, b) => a.horaSalida.localeCompare(b.horaSalida));
@@ -1886,14 +2196,35 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
                         <p className="text-slate-500 dark:text-zinc-400 text-xs">
                           No hay materias programadas para el {dia} con los filtros actuales.
                         </p>
-                        {(activeRecesos.length > 0 || activeSalidas.length > 0) && (
+                        {(activeEntradas.length > 0 || activeRecesos.length > 0 || activeSalidas.length > 0) && (
                           <p className="text-[11px] text-slate-500 dark:text-zinc-400">
-                            Aplica horario regular de recesos ({activeRecesos.length}) y salida ({activeSalidas.length}).
+                            Aplica horario regular de entrada ({activeEntradas.length}), recesos ({activeRecesos.length}) y salida ({activeSalidas.length}).
                           </p>
                         )}
                       </div>
                     ) : (
                       <div className="divide-y divide-slate-100 dark:divide-[#27272A] sm:divide-y-0 sm:grid sm:grid-cols-2 sm:gap-2 sm:p-2.5 sm:bg-slate-50/60 sm:dark:bg-[#161618]">
+                        {activeEntradas.map((ent) => (
+                          <div
+                            key={`mob-ent-${ent.idEntrada}`}
+                            className="sm:col-span-2 px-3 py-1.5 sm:rounded-lg bg-emerald-50/90 dark:bg-emerald-950/30 text-emerald-900 dark:text-emerald-200 sm:border sm:border-emerald-200/80 sm:dark:border-emerald-800/60 text-[11px] flex items-center justify-between gap-2"
+                            title={ent.descripcion || ent.nombre}
+                          >
+                            <div className="flex items-center gap-1.5 font-semibold min-w-0">
+                              <LogIn className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                              <span className="truncate">{ent.nombre}</span>
+                              {ent.notificarPush && (
+                                <span className="text-[10px] text-emerald-700 dark:text-emerald-300 shrink-0">
+                                  · Push
+                                </span>
+                              )}
+                            </div>
+                            <span className="font-mono tabular-nums text-[11px] font-bold text-emerald-800 dark:text-emerald-300 shrink-0">
+                              {ent.horaEntrada.slice(0, 5)}
+                            </span>
+                          </div>
+                        ))}
+
                         {mobileTimelineItems.map((item) => {
                           if (item.kind === 'recess') {
                             const rec = item.rec;
@@ -2110,6 +2441,9 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
                 const activeRecesos = recesosList
                   .filter((r) => r.activo !== false)
                   .sort((a, b) => a.horaInicio.localeCompare(b.horaInicio));
+                const activeEntradas = entradasList
+                  .filter((e) => e.activo !== false && (!e.idAno || e.idAno === selectedAnoId))
+                  .sort((a, b) => a.horaEntrada.localeCompare(b.horaEntrada));
                 const activeSalidas = salidasList
                   .filter((s) => s.activo !== false && (!s.idAno || s.idAno === selectedAnoId))
                   .sort((a, b) => a.horaSalida.localeCompare(b.horaSalida));
@@ -2139,14 +2473,29 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
                         <p className="text-slate-500 dark:text-zinc-400 text-[11px] lg:text-xs">
                           Sin bloques
                         </p>
-                        {(activeRecesos.length > 0 || activeSalidas.length > 0) && (
+                        {(activeEntradas.length > 0 || activeRecesos.length > 0 || activeSalidas.length > 0) && (
                           <span className="text-[10px] text-slate-500 dark:text-zinc-400">
-                            Recesos y salida vigentes
+                            Entrada, recesos y salida vigentes
                           </span>
                         )}
                       </div>
                     ) : (
                       <div className="space-y-1.5 lg:space-y-2 flex-1">
+                        {activeEntradas.map((ent) => (
+                          <div
+                            key={`lg-ent-${ent.idEntrada}`}
+                            className="py-1 px-2 rounded-lg bg-emerald-50/90 dark:bg-emerald-950/30 text-emerald-900 dark:text-emerald-200 border border-emerald-200/80 dark:border-emerald-800/60 text-[10px] font-semibold flex items-center justify-between gap-1"
+                            title={`${ent.nombre} (${ent.horaEntrada.slice(0, 5)})`}
+                          >
+                            <span className="inline-flex items-center gap-1 min-w-0">
+                              <LogIn className="w-3 h-3 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                              <span className="truncate">{ent.nombre}</span>
+                            </span>
+                            <span className="font-mono tabular-nums text-emerald-800 dark:text-emerald-300 shrink-0">
+                              {ent.horaEntrada.slice(0, 5)}
+                            </span>
+                          </div>
+                        ))}
                         {(() => {
                           const desktopTimelineItems: Array<
                             | { kind: 'class'; sortTime: string; block: Horario }
@@ -2736,7 +3085,7 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
                 {conflictChecking ? (
                   <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#181818] text-slate-500 dark:text-[#A1A1AA] text-xs flex items-center gap-2">
                     <Clock className="w-4 h-4 animate-spin text-indigo-600 dark:text-indigo-400" />
-                    <span>Verificando disponibilidad de sección, docente, recesos y salida...</span>
+                    <span>Verificando disponibilidad de sección, docente, entrada, recesos y salida...</span>
                   </div>
                 ) : conflictResult?.hasConflict ? (
                   <div className="p-3.5 rounded-2xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 space-y-2">
@@ -2768,7 +3117,7 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
                   <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/35 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200 text-xs flex items-center gap-2">
                     <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
                     <span className="font-semibold">
-                      Horario disponible: Sin colisión de sección, docente, recesos ni hora de salida.
+                      Horario disponible: Sin colisión de sección, docente, entrada, recesos ni hora de salida.
                     </span>
                   </div>
                 )}
@@ -3006,6 +3355,279 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
                   className="px-5 py-2 rounded-xl text-xs font-bold text-white bg-amber-600 hover:bg-amber-700 shadow-sm cursor-pointer disabled:opacity-50"
                 >
                   {savingRecess ? 'Guardando...' : editingRecess ? 'Actualizar Receso' : 'Guardar Receso'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* 4.9 Institutional Entry Time (Hora de Entrada) Modal */}
+      {entradaModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4"
+          onClick={() => {
+            if (!savingEntrada) setEntradaModalOpen(false);
+          }}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="entrada-modal-title"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white dark:bg-[#121212] rounded-3xl max-w-lg w-full max-h-[90vh] overflow-y-auto shadow-2xl border border-slate-200 dark:border-[#27272A] p-6 animate-in fade-in zoom-in-95 duration-150"
+          >
+            <div className="flex items-center justify-between pb-4 border-b border-slate-100 dark:border-[#27272A] mb-4">
+              <div className="flex items-center space-x-2.5">
+                <div className="p-2 bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 rounded-xl">
+                  <LogIn className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 id="entrada-modal-title" className="font-bold text-base text-slate-900 dark:text-[#F4F4F5]">
+                    Hora de Entrada Institucional
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-[#A1A1AA]">
+                    Configuración de entrada escolar y notificaciones Push / Telegram
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEntradaModalOpen(false)}
+                aria-label="Cerrar ventana de entradas"
+                className="text-slate-500 dark:text-zinc-400 hover:text-slate-700 dark:hover:text-zinc-200 p-1.5 rounded-lg cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {entradaMsg && (
+              <div
+                className={`mb-4 p-3 rounded-xl text-xs font-bold flex items-center justify-between border ${
+                  entradaMsg.type === 'success'
+                    ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200'
+                    : 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200'
+                }`}
+              >
+                <span>{entradaMsg.text}</span>
+                <button
+                  type="button"
+                  onClick={() => setEntradaMsg(null)}
+                  className="text-xs font-bold px-1.5 py-0.5 rounded hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+                >
+                  ✕
+                </button>
+              </div>
+            )}
+
+            {/* List of existing entry rules */}
+            <div className="space-y-2 mb-5">
+              <p className="text-xs font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+                Horas de Entrada Configuradas ({entradasList.length}):
+              </p>
+              {entradasList.length === 0 ? (
+                <div className="p-4 rounded-xl border border-dashed border-slate-200 dark:border-[#27272A] text-center text-xs text-slate-400 dark:text-slate-500">
+                  No hay horas de entrada registradas actualmente.
+                </div>
+              ) : (
+                entradasList.map((ent) => (
+                  <div
+                    key={ent.idEntrada}
+                    className="p-3 rounded-xl border border-slate-200 dark:border-[#27272A] bg-slate-50 dark:bg-[#181818] flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                  >
+                    <div>
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="font-bold text-xs text-slate-900 dark:text-[#F4F4F5]">{ent.nombre}</span>
+                        <span className="font-mono text-[11px] font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/60 px-2 py-0.5 rounded border border-emerald-200 dark:border-emerald-800">
+                          {ent.horaEntrada.slice(0, 5)}
+                        </span>
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-white dark:bg-[#121212] text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-[#27272A]">
+                          {ent.nombreNivel || 'Toda la institución'}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => handleToggleEntrada(ent.idEntrada)}
+                          className={`text-[10px] font-bold px-2 py-0.5 rounded-full border cursor-pointer transition-all ${
+                            ent.activo
+                              ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 border-emerald-300 dark:border-emerald-800'
+                              : 'bg-slate-200 dark:bg-[#27272A] text-slate-600 dark:text-slate-400 border-slate-300 dark:border-[#3F3F46]'
+                          }`}
+                          title="Clic para activar o desactivar esta hora de entrada"
+                        >
+                          {ent.activo ? '● Activa' : '○ Inactiva'}
+                        </button>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 mt-1 text-[11px] text-slate-500 dark:text-[#A1A1AA]">
+                        <span>
+                          {ent.notificarPush ? '🔔 Push automático activado' : '🔕 Solo notificación manual'}
+                        </span>
+                        {ent.ultimaNotificacionFecha && (
+                          <span className="font-mono text-[10px] text-emerald-700 dark:text-emerald-400">
+                            • Último aviso: {ent.ultimaNotificacionFecha}{' '}
+                            {ent.ultimaNotificacionHora || ''}
+                          </span>
+                        )}
+                      </div>
+                      {ent.descripcion && (
+                        <p className="text-[11px] text-slate-500 dark:text-[#A1A1AA] mt-0.5">{ent.descripcion}</p>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-1.5 self-end sm:self-auto shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => handleNotifyEntrada(ent.idEntrada)}
+                        disabled={isVacationNoLapso || notifyingEntradaId === ent.idEntrada}
+                        className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                        title={
+                          isVacationNoLapso
+                            ? 'Notificaciones pausadas: no hay un lapso escolar activo'
+                            : 'Notificar ahora por Web Push y Telegram'
+                        }
+                      >
+                        {notifyingEntradaId === ent.idEntrada ? (
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                        ) : (
+                          <BellRing className="w-3 h-3" />
+                        )}
+                        <span>{isVacationNoLapso ? 'En pausa' : 'Notificar'}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => openEntradaModal(ent)}
+                        className="p-1.5 rounded-lg text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 cursor-pointer"
+                        title="Editar"
+                      >
+                        <Edit2 className="w-3.5 h-3.5" />
+                      </button>
+
+                      {confirmDeleteEntradaId === ent.idEntrada ? (
+                        <div className="flex items-center gap-1 animate-in fade-in duration-150">
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteEntrada(ent.idEntrada)}
+                            className="px-2 py-1 rounded-lg text-[10px] font-bold bg-rose-600 hover:bg-rose-700 text-white cursor-pointer shadow-2xs"
+                          >
+                            Confirmar
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteEntradaId(null)}
+                            className="px-1.5 py-1 rounded-lg text-[10px] font-bold bg-slate-200 dark:bg-[#27272A] text-slate-700 dark:text-slate-300 hover:bg-slate-300 cursor-pointer"
+                          >
+                            ✕
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteEntradaId(ent.idEntrada)}
+                          className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
+                          title="Eliminar esta hora de entrada"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+
+            {/* Form to create/edit entry */}
+            <form onSubmit={handleSaveEntrada} className="space-y-3 pt-3 border-t border-slate-100 dark:border-[#27272A]">
+              <p className="text-xs font-bold text-slate-800 dark:text-[#F4F4F5]">
+                {editingEntrada ? 'Editar Hora de Entrada:' : 'Agregar Nueva Hora de Entrada:'}
+              </p>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Nombre:</label>
+                <input
+                  type="text"
+                  required
+                  placeholder="Ej: Hora de Entrada Oficial, Entrada Turno Mañana"
+                  value={entradaForm.nombre}
+                  onChange={(e) => setEntradaForm({ ...entradaForm, nombre: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl text-xs border border-slate-200 dark:border-[#27272A] bg-slate-50 dark:bg-[#181818] text-slate-900 dark:text-[#F4F4F5] focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Hora de Entrada:
+                  </label>
+                  <input
+                    type="time"
+                    required
+                    value={entradaForm.horaEntrada}
+                    onChange={(e) => setEntradaForm({ ...entradaForm, horaEntrada: e.target.value })}
+                    className="w-full px-3 py-1.5 rounded-xl text-xs font-mono font-bold border border-slate-200 dark:border-[#27272A] bg-slate-50 dark:bg-[#181818] text-slate-900 dark:text-[#F4F4F5]"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Alcance (Año Escolar):
+                  </label>
+                  <select
+                    value={entradaForm.idAno ?? 0}
+                    onChange={(e) => {
+                      const v = Number(e.target.value);
+                      setEntradaForm({ ...entradaForm, idAno: v > 0 ? v : null });
+                    }}
+                    className="w-full px-3 py-2 rounded-xl text-xs font-bold border border-slate-200 dark:border-[#27272A] bg-slate-50 dark:bg-[#181818] text-slate-900 dark:text-[#F4F4F5] cursor-pointer"
+                  >
+                    <option value={0}>Toda la institución</option>
+                    {anos.map((a) => (
+                      <option key={a.idAno} value={a.idAno}>
+                        {a.nombreNivel}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <label className="flex items-center gap-2 p-2.5 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/25 border border-emerald-200 dark:border-emerald-800/60 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={entradaForm.notificarPush}
+                  onChange={(e) => setEntradaForm({ ...entradaForm, notificarPush: e.target.checked })}
+                  className="rounded border-emerald-300 text-emerald-600 focus:ring-emerald-500"
+                />
+                <span className="text-xs font-semibold text-emerald-900 dark:text-emerald-200">
+                  Notificar automáticamente por Web Push y Telegram al llegar la hora de entrada
+                </span>
+              </label>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Descripción (Opcional):
+                </label>
+                <input
+                  type="text"
+                  placeholder="Ej: Apertura del portón e inicio de la jornada escolar"
+                  value={entradaForm.descripcion}
+                  onChange={(e) => setEntradaForm({ ...entradaForm, descripcion: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl text-xs border border-slate-200 dark:border-[#27272A] bg-slate-50 dark:bg-[#181818] text-slate-900 dark:text-[#F4F4F5] focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                />
+              </div>
+
+              <div className="pt-3 flex items-center justify-end space-x-2">
+                <button
+                  type="button"
+                  onClick={() => setEntradaModalOpen(false)}
+                  className="px-4 py-2 rounded-xl text-xs font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#181818] cursor-pointer"
+                >
+                  Cerrar
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingEntrada}
+                  className="px-5 py-2 rounded-xl text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 shadow-sm cursor-pointer disabled:opacity-50"
+                >
+                  {savingEntrada ? 'Guardando...' : editingEntrada ? 'Actualizar Entrada' : 'Guardar Entrada'}
                 </button>
               </div>
             </form>
