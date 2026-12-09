@@ -1,8 +1,9 @@
 // Service Worker oficial de EduAsist: Instalabilidad PWA (App Shell + Fetch) y Notificaciones Web Push en Tiempo Real
 
-const CACHE_NAME = 'eduasist-pwa-v3';
+const CACHE_NAME = 'eduasist-pwa-v4';
 const APP_SHELL_ASSETS = [
   '/',
+  '/theme-init.js',
   '/manifest.webmanifest',
   '/manifest.webmanifest?v=eduasist',
   '/pwa-192x192.png',

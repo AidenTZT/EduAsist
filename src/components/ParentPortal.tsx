@@ -1516,7 +1516,7 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
             <div className="flex items-center justify-between text-[11px] text-slate-400 dark:text-slate-500 pt-1">
               <span className="flex items-center gap-1">
                 <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                Autenticación Local Bcrypt + JWT
+                Acceso Institucional Seguro
               </span>
               <span>Acceso Privado</span>
             </div>
@@ -1683,7 +1683,7 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
         <div className="text-left sm:text-right">
           <p className="text-[11px] text-white/80 font-medium">Plantel Oficial</p>
           <p className="text-xs font-bold truncate max-w-xs sm:max-w-md">
-            {portalData?.configuracion.nombreInstitucion || 'Liceo Nacional Bolivariano'}
+            {portalData?.configuracion.nombreInstitucion || 'Plantel Oficial'}
           </p>
         </div>
       </div>
@@ -1927,7 +1927,7 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
               </li>
               <li>
                 Abre <strong>EduAsist</strong> desde el nuevo ícono en tu pantalla de inicio, inicia sesión y pulsa{' '}
-                <strong>&ldquo;Activar Alertas Push&rdquo;</strong>.
+                <strong>&ldquo;Activar Alertas&rdquo;</strong>.
               </li>
             </ol>
           </div>
@@ -1972,7 +1972,7 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
             <Smartphone className="w-4 h-4 shrink-0" />
             <span>
               Otro representante ya tiene alertas activas en este dispositivo. Pulsa{' '}
-              <strong>&ldquo;Activar Alertas Push&rdquo;</strong> para vincular también tu cuenta sin afectar a las demás.
+              <strong>&ldquo;Activar Alertas&rdquo;</strong> para vincular también tu cuenta sin afectar a las demás.
             </span>
           </div>
         )}

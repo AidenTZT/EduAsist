@@ -150,13 +150,15 @@ export async function triggerMilestonePush(
   const institutionName = config.nombreInstitucion;
 
   if (options.trigger === 'auto') {
-    const alreadyDispatched = await db.hasMilestoneDispatchedToday(
-      clock.dateYmd,
+    const claim = await db.tryClaimAutoMilestoneDispatch({
+      date: clock.dateYmd,
       tipo,
-      'auto',
-      { institutionId, institutionName }
-    );
-    if (alreadyDispatched) {
+      sentAt: new Date().toISOString(),
+      targetReps: targets.targetRepresentantes,
+      institutionId: institutionId || null,
+      institutionName,
+    });
+    if (!claim.claimed) {
       return {
         success: true,
         tipo,
@@ -226,7 +228,7 @@ export async function triggerMilestonePush(
   }
 
   const sentAt = new Date().toISOString();
-  await db.recordMilestoneDispatch(
+  await db.updateMilestoneDispatchResult(
     {
       date: clock.dateYmd,
       tipo,
@@ -444,17 +446,24 @@ export async function executeSalidaPushNotification(
   const clock = clockOverride || getSchoolClockInTimezone();
   const payload = preloadedPayload || (await db.getSalidasPushDispatchPayload(idSalida));
 
-  if (motivo === 'auto' && payload.salida.ultimaNotificacionAutoFecha === clock.dateYmd) {
-    return {
-      salida: payload.salida,
-      sent: 0,
-      failed: 0,
-      totalDispositivos: 0,
-      totalRepresentantes: 0,
-      expiredRemoved: 0,
-      fallidosRed: 0,
-      duracionMs: 0,
-    };
+  if (motivo === 'auto') {
+    const claimed = await db.tryClaimAutoSalidaNotification(
+      payload.salida.idSalida,
+      clock.dateYmd,
+      clock.timeHHMM
+    );
+    if (!claimed) {
+      return {
+        salida: payload.salida,
+        sent: 0,
+        failed: 0,
+        totalDispositivos: 0,
+        totalRepresentantes: 0,
+        expiredRemoved: 0,
+        fallidosRed: 0,
+        duracionMs: 0,
+      };
+    }
   }
 
   if (!skipInboxPersist) {

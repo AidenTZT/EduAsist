@@ -72,6 +72,7 @@ export interface TelegramAnnouncementResult {
 }
 
 let cachedFileConfig: StoredTelegramSecretFile | null | undefined = undefined;
+let cachedFileConfigMtimeMs: number | null = null;
 let configWriteQueue: Promise<unknown> = Promise.resolve();
 
 function maskBotToken(token: string): string | null {
@@ -87,11 +88,12 @@ function maskBotToken(token: string): string | null {
 }
 
 async function readStoredSecretFile(): Promise<StoredTelegramSecretFile | null> {
-  if (cachedFileConfig !== undefined) {
-    return cachedFileConfig;
-  }
-
   try {
+    const st = await fs.promises.stat(TELEGRAM_CONFIG_FILE);
+    if (cachedFileConfig !== undefined && cachedFileConfigMtimeMs === st.mtimeMs) {
+      return cachedFileConfig;
+    }
+
     const raw = await fs.promises.readFile(TELEGRAM_CONFIG_FILE, 'utf-8');
     const parsed = JSON.parse(raw) as Partial<StoredTelegramSecretFile> | null;
     if (parsed && typeof parsed === 'object') {
@@ -101,15 +103,21 @@ async function readStoredSecretFile(): Promise<StoredTelegramSecretFile | null> 
         ...(typeof parsed.channelId === 'string' ? { channelId: parsed.channelId.trim() } : {}),
         updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : new Date().toISOString(),
       };
+      cachedFileConfigMtimeMs = st.mtimeMs;
       return cachedFileConfig;
     }
+    cachedFileConfigMtimeMs = st.mtimeMs;
   } catch (err: any) {
-    if (err?.code !== 'ENOENT') {
-      console.warn('[TelegramChannel] No se pudo leer telegram-config.json; usando valores por defecto.');
+    if (err?.code === 'ENOENT') {
+      cachedFileConfig = null;
+      cachedFileConfigMtimeMs = null;
+      return null;
     }
+    console.warn('[TelegramChannel] No se pudo leer telegram-config.json; usando valores por defecto.');
   }
 
   cachedFileConfig = null;
+  cachedFileConfigMtimeMs = null;
   return null;
 }
 
@@ -124,6 +132,7 @@ async function writeStoredSecretFile(next: StoredTelegramSecretFile | null): Pro
       if (err?.code !== 'ENOENT') throw err;
     }
     cachedFileConfig = null;
+    cachedFileConfigMtimeMs = null;
     return;
   }
 
@@ -145,6 +154,12 @@ async function writeStoredSecretFile(next: StoredTelegramSecretFile | null): Pro
     // Algunos sistemas de archivos no soportan chmod estricto
   }
   cachedFileConfig = next;
+  try {
+    const st = await fs.promises.stat(TELEGRAM_CONFIG_FILE);
+    cachedFileConfigMtimeMs = st.mtimeMs;
+  } catch {
+    cachedFileConfigMtimeMs = null;
+  }
 }
 
 async function resolveEffectiveTelegramConfig(): Promise<ResolvedTelegramRuntimeConfig> {
@@ -238,8 +253,6 @@ export async function updateTelegramChannelConfig(input: {
   enabled?: boolean;
   botToken?: string;
   channelId?: string;
-  institutionFilterId?: string;
-  institutionDisplayName?: string;
   events?: Partial<TelegramEventSwitches>;
   clearCredentials?: boolean;
   useEnvDefaults?: boolean;
@@ -369,7 +382,7 @@ function resolveHeaderInstitutionName(
  */
 export async function sendTelegramChannelAnnouncement(
   message: string,
-  options?: { eventType?: TelegramEventType }
+  options?: { eventType?: TelegramEventType; forceTelemetryWrite?: boolean }
 ): Promise<TelegramAnnouncementResult> {
   const { status, botToken, channelId, dbConfig } = await resolveEffectiveTelegramConfig();
 
@@ -446,6 +459,7 @@ export async function sendTelegramChannelAnnouncement(
         status: 'error',
         sentAt: new Date().toISOString(),
         error: description,
+        force: true,
       });
       return {
         ok: false,
@@ -458,6 +472,7 @@ export async function sendTelegramChannelAnnouncement(
       status: 'ok',
       sentAt: new Date().toISOString(),
       error: null,
+      force: Boolean(options?.forceTelemetryWrite),
     });
 
     return {
@@ -475,6 +490,7 @@ export async function sendTelegramChannelAnnouncement(
       status: 'error',
       sentAt: new Date().toISOString(),
       error: safeMsg,
+      force: true,
     });
     return {
       ok: false,
@@ -750,7 +766,7 @@ export async function sendTelegramTestAnnouncement(params?: {
     `🕒 Fecha y hora (Venezuela): ${getNowCaracasDisplay()} (${SCHOOL_TIMEZONE})`,
   ];
 
-  return sendTelegramChannelAnnouncement(lines.join('\n'));
+  return sendTelegramChannelAnnouncement(lines.join('\n'), { forceTelemetryWrite: true });
 }
 
 export async function sendTelegramCustomBroadcast(params: {
@@ -778,5 +794,5 @@ export async function sendTelegramCustomBroadcast(params: {
     `🕒 Fecha y hora (Venezuela): ${getNowCaracasDisplay()} (${SCHOOL_TIMEZONE})`,
   ];
 
-  return sendTelegramChannelAnnouncement(lines.join('\n'));
+  return sendTelegramChannelAnnouncement(lines.join('\n'), { forceTelemetryWrite: true });
 }

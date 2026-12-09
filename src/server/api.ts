@@ -9,6 +9,7 @@ import {
   setAuthCookie,
   clearAuthCookie,
   extractToken,
+  extractTokenWithSource,
   requireAuth,
   requireRole,
   validateDocenteOwnership,
@@ -372,7 +373,7 @@ apiRouter.post(
           type: 'staff',
           sid,
         });
-        setAuthCookie(res, token, STAFF_SESSION_MS);
+        setAuthCookie(res, token, STAFF_SESSION_MS, 'staff');
 
         await db.logAuditEvent({
           idUsuario: attempt.user.id,
@@ -409,7 +410,7 @@ apiRouter.post(
         rol: 'representante',
         type: 'representante',
       });
-      setAuthCookie(res, token, REP_SESSION_MS);
+      setAuthCookie(res, token, REP_SESSION_MS, 'representante');
 
       await db.logAuditEvent({
         idUsuario: attempt.representante.idRepresentante,
@@ -442,21 +443,29 @@ apiRouter.post(
 
 apiRouter.get('/auth/me', async (req: Request, res: Response) => {
   try {
-    const token = extractToken(req);
+    const extracted = extractTokenWithSource(req);
+    const token = extracted?.token;
+    const source = extracted?.source;
+    const sourcePortal: 'staff' | 'representante' | undefined =
+      source === 'staff_cookie'
+        ? 'staff'
+        : source === 'rep_cookie'
+        ? 'representante'
+        : undefined;
     if (!token) {
       return res.json({ authenticated: false });
     }
 
     const decoded = verifyToken(token);
     if (!decoded) {
-      clearAuthCookie(res);
+      if (sourcePortal) clearAuthCookie(res, sourcePortal);
       return res.json({ authenticated: false });
     }
 
     if (decoded.type === 'staff') {
       const sessionCheck = await validateAndTouchStaffSession(decoded);
       if (!sessionCheck.valid) {
-        clearAuthCookie(res);
+        clearAuthCookie(res, 'staff');
         return res.json({
           authenticated: false,
           code: sessionCheck.code,
@@ -476,7 +485,7 @@ apiRouter.get('/auth/me', async (req: Request, res: Response) => {
           decoded.userId,
           decoded.exp ? decoded.exp * 1000 : undefined
         );
-        clearAuthCookie(res);
+        clearAuthCookie(res, 'staff');
         return res.json({ authenticated: false });
       }
       return res.json({
@@ -492,7 +501,7 @@ apiRouter.get('/auth/me', async (req: Request, res: Response) => {
     if (decoded.type === 'representante') {
       const rep = await db.getRepresentanteById(decoded.userId);
       if (!rep || rep.activo === false) {
-        clearAuthCookie(res);
+        clearAuthCookie(res, 'representante');
         return res.json({ authenticated: false });
       }
       let refreshedToken: string | undefined;
@@ -503,7 +512,7 @@ apiRouter.get('/auth/me', async (req: Request, res: Response) => {
           rol: 'representante',
           type: 'representante',
         });
-        setAuthCookie(res, refreshedToken, REP_SESSION_MS);
+        setAuthCookie(res, refreshedToken, REP_SESSION_MS, 'representante');
         res.setHeader('X-Eduasist-Refreshed-Token', refreshedToken);
       }
       return res.json({
@@ -515,7 +524,7 @@ apiRouter.get('/auth/me', async (req: Request, res: Response) => {
       });
     }
 
-    clearAuthCookie(res);
+    if (sourcePortal) clearAuthCookie(res, sourcePortal);
     return res.json({ authenticated: false });
   } catch (error) {
     console.error('Error in GET /api/auth/me:', error);
@@ -533,11 +542,25 @@ apiRouter.post('/auth/heartbeat', requireAuth, requireStaffSession, (_req: Reque
 });
 
 apiRouter.post('/auth/logout', async (req: Request, res: Response) => {
+  const requestedPortal =
+    req.body?.portalType === 'staff' || req.body?.portalType === 'representante'
+      ? (req.body.portalType as 'staff' | 'representante')
+      : undefined;
+  let resolvedPortal: 'staff' | 'representante' | undefined = requestedPortal;
   try {
-    const token = extractToken(req);
+    const extracted = extractTokenWithSource(req);
+    const token = extracted?.token;
+    const source = extracted?.source;
+    if (!resolvedPortal) {
+      if (source === 'staff_cookie') resolvedPortal = 'staff';
+      else if (source === 'rep_cookie') resolvedPortal = 'representante';
+    }
     if (token) {
       const decoded = verifyToken(token);
       if (decoded) {
+        if (!resolvedPortal && (decoded.type === 'staff' || decoded.type === 'representante')) {
+          resolvedPortal = decoded.type;
+        }
         if (decoded.type === 'staff') {
           await revokeStaffSession(
             resolveStaffSessionId(decoded),
@@ -558,10 +581,10 @@ apiRouter.post('/auth/logout', async (req: Request, res: Response) => {
         });
       }
     }
-    clearAuthCookie(res);
+    clearAuthCookie(res, resolvedPortal);
     return res.json({ success: true });
   } catch {
-    clearAuthCookie(res);
+    clearAuthCookie(res, resolvedPortal);
     return res.json({ success: true });
   }
 });
@@ -2829,6 +2852,22 @@ const handleRegistrarAsistenciaBatch = async (req: Request, res: Response) => {
       return;
     }
 
+    const todayStr = getLocalTodayDateString();
+    if (fecha > todayStr) {
+      return res.status(400).json({
+        error: `No se puede registrar asistencia para una fecha futura (${fecha}).`,
+        code: 'FUTURE_ATTENDANCE_DATE',
+      });
+    }
+
+    const activeLapso = await db.getActiveLapso();
+    if (activeLapso && (fecha < activeLapso.fechaInicio || fecha > activeLapso.fechaFin)) {
+      return res.status(400).json({
+        error: `La fecha ${fecha} está fuera del rango vigente del ${activeLapso.nombre} (${activeLapso.fechaInicio} al ${activeLapso.fechaFin}).`,
+        code: 'DATE_OUTSIDE_ACTIVE_LAPSO',
+      });
+    }
+
     const nonWorkingCheck = await db.verificarDiaNoLaborable(fecha);
     if (nonWorkingCheck.esNoLaborable) {
       return res.status(400).json({
@@ -4017,8 +4056,6 @@ apiRouter.put(
         enabled,
         botToken,
         channelId,
-        institutionFilterId,
-        institutionDisplayName,
         events,
         clearCredentials,
         useEnvDefaults,
@@ -4026,8 +4063,6 @@ apiRouter.put(
         enabled?: boolean;
         botToken?: string;
         channelId?: string;
-        institutionFilterId?: string;
-        institutionDisplayName?: string;
         events?: Partial<{
           asistenciaSeccion: boolean;
           horaLibre: boolean;
@@ -4043,8 +4078,6 @@ apiRouter.put(
         enabled,
         botToken,
         channelId,
-        institutionFilterId,
-        institutionDisplayName,
         events,
         clearCredentials,
         useEnvDefaults,

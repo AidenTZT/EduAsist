@@ -164,9 +164,7 @@ export const AcademicManager: React.FC<AcademicManagerProps> = ({
 
   // Institutional Configuration state
   const [configAnoLectivo, setConfigAnoLectivo] = useState<string>('2025 - 2026');
-  const [configNombrePlantel, setConfigNombrePlantel] = useState<string>(
-    'Liceo Nacional Bolivariano Gran Mariscal de Ayacucho'
-  );
+  const [configNombrePlantel, setConfigNombrePlantel] = useState<string>('');
   const [savingConfig, setSavingConfig] = useState<boolean>(false);
 
   // Horario de Receso, Salida & Alertas Push Automáticas

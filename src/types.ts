@@ -157,6 +157,12 @@ export interface Materia {
     apellidos: string;
     email: string;
   } | null;
+  docentesAsignados?: Array<{
+    idUsuario: number;
+    nombre: string;
+    apellidos: string;
+    email: string;
+  }>;
 }
 
 export interface DocenteMateria {
@@ -215,6 +221,7 @@ export interface Horario {
   nombreSeccion?: string;
   nombreMateria?: string;
   idDocente?: number | null;
+  docentesIds?: number[];
   docenteNombre?: string;
   docenteApellidos?: string;
   nombreDocente?: string;

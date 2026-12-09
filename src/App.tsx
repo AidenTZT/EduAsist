@@ -299,8 +299,16 @@ export default function App() {
     if (typeof window === 'undefined') return;
     const handleUnauthorized = (event: Event) => {
       const detail = (
-        event as CustomEvent<{ code?: string; message?: string; status?: number }>
+        event as CustomEvent<{
+          code?: string;
+          message?: string;
+          status?: number;
+          portal?: 'staff' | 'representante';
+        }>
       ).detail;
+      if (detail?.portal && detail.portal !== portalModeRef.current) {
+        return;
+      }
       loadSeqRef.current += 1;
       setLoading(false);
 
@@ -524,7 +532,7 @@ export default function App() {
   const handleLogoutStaff = async () => {
     clearStaffActivityStorage();
     try {
-      await logoutSession('manual');
+      await logoutSession('manual', 'staff');
     } catch (_) {}
     loadSeqRef.current += 1;
     clearSessionState();
@@ -536,10 +544,10 @@ export default function App() {
   const handleIdleLogoutStaff = async (options?: { fromOtherTab?: boolean }) => {
     clearStaffActivityStorage();
     if (options?.fromOtherTab) {
-      clearStoredAuthTokens();
+      clearStoredAuthTokens('staff');
     } else {
       try {
-        await logoutSession('idle_timeout');
+        await logoutSession('idle_timeout', 'staff');
       } catch (_) {}
     }
     loadSeqRef.current += 1;
@@ -552,7 +560,7 @@ export default function App() {
 
   const handleLogoutRepresentante = async () => {
     try {
-      await logoutSession('manual');
+      await logoutSession('manual', 'representante');
     } catch (_) {}
     setCurrentRepresentante(null);
     setActiveStaffUser(null);

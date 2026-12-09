@@ -52,37 +52,61 @@ const STAFF_AUTH_TOKEN_KEY = 'eduasist_auth_token';
 const REP_AUTH_TOKEN_KEY = 'eduasist_rep_auth_token';
 const LEGACY_AUTH_TOKEN_KEY = 'educontrol_auth_token';
 
-function getStoredToken(): string | null {
+type PortalAuthType = 'staff' | 'representante';
+
+function getActivePortalHint(): PortalAuthType {
   try {
-    if (typeof window !== 'undefined') {
-      if (window.sessionStorage) {
-        const staffToken =
-          window.sessionStorage.getItem(STAFF_AUTH_TOKEN_KEY) ||
-          window.sessionStorage.getItem(LEGACY_AUTH_TOKEN_KEY);
-        if (staffToken) return staffToken;
-      }
-      if (window.localStorage) {
-        const repToken = window.localStorage.getItem(REP_AUTH_TOKEN_KEY);
-        if (repToken) return repToken;
-      }
+    if (
+      typeof window !== 'undefined' &&
+      window.location.hash.replace('#', '').trim().toLowerCase() === 'portal-representante'
+    ) {
+      return 'representante';
     }
+  } catch {
+    // Ignorar en entornos sin window
+  }
+  return 'staff';
+}
+
+function getStoredTokenWithPortal(path?: string): {
+  token: string | null;
+  portal?: PortalAuthType;
+} {
+  try {
+    if (typeof window === 'undefined') return { token: null };
+    const isRepEndpoint = Boolean(
+      path && (path.startsWith('/portal/representante') || path.startsWith('/push/'))
+    );
+    const repToken = window.localStorage?.getItem(REP_AUTH_TOKEN_KEY) || null;
+    const staffToken =
+      window.sessionStorage?.getItem(STAFF_AUTH_TOKEN_KEY) ||
+      window.sessionStorage?.getItem(LEGACY_AUTH_TOKEN_KEY) ||
+      null;
+
+    if (isRepEndpoint || getActivePortalHint() === 'representante') {
+      if (repToken) return { token: repToken, portal: 'representante' };
+      return { token: null, portal: 'representante' };
+    }
+
+    if (staffToken) return { token: staffToken, portal: 'staff' };
+    if (repToken) return { token: repToken, portal: 'representante' };
   } catch {
     // Ignorar en entornos con storage restringido
   }
-  return null;
+  return { token: null };
 }
 
-function setStoredToken(token: string | null, portalType?: 'staff' | 'representante'): void {
+function setStoredToken(token: string | null, portalType?: PortalAuthType): void {
   try {
     if (typeof window === 'undefined') return;
 
     if (!token) {
       // Nunca eliminar eduasist_push_rep_binding ni suscripciones Web Push al cerrar o expirar sesión
-      if (window.sessionStorage) {
+      if (portalType !== 'representante' && window.sessionStorage) {
         window.sessionStorage.removeItem(STAFF_AUTH_TOKEN_KEY);
         window.sessionStorage.removeItem(LEGACY_AUTH_TOKEN_KEY);
       }
-      if (window.localStorage) {
+      if (portalType !== 'staff' && window.localStorage) {
         window.localStorage.removeItem(REP_AUTH_TOKEN_KEY);
       }
       return;
@@ -99,25 +123,26 @@ function setStoredToken(token: string | null, portalType?: 'staff' | 'representa
       return;
     }
 
-    // Por defecto (staff): sessionStorage por pestaña para proteger equipos compartidos
+    // Por defecto (staff): sessionStorage por pestaña sin borrar el token persistente del representante en otras pestañas
     if (window.sessionStorage) {
       window.sessionStorage.removeItem(LEGACY_AUTH_TOKEN_KEY);
       window.sessionStorage.setItem(STAFF_AUTH_TOKEN_KEY, token);
-    }
-    if (window.localStorage) {
-      window.localStorage.removeItem(REP_AUTH_TOKEN_KEY);
     }
   } catch {
     // Ignorar en entornos con storage restringido
   }
 }
 
-export function clearStoredAuthTokens(): void {
-  setStoredToken(null);
+export function clearStoredAuthTokens(portalType?: PortalAuthType): void {
+  setStoredToken(null, portalType);
 }
 
-function buildAuthHeaders(headersInit?: HeadersInit, body?: BodyInit | null): Headers {
-  const token = getStoredToken();
+function buildAuthHeaders(
+  headersInit?: HeadersInit,
+  body?: BodyInit | null,
+  tokenOverride?: string | null
+): Headers {
+  const token = tokenOverride !== undefined ? tokenOverride : getStoredTokenWithPortal().token;
   const headers = new Headers(headersInit || {});
   if (!headers.has('Content-Type') && body && !(body instanceof FormData)) {
     headers.set('Content-Type', 'application/json');
@@ -128,7 +153,12 @@ function buildAuthHeaders(headersInit?: HeadersInit, body?: BodyInit | null): He
   return headers;
 }
 
-function notifyUnauthorized(detail?: { code?: string; message?: string; status?: number }): void {
+function notifyUnauthorized(detail?: {
+  code?: string;
+  message?: string;
+  status?: number;
+  portal?: PortalAuthType;
+}): void {
   try {
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('eduasist:unauthorized', { detail }));
@@ -142,7 +172,8 @@ async function apiFetch<T>(
   path: string,
   options: RequestInit = {}
 ): Promise<T> {
-  const headers = buildAuthHeaders(options.headers, options.body);
+  const stored = getStoredTokenWithPortal(path);
+  const headers = buildAuthHeaders(options.headers, options.body, stored.token);
   const method = (options.method || 'GET').toUpperCase();
 
   const executeRequest = () =>
@@ -194,12 +225,17 @@ async function apiFetch<T>(
     (res.status === 401 && path !== '/auth/login') ||
     (res.status === 403 && data?.code === 'USER_INACTIVE')
   ) {
-    setStoredToken(null);
+    const targetPortal =
+      data?.code === 'SESSION_IDLE_TIMEOUT'
+        ? 'staff'
+        : stored.portal || getActivePortalHint();
+    setStoredToken(null, targetPortal);
     if (path !== '/auth/me') {
       notifyUnauthorized({
         code: data?.code,
         message: data?.error || data?.mensaje,
         status: res.status,
+        portal: targetPortal,
       });
     }
   }
@@ -269,10 +305,15 @@ export async function loginWithCredentials(
 }
 
 export async function fetchAuthMe(): Promise<AuthMeResponse> {
+  const storedBefore = getStoredTokenWithPortal('/auth/me');
   try {
     const res = await apiFetch<AuthMeResponse>('/auth/me');
     if (!res.authenticated) {
-      setStoredToken(null);
+      const targetPortal =
+        res.code === 'SESSION_IDLE_TIMEOUT'
+          ? 'staff'
+          : storedBefore.portal || getActivePortalHint();
+      setStoredToken(null, targetPortal);
     } else if (res.token && res.type) {
       setStoredToken(res.token, res.type);
     }
@@ -291,16 +332,26 @@ export async function sendStaffHeartbeat(): Promise<{
   return apiFetch('/auth/heartbeat', { method: 'POST' });
 }
 
-export async function logoutSession(reason?: 'manual' | 'idle_timeout'): Promise<void> {
+export async function logoutSession(
+  reason?: 'manual' | 'idle_timeout',
+  portalType?: PortalAuthType
+): Promise<void> {
+  const targetPortal = portalType || getStoredTokenWithPortal().portal;
   try {
     await apiFetch('/auth/logout', {
       method: 'POST',
-      body: reason ? JSON.stringify({ reason }) : undefined,
+      body:
+        reason || targetPortal
+          ? JSON.stringify({
+              ...(reason ? { reason } : {}),
+              ...(targetPortal ? { portalType: targetPortal } : {}),
+            })
+          : undefined,
     });
   } catch {
     // Continuar con la limpieza local incluso si la red falla
   } finally {
-    setStoredToken(null);
+    setStoredToken(null, targetPortal);
   }
 }
 
@@ -1405,8 +1456,6 @@ export interface TelegramConfigUpdatePayload {
   enabled?: boolean;
   botToken?: string;
   channelId?: string;
-  institutionFilterId?: string;
-  institutionDisplayName?: string;
   events?: Partial<TelegramEventSwitches>;
   clearCredentials?: boolean;
   useEnvDefaults?: boolean;

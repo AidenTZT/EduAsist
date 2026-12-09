@@ -338,16 +338,6 @@ export const updateTelegramConfigSchema = z.object({
         'Formato de canal inválido. Usa un ID numérico (ej. -1001234567890) o usuario público (ej. @canal_institucional).',
     })
     .optional(),
-  institutionFilterId: z
-    .string()
-    .trim()
-    .max(120, 'El identificador de institución no puede exceder 120 caracteres.')
-    .optional(),
-  institutionDisplayName: z
-    .string()
-    .trim()
-    .max(220, 'El nombre de institución no puede exceder 220 caracteres.')
-    .optional(),
   events: telegramEventsPatchSchema.optional(),
   clearCredentials: z.boolean().optional(),
   useEnvDefaults: z.boolean().optional(),

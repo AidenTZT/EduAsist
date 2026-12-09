@@ -23,28 +23,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
-    <script>
-      (function() {
-        try {
-          const savedTheme = localStorage.getItem('eduasist_theme') || localStorage.getItem('educontrol_theme');
-          const prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
-          const isDark = savedTheme === 'dark' || (!savedTheme && prefersDark);
-          const themeMeta = document.querySelector('meta[name="theme-color"]');
-          const iosStatusMeta = document.querySelector('meta[name="apple-mobile-web-app-status-bar-style"]');
-          if (isDark) {
-            document.documentElement.classList.add('dark');
-            document.documentElement.setAttribute('data-theme', 'dark');
-            if (themeMeta) themeMeta.setAttribute('content', '#000000');
-            if (iosStatusMeta) iosStatusMeta.setAttribute('content', 'black-translucent');
-          } else {
-            document.documentElement.classList.remove('dark');
-            document.documentElement.setAttribute('data-theme', 'light');
-            if (themeMeta) themeMeta.setAttribute('content', '#ffffff');
-            if (iosStatusMeta) iosStatusMeta.setAttribute('content', 'default');
-          }
-        } catch (e) {}
-      })();
-    </script>
+    <script src="/theme-init.js"></script>
   </head>
   <body class="bg-slate-50 dark:bg-[#000000] text-slate-900 dark:text-[#F4F4F5] font-sans antialiased min-h-screen transition-colors">
     <div id="root"></div>

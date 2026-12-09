@@ -642,16 +642,20 @@ export const AttendanceManager: React.FC<AttendanceManagerProps> = ({
     if (isDocente && estado === 'Reposo Médico') {
       return;
     }
+    const isPastDate = fecha < getLocalTodayDateString();
     const nowTime = getLocalNowTimeHHMMSS();
-    setAttendanceMap((prev) => ({
-      ...prev,
-      [idEstudiante]: {
-        ...prev[idEstudiante],
-        estado,
-        horaEntrada: nowTime,
-        isModified: true,
-      },
-    }));
+    setAttendanceMap((prev) => {
+      const existingHora = prev[idEstudiante]?.horaEntrada;
+      return {
+        ...prev,
+        [idEstudiante]: {
+          ...prev[idEstudiante],
+          estado,
+          horaEntrada: isPastDate && existingHora ? existingHora : nowTime,
+          isModified: true,
+        },
+      };
+    });
   };
 
   const handleCycleStatus = (idEstudiante: number) => {
@@ -672,16 +676,18 @@ export const AttendanceManager: React.FC<AttendanceManagerProps> = ({
     if (isDocente && estado === 'Reposo Médico') {
       return;
     }
+    const isPastDate = fecha < getLocalTodayDateString();
     const nowTime = getLocalNowTimeHHMMSS();
     const updated = { ...attendanceMap };
     sortedStudents.forEach((s) => {
       if (updated[s.idEstudiante]?.lockedByCoordination) {
         return;
       }
+      const existingHora = updated[s.idEstudiante]?.horaEntrada;
       updated[s.idEstudiante] = {
         ...updated[s.idEstudiante],
         estado,
-        horaEntrada: nowTime,
+        horaEntrada: isPastDate && existingHora ? existingHora : nowTime,
         isModified: true,
       };
     });

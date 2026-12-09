@@ -187,6 +187,13 @@ function numericCedulaValue(cedula: string): number {
   return digits ? Number(digits) : Number.MAX_SAFE_INTEGER;
 }
 
+function normalizeCedulaCompare(raw: unknown): string {
+  return String(raw || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '');
+}
+
 function timeToMinutes(hhmm: string): number {
   const [h, m] = String(hhmm || '00:00').split(':').map(Number);
   return (h || 0) * 60 + (m || 0);
@@ -245,6 +252,18 @@ export function sanitizeRepresentante(r: StoredRepresentante): Representante {
   };
 }
 
+function getDefaultAdminSeedPassword(): string {
+  return process.env.EDUASIST_MASTER_ADMIN_PASSWORD?.trim() || 'admin1234';
+}
+
+function getDefaultTeacherSeedPassword(): string {
+  return process.env.EDUASIST_DEFAULT_TEACHER_PASSWORD?.trim() || 'docente123';
+}
+
+function getDefaultRepSeedPassword(): string {
+  return process.env.EDUASIST_DEFAULT_REP_PASSWORD?.trim() || 'rep123';
+}
+
 function isMasterAdminUser(u: Pick<Usuario, 'nombre' | 'email' | 'cedula' | 'usuario'>): boolean {
   const nombreLower = (u.nombre || '').trim().toLowerCase();
   const emailLower = (u.email || '').trim().toLowerCase();
@@ -255,7 +274,6 @@ function isMasterAdminUser(u: Pick<Usuario, 'nombre' | 'email' | 'cedula' | 'usu
     usuarioLower === 'admin' ||
     emailLower === 'admin@eduasist.edu' ||
     emailLower === 'admin@educontrol.edu' ||
-    emailLower === 'adrian0424344@gmail.com' ||
     cedulaLower === 'admin'
   );
 }
@@ -529,8 +547,8 @@ async function normalizeAndEnsureIntegrity(raw: Partial<DatabaseState>): Promise
         typeof rawHash === 'string' && rawHash.trim().length > 0
           ? rawHash.trim()
           : u.rol === 'director' || u.rol === 'coordinador' || u.rol === 'coordinador_seccional'
-          ? 'admin1234'
-          : 'docente123';
+          ? getDefaultAdminSeedPassword()
+          : getDefaultTeacherSeedPassword();
       hash = await bcrypt.hash(plain, 10);
     }
     let normalizedUserEmail = normalizeEmail(u.email);
@@ -567,7 +585,7 @@ async function normalizeAndEnsureIntegrity(raw: Partial<DatabaseState>): Promise
     (u) => u.email === 'admin@eduasist.edu' || u.email === 'admin@educontrol.edu' || u.usuario?.toLowerCase() === 'admin'
   );
   if (!hasAdmin) {
-    const adminHash = await bcrypt.hash('admin1234', 10);
+    const adminHash = await bcrypt.hash(getDefaultAdminSeedPassword(), 10);
     state.users.push({
       id: nextNumericId(state.users, (u) => u.id),
       uid: 'usr_admin_master',
@@ -597,7 +615,7 @@ async function normalizeAndEnsureIntegrity(raw: Partial<DatabaseState>): Promise
       hash = await bcrypt.hash(rawHash.trim(), 10);
     } else {
       if (!cachedDefaultRepHash) {
-        cachedDefaultRepHash = await bcrypt.hash('rep123', 10);
+        cachedDefaultRepHash = await bcrypt.hash(getDefaultRepSeedPassword(), 10);
       }
       hash = cachedDefaultRepHash;
     }
@@ -1214,8 +1232,8 @@ export async function createUser(data: {
       data.password && data.password.trim().length > 0
         ? data.password.trim()
         : data.rol === 'director' || data.rol === 'coordinador' || data.rol === 'coordinador_seccional'
-        ? 'admin1234'
-        : 'docente123';
+        ? getDefaultAdminSeedPassword()
+        : getDefaultTeacherSeedPassword();
     const passwordHash = await bcrypt.hash(plainPass, 10);
 
     const newUser: StoredUser = {
@@ -1621,12 +1639,27 @@ export async function updateTelegramConfigInDb(patch: {
   });
 }
 
+const TELEGRAM_TELEMETRY_THROTTLE_MS = 5 * 60 * 1000;
+
 export async function recordTelegramSendResultInDb(result: {
   status: TelegramLastStatus;
   sentAt?: string | null;
   error?: string | null;
+  force?: boolean;
 }): Promise<void> {
   try {
+    if (!result.force && result.status === 'ok' && !result.error) {
+      const currentDb = await readDb();
+      const identity = resolveInstitutionIdentityInDb(currentDb);
+      const current = normalizeTelegramConfig(currentDb.telegramConfig, identity);
+      if (current.lastStatus === 'ok' && !current.lastError && current.lastSentAt) {
+        const lastMs = Date.parse(current.lastSentAt);
+        if (!Number.isNaN(lastMs) && Date.now() - lastMs < TELEGRAM_TELEMETRY_THROTTLE_MS) {
+          return;
+        }
+      }
+    }
+
     await withWriteLock((db) => {
       const identity = resolveInstitutionIdentityInDb(db);
       const current = normalizeTelegramConfig(db.telegramConfig, identity);
@@ -1887,6 +1920,26 @@ export async function markSalidaNotified(
           : {}),
       };
     }
+  });
+}
+
+export async function tryClaimAutoSalidaNotification(
+  idSalida: number,
+  fechaYmd: string,
+  horaHhmm: string
+): Promise<boolean> {
+  return withWriteLock((db) => {
+    const idx = db.salidasInstitucionales.findIndex((s) => s.idSalida === Number(idSalida));
+    if (idx === -1) return false;
+    const current = db.salidasInstitucionales[idx];
+    if (!current.activo || !current.notificarPush) return false;
+    if (current.ultimaNotificacionAutoFecha === fechaYmd) return false;
+    db.salidasInstitucionales[idx] = {
+      ...current,
+      ultimaNotificacionAutoFecha: fechaYmd,
+      ultimaNotificacionAutoHora: horaHhmm,
+    };
+    return true;
   });
 }
 
@@ -2546,19 +2599,26 @@ export async function getMaterias(
   const userMap = new Map(db.users.map((u) => [u.id, u]));
 
   let list = db.materias.map((m) => {
-    const assign = db.docenteMaterias.find((dm) => dm.idMateria === m.idMateria);
-    const teacher = assign ? userMap.get(assign.idUsuario) : undefined;
+    const assigns = db.docenteMaterias.filter((dm) => dm.idMateria === m.idMateria);
+    const seenTeachers = new Set<number>();
+    const docentesAsignados: NonNullable<Materia['docentesAsignados']> = [];
+    for (const assign of assigns) {
+      if (seenTeachers.has(assign.idUsuario)) continue;
+      const teacher = userMap.get(assign.idUsuario);
+      if (!teacher) continue;
+      seenTeachers.add(assign.idUsuario);
+      docentesAsignados.push({
+        idUsuario: teacher.id,
+        nombre: teacher.nombre,
+        apellidos: teacher.apellidos,
+        email: includeTeacherEmail ? teacher.email : '',
+      });
+    }
     return {
       ...m,
       nombreNivel: anoMap.get(m.idAno),
-      docenteAsignado: teacher
-        ? {
-            idUsuario: teacher.id,
-            nombre: teacher.nombre,
-            apellidos: teacher.apellidos,
-            email: includeTeacherEmail ? teacher.email : '',
-          }
-        : null,
+      docenteAsignado: docentesAsignados[0] ?? null,
+      docentesAsignados,
     };
   });
 
@@ -3447,7 +3507,10 @@ export async function createRepresentante(data: {
       throw new Error(`El nombre de usuario "${usuarioClean}" ya está en uso.`);
     }
 
-    const plainPass = data.password && data.password.trim().length > 0 ? data.password.trim() : 'rep123';
+    const plainPass =
+      data.password && data.password.trim().length > 0
+        ? data.password.trim()
+        : getDefaultRepSeedPassword();
     const passwordHash = await bcrypt.hash(plainPass, 10);
 
     const nuevo: StoredRepresentante = {
@@ -3749,6 +3812,15 @@ export async function createEstudiante(data: {
   assertNoNumbersInName(data.apellidos, 'Apellidos del estudiante');
 
   return withWriteLock((db) => {
+    const cedulaClean = data.cedula.trim();
+    const cedulaNorm = normalizeCedulaCompare(cedulaClean);
+    if (
+      cedulaNorm &&
+      db.estudiantes.some((e) => normalizeCedulaCompare(e.cedula) === cedulaNorm)
+    ) {
+      throw new Error(`Ya existe un estudiante registrado con la cédula ${cedulaClean}.`);
+    }
+
     const idAno = Number(data.idAnoActual);
     if (!db.anosEscolares.some((a) => a.idAno === idAno)) {
       throw new Error('El año escolar seleccionado no existe.');
@@ -3770,7 +3842,7 @@ export async function createEstudiante(data: {
 
     const nuevo: Estudiante = {
       idEstudiante: nextNumericId(db.estudiantes, (e) => e.idEstudiante),
-      cedula: data.cedula.trim(),
+      cedula: cedulaClean,
       nombres: data.nombres.trim(),
       apellidos: data.apellidos.trim(),
       idAnoActual: idAno,
@@ -3794,6 +3866,23 @@ export async function updateEstudiante(
     const idx = db.estudiantes.findIndex((e) => e.idEstudiante === Number(idEstudiante));
     if (idx === -1) throw new Error('Estudiante no encontrado.');
     const current = db.estudiantes[idx];
+
+    if (data.cedula !== undefined) {
+      const nextCedulaClean = data.cedula.trim();
+      const nextCedulaNorm = normalizeCedulaCompare(nextCedulaClean);
+      if (
+        nextCedulaNorm &&
+        db.estudiantes.some(
+          (e) =>
+            e.idEstudiante !== current.idEstudiante &&
+            normalizeCedulaCompare(e.cedula) === nextCedulaNorm
+        )
+      ) {
+        throw new Error(
+          `Ya existe otro estudiante registrado con la cédula ${nextCedulaClean}.`
+        );
+      }
+    }
 
     if (
       data.idRepresentante !== undefined &&
@@ -4783,8 +4872,28 @@ export async function registrarAsistenciaBatch(
   }
 ): Promise<RegistrarAsistenciaBatchResult> {
   return withWriteLock((db) => {
-    if (!getActiveLapsoInMemory(db)) {
+    const todayStr = getLocalTodayDateString();
+    if (fecha > todayStr) {
+      throw new Error(
+        `No se puede registrar asistencia para una fecha futura (${fecha}). La fecha máxima permitida hoy es ${todayStr}.`
+      );
+    }
+
+    const activeLapso = getActiveLapsoInMemory(db);
+    if (!activeLapso) {
       throw new NoActiveLapsoError(NO_ACTIVE_LAPSO_ATTENDANCE_ERROR);
+    }
+
+    const matchedLapso = findLapsoByDate(db.lapsosEscolares, fecha);
+    if (matchedLapso && !matchedLapso.activo) {
+      throw new Error(
+        `No se puede registrar asistencia en un período cerrado o inactivo (${matchedLapso.nombre}: ${matchedLapso.fechaInicio} al ${matchedLapso.fechaFin}).`
+      );
+    }
+    if (fecha < activeLapso.fechaInicio || fecha > activeLapso.fechaFin) {
+      throw new Error(
+        `La fecha ${fecha} está fuera del rango vigente del ${activeLapso.nombre} (${activeLapso.fechaInicio} al ${activeLapso.fechaFin}).`
+      );
     }
 
     const holidayCheck = evaluateDiaNoLaborable(db.diasNoLaborables, fecha);
@@ -4808,8 +4917,7 @@ export async function registrarAsistenciaBatch(
       options?.actorRol === 'coordinador_seccional';
     const isTeacherRole =
       options?.actorRol === 'docente' || options?.actorRol === 'docente_suplente';
-    const matchedLapso = findLapsoByDate(db.lapsosEscolares, fecha);
-    const lapsoId = matchedLapso ? matchedLapso.id : null;
+    const lapsoId = matchedLapso ? matchedLapso.id : activeLapso.id;
     let nextAsistenciaId = nextNumericId(db.asistencia, (a) => a.idAsistencia);
 
     for (const r of records) {
@@ -5232,7 +5340,22 @@ export async function getHorarios(filter?: {
   }
 
   let list: Horario[] = db.horarios.map((h) => {
-    const assign = assignments.find((a) => a.idMateria === h.idMateria);
+    const assigns = assignments.filter((a) => a.idMateria === h.idMateria);
+    const uniqueAssigns: typeof assigns = [];
+    const seenDocentes = new Set<number>();
+    for (const a of assigns) {
+      if (a.idUsuario && !seenDocentes.has(a.idUsuario)) {
+        seenDocentes.add(a.idUsuario);
+        uniqueAssigns.push(a);
+      }
+    }
+    const primaryAssign = uniqueAssigns[0];
+    const docentesIds = uniqueAssigns.map((a) => a.idUsuario);
+    const joinedDocenteNames = uniqueAssigns
+      .map((a) => `${a.usuarioNombre || ''} ${a.usuarioApellidos || ''}`.trim())
+      .filter(Boolean)
+      .join(' / ');
+
     const matchedEntry =
       filter?.idSuplenteScope
         ? activeSups.find(
@@ -5246,21 +5369,18 @@ export async function getHorarios(filter?: {
     const titularUser = matchedSup ? userMap.get(matchedSup.idDocenteTitular) : undefined;
     const titularNombreCompleto = titularUser
       ? `${titularUser.nombre} ${titularUser.apellidos}`
-      : assign
-      ? `${assign.usuarioNombre} ${assign.usuarioApellidos}`
-      : 'Sin asignar';
+      : joinedDocenteNames || 'Sin asignar';
 
     return {
       ...h,
       nombreNivel: anoMap.get(h.idAno),
       nombreSeccion: secMap.get(h.idSeccion),
       nombreMateria: matMap.get(h.idMateria),
-      idDocente: assign?.idUsuario || null,
-      docenteNombre: assign?.usuarioNombre || 'Sin asignar',
-      docenteApellidos: assign?.usuarioApellidos || '',
-      nombreDocente: assign
-        ? `${assign.usuarioNombre} ${assign.usuarioApellidos}`
-        : 'Sin asignar',
+      idDocente: primaryAssign?.idUsuario || null,
+      docentesIds,
+      docenteNombre: primaryAssign?.usuarioNombre || 'Sin asignar',
+      docenteApellidos: primaryAssign?.usuarioApellidos || '',
+      nombreDocente: joinedDocenteNames || 'Sin asignar',
       ...(matchedSup
         ? {
             esSuplencia: true,
@@ -5283,7 +5403,12 @@ export async function getHorarios(filter?: {
   if (filter?.idSeccion) list = list.filter((h) => h.idSeccion === Number(filter.idSeccion));
   if (filter?.diaSemana) list = list.filter((h) => h.diaSemana === filter.diaSemana);
   if (filter?.idMateria) list = list.filter((h) => h.idMateria === Number(filter.idMateria));
-  if (filter?.idDocente) list = list.filter((h) => h.idDocente === Number(filter.idDocente));
+  if (filter?.idDocente) {
+    const targetDocId = Number(filter.idDocente);
+    list = list.filter(
+      (h) => h.idDocente === targetDocId || (h.docentesIds?.includes(targetDocId) ?? false)
+    );
+  }
 
   return list.sort((a, b) => a.idAno - b.idAno || a.idSeccion - b.idSeccion || a.horaInicio.localeCompare(b.horaInicio));
 }
@@ -5683,9 +5808,14 @@ export async function autoResolveHorarioConflicts(): Promise<AutoResolveResult> 
       };
     }
 
-    const materiaTeacherMap = new Map<number, number>();
+    const materiaTeachersMap = new Map<number, number[]>();
     for (const a of db.docenteMaterias) {
-      materiaTeacherMap.set(a.idMateria, a.idUsuario);
+      if (!a.idUsuario) continue;
+      const list = materiaTeachersMap.get(a.idMateria) || [];
+      if (!list.includes(a.idUsuario)) {
+        list.push(a.idUsuario);
+        materiaTeachersMap.set(a.idMateria, list);
+      }
     }
 
     const DIAS = ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes'];
@@ -5776,7 +5906,7 @@ export async function autoResolveHorarioConflicts(): Promise<AutoResolveResult> 
       idAno: number;
       idSeccion: number;
       idMateria: number;
-      teacherId: number;
+      teacherIds: number[];
       originalAula: string | null;
       slotIdx: number;
     }
@@ -5786,7 +5916,7 @@ export async function autoResolveHorarioConflicts(): Promise<AutoResolveResult> 
       idAno: h.idAno,
       idSeccion: h.idSeccion,
       idMateria: h.idMateria,
-      teacherId: materiaTeacherMap.get(h.idMateria) || 0,
+      teacherIds: materiaTeachersMap.get(h.idMateria) || [],
       originalAula: h.aula ? h.aula.trim() : null,
       slotIdx: getSlotIdx(h.diaSemana, h.horaInicio),
     }));
@@ -5811,9 +5941,9 @@ export async function autoResolveHorarioConflicts(): Promise<AutoResolveResult> 
     };
 
     for (const b of blocks) {
-      if (b.teacherId > 0) {
-        const tc = slotTeacherCounts[b.slotIdx];
-        tc.set(b.teacherId, (tc.get(b.teacherId) || 0) + 1);
+      const tc = slotTeacherCounts[b.slotIdx];
+      for (const tid of b.teacherIds) {
+        tc.set(tid, (tc.get(tid) || 0) + 1);
       }
     }
 
@@ -5874,11 +6004,19 @@ export async function autoResolveHorarioConflicts(): Promise<AutoResolveResult> 
         getSalidaPenaltyForBlock(bA, sA) +
         getSalidaPenaltyForBlock(bB, sB);
 
-      if (bA.teacherId > 0) slotTeacherCounts[sA].set(bA.teacherId, slotTeacherCounts[sA].get(bA.teacherId)! - 1);
-      if (bB.teacherId > 0) slotTeacherCounts[sB].set(bB.teacherId, slotTeacherCounts[sB].get(bB.teacherId)! - 1);
+      for (const tid of bA.teacherIds) {
+        slotTeacherCounts[sA].set(tid, (slotTeacherCounts[sA].get(tid) || 1) - 1);
+      }
+      for (const tid of bB.teacherIds) {
+        slotTeacherCounts[sB].set(tid, (slotTeacherCounts[sB].get(tid) || 1) - 1);
+      }
 
-      if (bA.teacherId > 0) slotTeacherCounts[sB].set(bA.teacherId, (slotTeacherCounts[sB].get(bA.teacherId) || 0) + 1);
-      if (bB.teacherId > 0) slotTeacherCounts[sA].set(bB.teacherId, (slotTeacherCounts[sA].get(bB.teacherId) || 0) + 1);
+      for (const tid of bA.teacherIds) {
+        slotTeacherCounts[sB].set(tid, (slotTeacherCounts[sB].get(tid) || 0) + 1);
+      }
+      for (const tid of bB.teacherIds) {
+        slotTeacherCounts[sA].set(tid, (slotTeacherCounts[sA].get(tid) || 0) + 1);
+      }
 
       const post =
         slotScore(sA) +
@@ -5892,11 +6030,19 @@ export async function autoResolveHorarioConflicts(): Promise<AutoResolveResult> 
         bB.slotIdx = sA;
         totalScore += delta;
       } else {
-        if (bA.teacherId > 0) slotTeacherCounts[sB].set(bA.teacherId, slotTeacherCounts[sB].get(bA.teacherId)! - 1);
-        if (bB.teacherId > 0) slotTeacherCounts[sA].set(bB.teacherId, slotTeacherCounts[sA].get(bB.teacherId)! - 1);
+        for (const tid of bA.teacherIds) {
+          slotTeacherCounts[sB].set(tid, (slotTeacherCounts[sB].get(tid) || 1) - 1);
+        }
+        for (const tid of bB.teacherIds) {
+          slotTeacherCounts[sA].set(tid, (slotTeacherCounts[sA].get(tid) || 1) - 1);
+        }
 
-        if (bA.teacherId > 0) slotTeacherCounts[sA].set(bA.teacherId, slotTeacherCounts[sA].get(bA.teacherId)! + 1);
-        if (bB.teacherId > 0) slotTeacherCounts[sB].set(bB.teacherId, slotTeacherCounts[sB].get(bB.teacherId)! + 1);
+        for (const tid of bA.teacherIds) {
+          slotTeacherCounts[sA].set(tid, (slotTeacherCounts[sA].get(tid) || 0) + 1);
+        }
+        for (const tid of bB.teacherIds) {
+          slotTeacherCounts[sB].set(tid, (slotTeacherCounts[sB].get(tid) || 0) + 1);
+        }
       }
     }
 
@@ -7060,7 +7206,7 @@ export async function resetDatabaseToMasterSeed() {
     routineAuditFlushTimer = null;
   }
   return withWriteLock(async (db) => {
-    const adminHash = await bcrypt.hash('admin1234', 10);
+    const adminHash = await bcrypt.hash(getDefaultAdminSeedPassword(), 10);
     db.asistencia = [];
     db.resumenesAsistencia = [];
     db.horarios = [];
@@ -7277,23 +7423,6 @@ export async function getPushSubscriptionStatusForRep(
       matchingActiveSub.vapidKeyHash !== activeVapidKeyHash
   );
   const vapidMismatchDetected = Boolean(hasAuthFailure || hasKeyHashMismatch);
-
-  // Refresco ligero de lastUsed (como máximo una escritura cada 24h por dispositivo activo)
-  if (matchingActiveSub) {
-    const refMs = Date.parse(matchingActiveSub.lastUsed || matchingActiveSub.createdAt || '');
-    const staleThresholdMs = 24 * 60 * 60 * 1000;
-    if (Number.isNaN(refMs) || Date.now() - refMs > staleThresholdMs) {
-      const nowIso = new Date().toISOString();
-      void withWriteLock((draftDb) => {
-        for (let i = 0; i < draftDb.pushSubscriptions.length; i++) {
-          const item = draftDb.pushSubscriptions[i];
-          if (item.activa && item.idRepresentante === repId && item.endpoint === cleanEndpoint) {
-            draftDb.pushSubscriptions[i] = { ...item, lastUsed: nowIso };
-          }
-        }
-      }).catch(() => {});
-    }
-  }
 
   return {
     activeDevices: activeForRep.length,
@@ -8018,6 +8147,26 @@ export async function getMilestonePushTargets(): Promise<{
   };
 }
 
+function hasMilestoneDispatchInDb(
+  db: DatabaseState,
+  date: string,
+  tipo: 'receso' | 'salida',
+  trigger: 'auto' | 'manual',
+  institution?: { institutionId?: string | null; institutionName?: string | null }
+): boolean {
+  const targetId = normalizeInstitutionToken(institution?.institutionId);
+  const targetName = normalizeInstitutionToken(institution?.institutionName);
+  return db.milestoneDispatches.some((d) => {
+    if (d.date !== date || d.tipo !== tipo || d.trigger !== trigger) return false;
+    const recId = normalizeInstitutionToken(d.institutionId);
+    const recName = normalizeInstitutionToken(d.institutionName);
+    if (!recId && !recName) return true;
+    if (targetId && recId && recId !== targetId) return false;
+    if (targetName && recName && recName !== targetName) return false;
+    return true;
+  });
+}
+
 export async function recordMilestoneDispatch(
   entry: MilestoneDispatchRecord,
   auditEntry?: AuditLogInput | null
@@ -8033,6 +8182,81 @@ export async function recordMilestoneDispatch(
   });
 }
 
+export async function tryClaimAutoMilestoneDispatch(params: {
+  date: string;
+  tipo: 'receso' | 'salida';
+  sentAt: string;
+  targetReps: number;
+  institutionId?: string | null;
+  institutionName?: string | null;
+}): Promise<{ claimed: boolean }> {
+  return withWriteLock((db) => {
+    const already = hasMilestoneDispatchInDb(db, params.date, params.tipo, 'auto', {
+      institutionId: params.institutionId,
+      institutionName: params.institutionName,
+    });
+    if (already) return { claimed: false };
+
+    const claimEntry: MilestoneDispatchRecord = {
+      date: params.date,
+      tipo: params.tipo,
+      sentAt: params.sentAt,
+      sent: 0,
+      failed: 0,
+      targetReps: params.targetReps,
+      trigger: 'auto',
+      institutionId: params.institutionId || null,
+      institutionName: params.institutionName || null,
+    };
+    db.milestoneDispatches.unshift(claimEntry);
+    if (db.milestoneDispatches.length > 100) {
+      db.milestoneDispatches = db.milestoneDispatches.slice(0, 100);
+    }
+    return { claimed: true };
+  });
+}
+
+export async function updateMilestoneDispatchResult(
+  entry: MilestoneDispatchRecord,
+  auditEntry?: AuditLogInput | null
+): Promise<void> {
+  await withWriteLock((db) => {
+    if (entry.trigger === 'auto') {
+      const targetId = normalizeInstitutionToken(entry.institutionId);
+      const targetName = normalizeInstitutionToken(entry.institutionName);
+      const existingIdx = db.milestoneDispatches.findIndex((d) => {
+        if (d.date !== entry.date || d.tipo !== entry.tipo || d.trigger !== 'auto') return false;
+        const recId = normalizeInstitutionToken(d.institutionId);
+        const recName = normalizeInstitutionToken(d.institutionName);
+        if (!recId && !recName) return true;
+        if (targetId && recId && recId !== targetId) return false;
+        if (targetName && recName && recName !== targetName) return false;
+        return true;
+      });
+      if (existingIdx !== -1) {
+        db.milestoneDispatches[existingIdx] = {
+          ...db.milestoneDispatches[existingIdx],
+          ...entry,
+        };
+      } else {
+        db.milestoneDispatches.unshift(entry);
+        if (db.milestoneDispatches.length > 100) {
+          db.milestoneDispatches = db.milestoneDispatches.slice(0, 100);
+        }
+      }
+    } else {
+      db.milestoneDispatches.unshift(entry);
+      if (db.milestoneDispatches.length > 100) {
+        db.milestoneDispatches = db.milestoneDispatches.slice(0, 100);
+      }
+    }
+
+    if (auditEntry) {
+      appendAuditLogInMemory(db, auditEntry);
+    }
+  });
+}
+
 export async function hasMilestoneDispatchedToday(
   date: string,
   tipo: 'receso' | 'salida',
@@ -8040,17 +8264,7 @@ export async function hasMilestoneDispatchedToday(
   institution?: { institutionId?: string | null; institutionName?: string | null }
 ): Promise<boolean> {
   const db = await readDb();
-  const targetId = normalizeInstitutionToken(institution?.institutionId);
-  const targetName = normalizeInstitutionToken(institution?.institutionName);
-  return db.milestoneDispatches.some((d) => {
-    if (d.date !== date || d.tipo !== tipo || d.trigger !== trigger) return false;
-    const recId = normalizeInstitutionToken(d.institutionId);
-    const recName = normalizeInstitutionToken(d.institutionName);
-    if (!recId && !recName) return true;
-    if (targetId && recId && recId !== targetId) return false;
-    if (targetName && recName && recName !== targetName) return false;
-    return true;
-  });
+  return hasMilestoneDispatchInDb(db, date, tipo, trigger, institution);
 }
 
 export async function getMilestoneDispatches(

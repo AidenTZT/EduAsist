@@ -72,6 +72,8 @@ function resolveOrPersistJwtSecret(): string {
 export const JWT_SECRET = resolveOrPersistJwtSecret();
 
 export const AUTH_COOKIE_NAME = 'eduasist_token';
+export const STAFF_AUTH_COOKIE_NAME = 'eduasist_staff_token';
+export const REP_AUTH_COOKIE_NAME = 'eduasist_rep_token';
 const LEGACY_AUTH_COOKIE_NAME = 'educontrol_token';
 
 declare global {
@@ -107,6 +109,7 @@ interface StaffSessionRecord {
 
 const STAFF_SESSIONS_FILE = path.join(getDataDir(), 'staff-sessions.json');
 let staffSessionsCache: Map<string, StaffSessionRecord> | null = null;
+let staffSessionsMtimeMs: number | null = null;
 let staffSessionsLoadPromise: Promise<Map<string, StaffSessionRecord>> | null = null;
 let staffSessionsWriteQueue: Promise<void> = Promise.resolve();
 let lastStaffSessionsPersistAt = 0;
@@ -124,7 +127,24 @@ function pruneExpiredStaffSessions(map: Map<string, StaffSessionRecord>, nowMs: 
 
 async function ensureStaffSessionsLoaded(): Promise<Map<string, StaffSessionRecord>> {
   if (staffSessionsCache) {
-    return staffSessionsCache;
+    const cached = staffSessionsCache;
+    try {
+      const st = await fs.promises.stat(STAFF_SESSIONS_FILE);
+      if (staffSessionsMtimeMs !== null && st.mtimeMs === staffSessionsMtimeMs) {
+        return cached;
+      }
+      staffSessionsCache = null;
+    } catch (err: any) {
+      if (err?.code === 'ENOENT') {
+        if (staffSessionsMtimeMs === null) {
+          return cached;
+        }
+        staffSessionsMtimeMs = null;
+        staffSessionsCache = new Map<string, StaffSessionRecord>();
+        return staffSessionsCache;
+      }
+      return cached;
+    }
   }
   if (staffSessionsLoadPromise) {
     return staffSessionsLoadPromise;
@@ -132,36 +152,39 @@ async function ensureStaffSessionsLoaded(): Promise<Map<string, StaffSessionReco
 
   staffSessionsLoadPromise = (async () => {
     const map = new Map<string, StaffSessionRecord>();
+    let loadedMtimeMs: number | null = null;
     try {
-      if (fs.existsSync(STAFF_SESSIONS_FILE)) {
-        const raw = await fs.promises.readFile(STAFF_SESSIONS_FILE, 'utf-8');
-        const parsed = JSON.parse(raw) as Record<string, Partial<StaffSessionRecord>> | null;
-        if (parsed && typeof parsed === 'object') {
-          const nowMs = Date.now();
-          for (const [sid, rec] of Object.entries(parsed)) {
-            if (
-              rec &&
-              typeof rec.userId === 'number' &&
-              typeof rec.lastActivityAt === 'number' &&
-              typeof rec.expiresAt === 'number' &&
-              rec.expiresAt > nowMs
-            ) {
-              map.set(sid, {
-                userId: rec.userId,
-                lastActivityAt: rec.lastActivityAt,
-                expiresAt: rec.expiresAt,
-                ...(rec.revoked ? { revoked: true } : {}),
-                ...(rec.revokedReason === 'idle_timeout' || rec.revokedReason === 'manual'
-                  ? { revokedReason: rec.revokedReason }
-                  : {}),
-              });
-            }
+      const st = await fs.promises.stat(STAFF_SESSIONS_FILE);
+      loadedMtimeMs = st.mtimeMs;
+      const raw = await fs.promises.readFile(STAFF_SESSIONS_FILE, 'utf-8');
+      const parsed = JSON.parse(raw) as Record<string, Partial<StaffSessionRecord>> | null;
+      if (parsed && typeof parsed === 'object') {
+        const nowMs = Date.now();
+        for (const [sid, rec] of Object.entries(parsed)) {
+          if (
+            rec &&
+            typeof rec.userId === 'number' &&
+            typeof rec.lastActivityAt === 'number' &&
+            typeof rec.expiresAt === 'number' &&
+            rec.expiresAt > nowMs
+          ) {
+            map.set(sid, {
+              userId: rec.userId,
+              lastActivityAt: rec.lastActivityAt,
+              expiresAt: rec.expiresAt,
+              ...(rec.revoked ? { revoked: true } : {}),
+              ...(rec.revokedReason === 'idle_timeout' || rec.revokedReason === 'manual'
+                ? { revokedReason: rec.revokedReason }
+                : {}),
+            });
           }
         }
       }
     } catch {
       // Si el archivo auxiliar no existe o está corrupto, iniciar mapa limpio sin bloquear
+      loadedMtimeMs = null;
     }
+    staffSessionsMtimeMs = loadedMtimeMs;
     staffSessionsCache = map;
     return map;
   })();
@@ -189,6 +212,12 @@ async function persistStaffSessionsFileNow(map: Map<string, StaffSessionRecord>)
         const tmpPath = `${STAFF_SESSIONS_FILE}.${process.pid}.${Date.now()}.tmp`;
         await fs.promises.writeFile(tmpPath, json, { encoding: 'utf-8', mode: 0o600 });
         await fs.promises.rename(tmpPath, STAFF_SESSIONS_FILE);
+        try {
+          const st = await fs.promises.stat(STAFF_SESSIONS_FILE);
+          staffSessionsMtimeMs = st.mtimeMs;
+        } catch {
+          // Ignorar si no se pudo leer mtimeMs
+        }
         lastStaffSessionsPersistAt = Date.now();
       } catch {
         // Nunca interrumpir flujo principal si falla persistencia auxiliar
@@ -366,36 +395,101 @@ function buildCookieOptions(isHttps: boolean, overrides?: Partial<CookieOptions>
   } as CookieOptions;
 }
 
-export function setAuthCookie(res: Response, token: string, maxAgeMs: number = STAFF_SESSION_MS): void {
+export function setAuthCookie(
+  res: Response,
+  token: string,
+  maxAgeMs: number = STAFF_SESSION_MS,
+  portalType?: 'staff' | 'representante'
+): void {
   const req = (res as any).req as Request | undefined;
   const isHttps = req ? req.secure || req.headers['x-forwarded-proto'] === 'https' : true;
+  const resolvedPortal = portalType || verifyToken(token)?.type;
+  const cookieName =
+    resolvedPortal === 'representante'
+      ? REP_AUTH_COOKIE_NAME
+      : resolvedPortal === 'staff'
+      ? STAFF_AUTH_COOKIE_NAME
+      : AUTH_COOKIE_NAME;
 
-  res.cookie(AUTH_COOKIE_NAME, token, buildCookieOptions(isHttps, { maxAge: maxAgeMs }));
+  res.cookie(cookieName, token, buildCookieOptions(isHttps, { maxAge: maxAgeMs }));
 }
 
-export function clearAuthCookie(res: Response): void {
+export function clearAuthCookie(
+  res: Response,
+  portalType?: 'staff' | 'representante'
+): void {
   const req = (res as any).req as Request | undefined;
   const isHttps = req ? req.secure || req.headers['x-forwarded-proto'] === 'https' : true;
+  const expireCookie = (name: string) => {
+    res.clearCookie(name, buildCookieOptions(isHttps));
+    res.cookie(name, '', buildCookieOptions(isHttps, { expires: new Date(0), maxAge: 0 }));
+  };
 
-  res.clearCookie(AUTH_COOKIE_NAME, buildCookieOptions(isHttps));
-  res.clearCookie(LEGACY_AUTH_COOKIE_NAME, buildCookieOptions(isHttps));
-  res.cookie(AUTH_COOKIE_NAME, '', buildCookieOptions(isHttps, { expires: new Date(0), maxAge: 0 }));
+  if (portalType === 'staff') {
+    expireCookie(STAFF_AUTH_COOKIE_NAME);
+    expireCookie(AUTH_COOKIE_NAME);
+    expireCookie(LEGACY_AUTH_COOKIE_NAME);
+    return;
+  }
+
+  if (portalType === 'representante') {
+    expireCookie(REP_AUTH_COOKIE_NAME);
+    expireCookie(AUTH_COOKIE_NAME);
+    expireCookie(LEGACY_AUTH_COOKIE_NAME);
+    return;
+  }
+
+  expireCookie(STAFF_AUTH_COOKIE_NAME);
+  expireCookie(REP_AUTH_COOKIE_NAME);
+  expireCookie(AUTH_COOKIE_NAME);
+  expireCookie(LEGACY_AUTH_COOKIE_NAME);
 }
 
-export function extractToken(req: Request): string | null {
-  if (req.cookies && req.cookies[AUTH_COOKIE_NAME]) {
-    return req.cookies[AUTH_COOKIE_NAME];
-  }
-  if (req.cookies && req.cookies[LEGACY_AUTH_COOKIE_NAME]) {
-    return req.cookies[LEGACY_AUTH_COOKIE_NAME];
-  }
+export type TokenSource = 'bearer' | 'staff_cookie' | 'rep_cookie' | 'legacy_cookie';
 
+export function extractTokenWithSource(
+  req: Request
+): { token: string; source: TokenSource } | null {
   const authHeader = req.headers.authorization;
   if (authHeader && authHeader.startsWith('Bearer ')) {
-    return authHeader.substring(7).trim();
+    const bearer = authHeader.substring(7).trim();
+    if (bearer) {
+      return { token: bearer, source: 'bearer' };
+    }
+  }
+
+  const cookies = req.cookies || {};
+  const preferRepCookie =
+    req.path.startsWith('/portal/representante') || req.path.startsWith('/push/');
+
+  if (preferRepCookie) {
+    if (cookies[REP_AUTH_COOKIE_NAME]) {
+      return { token: cookies[REP_AUTH_COOKIE_NAME], source: 'rep_cookie' };
+    }
+    if (cookies[STAFF_AUTH_COOKIE_NAME]) {
+      return { token: cookies[STAFF_AUTH_COOKIE_NAME], source: 'staff_cookie' };
+    }
+  } else {
+    if (cookies[STAFF_AUTH_COOKIE_NAME]) {
+      return { token: cookies[STAFF_AUTH_COOKIE_NAME], source: 'staff_cookie' };
+    }
+    if (cookies[REP_AUTH_COOKIE_NAME]) {
+      return { token: cookies[REP_AUTH_COOKIE_NAME], source: 'rep_cookie' };
+    }
+  }
+
+  if (cookies[AUTH_COOKIE_NAME]) {
+    return { token: cookies[AUTH_COOKIE_NAME], source: 'legacy_cookie' };
+  }
+  if (cookies[LEGACY_AUTH_COOKIE_NAME]) {
+    return { token: cookies[LEGACY_AUTH_COOKIE_NAME], source: 'legacy_cookie' };
   }
 
   return null;
+}
+
+export function extractToken(req: Request): string | null {
+  return extractTokenWithSource(req)?.token || null;
 }
 
 const isProdEnv = process.env.NODE_ENV === 'production';
@@ -492,7 +586,10 @@ export function verifySameOriginForCookieMutations(
   }
 
   const hasAuthCookie = Boolean(
-    req.cookies?.[AUTH_COOKIE_NAME] || req.cookies?.[LEGACY_AUTH_COOKIE_NAME]
+    req.cookies?.[STAFF_AUTH_COOKIE_NAME] ||
+      req.cookies?.[REP_AUTH_COOKIE_NAME] ||
+      req.cookies?.[AUTH_COOKIE_NAME] ||
+      req.cookies?.[LEGACY_AUTH_COOKIE_NAME]
   );
   const authHeader = req.headers.authorization;
   const hasBearer = Boolean(authHeader && authHeader.startsWith('Bearer '));
@@ -563,18 +660,30 @@ export function verifySameOriginForCookieMutations(
  */
 export async function requireAuth(req: Request, res: Response, next: NextFunction) {
   try {
-    const token = extractToken(req);
+    const extracted = extractTokenWithSource(req);
 
-    if (!token) {
+    if (!extracted) {
       return res.status(401).json({
         error: 'No autenticado: Se requiere una sesión activa válida.',
         code: 'UNAUTHENTICATED',
       });
     }
 
+    const { token, source } = extracted;
     const decoded = verifyToken(token);
     if (!decoded) {
-      clearAuthCookie(res);
+      if (source === 'staff_cookie') {
+        clearAuthCookie(res, 'staff');
+      } else if (source === 'rep_cookie') {
+        clearAuthCookie(res, 'representante');
+      } else if (source === 'legacy_cookie') {
+        clearAuthCookie(res);
+      } else {
+        const unverified = jwt.decode(token) as Partial<AuthTokenPayload> | null;
+        if (unverified?.type === 'staff' || unverified?.type === 'representante') {
+          clearAuthCookie(res, unverified.type);
+        }
+      }
       return res.status(401).json({
         error: 'Sesión inválida o expirada. Por favor, vuelva a iniciar sesión.',
         code: 'TOKEN_EXPIRED_OR_INVALID',
@@ -590,7 +699,7 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
         forcePersist: Boolean(isHeartbeat),
       });
       if (!sessionCheck.valid) {
-        clearAuthCookie(res);
+        clearAuthCookie(res, 'staff');
         return res.status(401).json({
           error:
             sessionCheck.code === 'SESSION_IDLE_TIMEOUT'
@@ -611,12 +720,12 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
             type: 'staff',
             sid: sessionCheck.sid,
           });
-          setAuthCookie(res, refreshedToken, STAFF_SESSION_MS);
+          setAuthCookie(res, refreshedToken, STAFF_SESSION_MS, 'staff');
         }
       }
 
       if (!user) {
-        clearAuthCookie(res);
+        clearAuthCookie(res, 'staff');
         return res.status(401).json({
           error: 'Usuario no encontrado en la base de datos institucional.',
           code: 'USER_NOT_FOUND',
@@ -625,7 +734,7 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
 
       if (user.activo === false) {
         await revokeStaffSession(sessionCheck.sid, user.id, decoded.exp ? decoded.exp * 1000 : undefined);
-        clearAuthCookie(res);
+        clearAuthCookie(res, 'staff');
         return res.status(403).json({
           error: 'Su cuenta institucional ha sido desactivada. Contacte a la Dirección del plantel.',
           code: 'USER_INACTIVE',
@@ -653,7 +762,7 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
       }
 
       if (!rep) {
-        clearAuthCookie(res);
+        clearAuthCookie(res, 'representante');
         return res.status(401).json({
           error: 'Representante no encontrado en el registro institucional.',
           code: 'REPRESENTANTE_NOT_FOUND',
@@ -661,7 +770,7 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
       }
 
       if (rep.activo === false) {
-        clearAuthCookie(res);
+        clearAuthCookie(res, 'representante');
         return res.status(403).json({
           error: 'Su cuenta de representante se encuentra inactiva. Contacte al plantel.',
           code: 'USER_INACTIVE',
@@ -675,7 +784,7 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
           rol: 'representante',
           type: 'representante',
         });
-        setAuthCookie(res, refreshedToken, REP_SESSION_MS);
+        setAuthCookie(res, refreshedToken, REP_SESSION_MS, 'representante');
         res.setHeader('X-Eduasist-Refreshed-Token', refreshedToken);
       }
 

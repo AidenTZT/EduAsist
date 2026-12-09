@@ -296,7 +296,6 @@ export const StaffManager: React.FC<StaffManagerProps> = ({
         userToEdit.nombre.trim().toLowerCase() === 'admin' ||
         userToEdit.email.toLowerCase() === 'admin@eduasist.edu' ||
         userToEdit.email.toLowerCase() === 'admin@educontrol.edu' ||
-        userToEdit.email.toLowerCase() === 'adrian0424344@gmail.com' ||
         userToEdit.cedula?.toLowerCase() === 'admin';
       const otherDirectorsCount = activeUsersList.filter(
         (u) => u.rol === 'director' && u.activo !== false && u.id !== userToEdit.id
@@ -479,7 +478,6 @@ export const StaffManager: React.FC<StaffManagerProps> = ({
       user.nombre.trim().toLowerCase() === 'admin' ||
       user.email.toLowerCase() === 'admin@eduasist.edu' ||
       user.email.toLowerCase() === 'admin@educontrol.edu' ||
-      user.email.toLowerCase() === 'adrian0424344@gmail.com' ||
       user.cedula?.toLowerCase() === 'admin';
     const otherDirectorsCount = activeUsersList.filter(
       (u) => u.rol === 'director' && u.id !== user.id
@@ -686,7 +684,6 @@ export const StaffManager: React.FC<StaffManagerProps> = ({
               u.nombre.trim().toLowerCase() === 'admin' ||
               u.email.toLowerCase() === 'admin@eduasist.edu' ||
               u.email.toLowerCase() === 'admin@educontrol.edu' ||
-              u.email.toLowerCase() === 'adrian0424344@gmail.com' ||
               u.cedula?.toLowerCase() === 'admin';
             const isProtectedDirector = u.rol === 'director' && otherDirectors.length === 0;
 
@@ -897,7 +894,6 @@ export const StaffManager: React.FC<StaffManagerProps> = ({
                   u.nombre.trim().toLowerCase() === 'admin' ||
                   u.email.toLowerCase() === 'admin@eduasist.edu' ||
                   u.email.toLowerCase() === 'admin@educontrol.edu' ||
-                  u.email.toLowerCase() === 'adrian0424344@gmail.com' ||
                   u.cedula?.toLowerCase() === 'admin';
                 const isProtectedDirector = u.rol === 'director' && otherDirectors.length === 0;
 
