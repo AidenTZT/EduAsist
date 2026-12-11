@@ -79,7 +79,7 @@ interface VapidConfig {
 }
 
 let cachedVapidConfig: VapidConfig | null = null;
-let cachedVapidSource: 'env' | 'file' | 'tmp' | null = null;
+let cachedVapidSource: 'env' | 'db' | 'file' | 'tmp' | null = null;
 let cachedVapidMtimeMs: number | null = null;
 let vapidInitPromise: Promise<VapidConfig> | null = null;
 let productionPersistenceWarned = false;
@@ -116,9 +116,9 @@ export function warnProductionPushPersistenceConfig(): void {
       '[WebPush:Config] ADVERTENCIA DE PRODUCCIÓN: Ni Firebase Firestore ni EDUASIST_DATA_DIR están definidos en variables de entorno. Sin persistencia externa o volumen montado, eduasist-db.json y vapid-keys.json pueden reiniciarse tras un redespliegue (Publish).'
     );
   }
-  if (!hasValidEnvVapid && !hasDataDirEnv) {
+  if (!hasValidEnvVapid && !hasDataDirEnv && !hasFirestoreEnv) {
     console.warn(
-      '[WebPush:Config] ADVERTENCIA DE PRODUCCIÓN: VAPID_PUBLIC_KEY y VAPID_PRIVATE_KEY no están fijados con un par ECDSA P-256 válido en variables de entorno. Si el contenedor se reemplaza sin fijarlos en entorno, las llaves VAPID cambiarán y las suscripciones existentes fallarán con 401/403.'
+      '[WebPush:Config] ADVERTENCIA DE PRODUCCIÓN: VAPID_PUBLIC_KEY y VAPID_PRIVATE_KEY no están fijados con un par ECDSA P-256 válido en variables de entorno. Si el contenedor se reemplaza sin fijarlos en entorno ni persistencia externa, las llaves VAPID cambiarán y las suscripciones existentes fallarán con 401/403.'
     );
   }
 }
@@ -237,13 +237,14 @@ function writePersistedVapidKeys(
 /**
  * Resuelve e inicializa las llaves VAPID para Web Push:
  * 1. Prioriza variables de entorno VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY y VAPID_SUBJECT si son válidas.
- * 2. Si faltan o tienen valores inválidos/placeholder, reutiliza o genera un par ECDSA P-256 válido
- *    y lo persiste atómicamente en EDUASIST_DATA_DIR/vapid-keys.json, validando mtimeMs en lecturas posteriores.
+ * 2. Reutiliza el par persistido en Firebase Firestore / DatabaseState (`db.vapidKeys`) si existe.
+ * 3. Reutiliza o genera un par ECDSA P-256 válido y lo sincroniza tanto en Firestore/DB como en
+ *    EDUASIST_DATA_DIR/vapid-keys.json para que las suscripciones push sobrevivan cualquier Publish.
  */
 async function ensureVapidConfigured(): Promise<VapidConfig> {
   if (cachedVapidConfig) {
     const currentCached = cachedVapidConfig;
-    if (cachedVapidSource === 'env') {
+    if (cachedVapidSource === 'env' || cachedVapidSource === 'db') {
       return currentCached;
     }
     try {
@@ -278,11 +279,11 @@ async function ensureVapidConfigured(): Promise<VapidConfig> {
 
     const envPublic = process.env.VAPID_PUBLIC_KEY?.trim();
     const envPrivate = process.env.VAPID_PRIVATE_KEY?.trim();
-    const subject = normalizeVapidSubject(process.env.VAPID_SUBJECT);
+    let subject = normalizeVapidSubject(process.env.VAPID_SUBJECT);
 
     let publicKey = '';
     let privateKey = '';
-    let resolvedSource: 'env' | 'file' | 'tmp' = 'file';
+    let resolvedSource: 'env' | 'db' | 'file' | 'tmp' = 'db';
     let resolvedMtimeMs: number | null = null;
 
     if (envPublic && envPrivate && isValidVapidKeyPair(envPublic, envPrivate)) {
@@ -296,24 +297,65 @@ async function ensureVapidConfigured(): Promise<VapidConfig> {
         );
       }
 
-      const persisted = readPersistedVapidKeys();
-      if (persisted) {
-        publicKey = persisted.publicKey;
-        privateKey = persisted.privateKey;
-        resolvedSource = persisted.source;
-        resolvedMtimeMs = persisted.mtimeMs;
+      const dbPersisted = await db.getPersistedVapidKeysInDb().catch(() => null);
+      if (dbPersisted && isValidVapidKeyPair(dbPersisted.publicKey, dbPersisted.privateKey)) {
+        publicKey = dbPersisted.publicKey.trim();
+        privateKey = dbPersisted.privateKey.trim();
+        if (!process.env.VAPID_SUBJECT?.trim() && dbPersisted.subject) {
+          subject = normalizeVapidSubject(dbPersisted.subject);
+        }
+        resolvedSource = 'db';
+        if (!fs.existsSync(PERSISTENT_VAPID_FILE)) {
+          writePersistedVapidKeys(publicKey, privateKey);
+        }
       } else {
-        const generated = webPush.generateVAPIDKeys();
-        publicKey = generated.publicKey;
-        privateKey = generated.privateKey;
-        const saved = writePersistedVapidKeys(publicKey, privateKey);
-        resolvedSource = saved.persistedInDataDir ? 'file' : 'tmp';
-        resolvedMtimeMs = saved.mtimeMs;
-        console.log(
-          saved.persistedInDataDir
-            ? `[WebPush] Par de llaves VAPID ECDSA P-256 generado y persistido en ${PERSISTENT_VAPID_FILE}.`
-            : '[WebPush] Par de llaves VAPID ECDSA P-256 generado en almacenamiento temporal (/tmp).'
-        );
+        const persisted = readPersistedVapidKeys();
+        if (persisted) {
+          publicKey = persisted.publicKey;
+          privateKey = persisted.privateKey;
+          resolvedSource = persisted.source;
+          resolvedMtimeMs = persisted.mtimeMs;
+          try {
+            const synced = await db.savePersistedVapidKeysInDb({
+              publicKey,
+              privateKey,
+              subject,
+            });
+            publicKey = synced.publicKey;
+            privateKey = synced.privateKey;
+            resolvedSource = 'db';
+          } catch (syncErr) {
+            console.warn('[WebPush] No se pudo respaldar llaves VAPID locales en la BD:', syncErr);
+          }
+        } else {
+          const generated = webPush.generateVAPIDKeys();
+          publicKey = generated.publicKey;
+          privateKey = generated.privateKey;
+          try {
+            const synced = await db.savePersistedVapidKeysInDb({
+              publicKey,
+              privateKey,
+              subject,
+            });
+            publicKey = synced.publicKey;
+            privateKey = synced.privateKey;
+            resolvedSource = 'db';
+          } catch (syncErr) {
+            console.warn('[WebPush] No se pudo guardar llaves VAPID generadas en la BD:', syncErr);
+          }
+          const saved = writePersistedVapidKeys(publicKey, privateKey);
+          if (resolvedSource !== 'db') {
+            resolvedSource = saved.persistedInDataDir ? 'file' : 'tmp';
+          }
+          resolvedMtimeMs = saved.mtimeMs;
+          console.log(
+            resolvedSource === 'db'
+              ? '[WebPush] Par de llaves VAPID ECDSA P-256 generado y persistido en base de datos activa.'
+              : saved.persistedInDataDir
+              ? `[WebPush] Par de llaves VAPID ECDSA P-256 generado y persistido en ${PERSISTENT_VAPID_FILE}.`
+              : '[WebPush] Par de llaves VAPID ECDSA P-256 generado en almacenamiento temporal (/tmp).'
+          );
+        }
       }
     }
 

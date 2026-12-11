@@ -573,13 +573,18 @@ export const BackupRestoreManager: React.FC<BackupRestoreManagerProps> = ({
                   </span>
                   <span
                     className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-semibold border ${
-                      persistenceStatus.hasFixedVapidKeys
+                      persistenceStatus.hasFixedVapidKeys || persistenceStatus.hasPersistedVapidKeysInDb
                         ? 'bg-white/85 dark:bg-[#181818] text-emerald-800 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
                         : 'bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border-amber-300 dark:border-amber-800'
                     }`}
                   >
                     <Server className="w-3.5 h-3.5" />
-                    Llaves VAPID Push: {persistenceStatus.hasFixedVapidKeys ? 'Fijas en entorno' : 'No fijadas en entorno'}
+                    Llaves VAPID Push:{' '}
+                    {persistenceStatus.hasFixedVapidKeys
+                      ? 'Fijas en entorno'
+                      : persistenceStatus.hasPersistedVapidKeysInDb
+                      ? 'Persistidas en Firestore'
+                      : 'Pendiente de inicializar'}
                   </span>
                   <span
                     className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-semibold border ${

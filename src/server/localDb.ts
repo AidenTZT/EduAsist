@@ -209,6 +209,13 @@ export interface PushRotationHistoryRecord {
   recordedAt: string;
 }
 
+export interface PersistedVapidKeysRecord {
+  publicKey: string;
+  privateKey: string;
+  subject: string;
+  updatedAt: string;
+}
+
 export interface DatabaseState {
   configuracionInstitucional: ConfiguracionInstitucional[];
   recesosInstitucionales: RecesoInstitucional[];
@@ -234,6 +241,7 @@ export interface DatabaseState {
   resumenesAsistencia: ResumenAsistenciaConsolidado[];
   backupLogs: BackupLog[];
   telegramConfig?: TelegramInstitutionalConfig;
+  vapidKeys?: PersistedVapidKeysRecord;
 }
 
 let cachedDb: DatabaseState | null = null;
@@ -789,6 +797,21 @@ async function normalizeAndEnsureIntegrity(raw: Partial<DatabaseState>): Promise
     state.telegramConfig = normalizeTelegramConfig(raw.telegramConfig, plantelIdentity);
   }
 
+  if (
+    raw.vapidKeys &&
+    typeof raw.vapidKeys.publicKey === 'string' &&
+    raw.vapidKeys.publicKey.trim() &&
+    typeof raw.vapidKeys.privateKey === 'string' &&
+    raw.vapidKeys.privateKey.trim()
+  ) {
+    state.vapidKeys = {
+      publicKey: raw.vapidKeys.publicKey.trim(),
+      privateKey: raw.vapidKeys.privateKey.trim(),
+      subject: String(raw.vapidKeys.subject || 'mailto:notificaciones@eduasist.edu').trim(),
+      updatedAt: String(raw.vapidKeys.updatedAt || new Date().toISOString()),
+    };
+  }
+
   // Garantizar configuración inicial de los 3 lapsos escolares oficiales si está vacía
   const anoLectivoConfig =
     state.configuracionInstitucional.find((c) => c.clave === 'ano_lectivo')?.valor || '2025 - 2026';
@@ -1326,6 +1349,7 @@ export async function getPersistenceRuntimeDiagnostics(): Promise<{
     | 'master_seed'
     | null;
   recoveredBackupFile: string | null;
+  hasPersistedVapidKeysInDb: boolean;
 }> {
   const fsConfig = getFirestoreEnvConfig();
   const candidates = await listSortedJsonCandidatesInDir(BACKUPS_DIR);
@@ -1367,6 +1391,9 @@ export async function getPersistenceRuntimeDiagnostics(): Promise<{
     latestBackupOnDisk,
     lastInitializationMode,
     recoveredBackupFile,
+    hasPersistedVapidKeysInDb: Boolean(
+      cachedDb?.vapidKeys?.publicKey && cachedDb?.vapidKeys?.privateKey
+    ),
   };
 }
 
@@ -7861,6 +7888,7 @@ export async function restoreFullDatabaseBackup(
         backupData.telegramConfig && typeof backupData.telegramConfig === 'object'
           ? (backupData.telegramConfig as TelegramInstitutionalConfig)
           : db.telegramConfig,
+      vapidKeys: db.vapidKeys,
     });
 
     // Preservar al Director activo que ejecuta la restauración para evitar pérdida de acceso o sesión vigente
@@ -7989,8 +8017,36 @@ export async function resetDatabaseToMasterSeed() {
 }
 
 // ---------------------------------------------------------------------------
-// 9. SUSCRIPCIONES WEB PUSH
+// 9. SUSCRIPCIONES WEB PUSH Y LLAVES VAPID PERSISTENTES
 // ---------------------------------------------------------------------------
+export async function getPersistedVapidKeysInDb(): Promise<PersistedVapidKeysRecord | null> {
+  const db = await readDb();
+  if (db.vapidKeys?.publicKey && db.vapidKeys?.privateKey) {
+    return db.vapidKeys;
+  }
+  return null;
+}
+
+export async function savePersistedVapidKeysInDb(record: {
+  publicKey: string;
+  privateKey: string;
+  subject: string;
+}): Promise<PersistedVapidKeysRecord> {
+  return withWriteLock((db) => {
+    if (db.vapidKeys?.publicKey && db.vapidKeys?.privateKey) {
+      return db.vapidKeys;
+    }
+    const saved: PersistedVapidKeysRecord = {
+      publicKey: record.publicKey.trim(),
+      privateKey: record.privateKey.trim(),
+      subject: record.subject.trim() || 'mailto:notificaciones@eduasist.edu',
+      updatedAt: new Date().toISOString(),
+    };
+    db.vapidKeys = saved;
+    return saved;
+  });
+}
+
 const MAX_PUSH_ROTATION_HISTORY = 500;
 const PUSH_ROTATION_HISTORY_TTL_MS = 30 * 86_400_000;
 

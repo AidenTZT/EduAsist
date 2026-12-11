@@ -3828,6 +3828,7 @@ apiRouter.get(
         recoveredBackupFile: persistence.recoveredBackupFile,
         hasFixedJwtSecret: hasConfiguredEnvJwtSecret(),
         hasFixedVapidKeys: hasConfiguredEnvVapidKeys(),
+        hasPersistedVapidKeysInDb: persistence.hasPersistedVapidKeysInDb,
         hasFixedTelegramEnv: hasConfiguredEnvTelegramCreds(),
         nodeEnv: process.env.NODE_ENV || 'development',
       });

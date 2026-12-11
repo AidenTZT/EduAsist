@@ -770,6 +770,7 @@ export interface BackupPersistenceStatus {
   recoveredBackupFile: string | null;
   hasFixedJwtSecret: boolean;
   hasFixedVapidKeys: boolean;
+  hasPersistedVapidKeysInDb?: boolean;
   hasFixedTelegramEnv: boolean;
   nodeEnv: string;
 }
