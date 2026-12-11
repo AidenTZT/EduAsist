@@ -38,6 +38,7 @@ import type {
   LimpiezaAntiguosRequest,
   LimpiezaAntiguosResponse,
   BackupLog,
+  BackupPersistenceStatus,
   TipoBackupLog,
   OrigenBackupLog,
   EstadoBackupLog,
@@ -1155,6 +1156,10 @@ export async function fetchBackupStats() {
     logsAuditoria: number;
     logsBackups?: number;
   }>('/backup/stats');
+}
+
+export async function fetchBackupStatus(): Promise<BackupPersistenceStatus> {
+  return apiFetch<BackupPersistenceStatus>('/backup/status');
 }
 
 export async function fetchBackupLogs(params?: {

@@ -244,6 +244,10 @@ async function resolveEffectiveTelegramConfig(): Promise<ResolvedTelegramRuntime
   };
 }
 
+export function hasConfiguredEnvTelegramCreds(): boolean {
+  return Boolean(process.env.TELEGRAM_BOT_TOKEN?.trim() && process.env.TELEGRAM_CHANNEL_ID?.trim());
+}
+
 export async function getTelegramChannelConfigStatus(): Promise<TelegramChannelConfigStatus> {
   const resolved = await resolveEffectiveTelegramConfig();
   return resolved.status;

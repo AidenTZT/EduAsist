@@ -26,6 +26,7 @@ import {
   validateAndTouchStaffSession,
   revokeStaffSession,
   resolveStaffSessionId,
+  hasConfiguredEnvJwtSecret,
 } from './auth.ts';
 import {
   validateBody,
@@ -111,6 +112,7 @@ import {
   sendTestPushToSubscriptions,
   testPushLoad,
   runBoundedPushDispatch,
+  hasConfiguredEnvVapidKeys,
 } from './pushService.ts';
 import {
   getSchoolClockInTimezone,
@@ -140,6 +142,7 @@ import {
   announceNonWorkingDayToTelegram,
   sendTelegramTestAnnouncement,
   sendTelegramCustomBroadcast,
+  hasConfiguredEnvTelegramCreds,
 } from './telegramChannelService.ts';
 
 export { startInstitutionalMilestoneScheduler, warnProductionPushPersistenceConfig };
@@ -3756,6 +3759,34 @@ apiRouter.get(
   requireRole('director', 'coordinador', 'coordinador_seccional'),
   validateQuery(auditLogsQuerySchema),
   handleGetAuditLogsPaginated
+);
+
+apiRouter.get(
+  '/backup/status',
+  requireAuth,
+  requireRole('director'),
+  async (_req: Request, res: Response) => {
+    try {
+      const persistence = await db.getPersistenceRuntimeDiagnostics();
+      res.json({
+        isPersistentDataDirConfigured: persistence.isPersistentDataDirConfigured,
+        dataDirSource: persistence.dataDirSource,
+        resolvedDataDir: persistence.resolvedDataDir,
+        backupsDir: persistence.backupsDir,
+        dbFileExists: persistence.dbFileExists,
+        backupsOnDiskCount: persistence.backupsOnDiskCount,
+        latestBackupOnDisk: persistence.latestBackupOnDisk,
+        lastInitializationMode: persistence.lastInitializationMode,
+        recoveredBackupFile: persistence.recoveredBackupFile,
+        hasFixedJwtSecret: hasConfiguredEnvJwtSecret(),
+        hasFixedVapidKeys: hasConfiguredEnvVapidKeys(),
+        hasFixedTelegramEnv: hasConfiguredEnvTelegramCreds(),
+        nodeEnv: process.env.NODE_ENV || 'development',
+      });
+    } catch (e: any) {
+      sendInternalError(res, 'GET /backup/status', e, 'Error al consultar estado de persistencia.');
+    }
+  }
 );
 
 apiRouter.get(

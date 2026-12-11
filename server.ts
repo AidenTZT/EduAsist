@@ -11,7 +11,7 @@ import {
   warnProductionPushPersistenceConfig,
 } from './src/server/api.ts';
 import { isOriginAllowedForRequest } from './src/server/auth.ts';
-import { flushPendingAuditLogs } from './src/server/localDb.ts';
+import { flushPendingAuditLogs, initializeDatabaseOnBoot } from './src/server/localDb.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -151,6 +151,9 @@ if (!isProd) {
 
 const httpServer = app.listen(PORT, '0.0.0.0', () => {
   console.log(`[Seguridad] EduAsist activo en http://0.0.0.0:${PORT} (Modo: ${isProd ? 'Producción' : 'Desarrollo'})`);
+  void initializeDatabaseOnBoot().catch((err) => {
+    console.error('[LocalDB] Error al inicializar base de datos en arranque:', err);
+  });
   warnProductionPushPersistenceConfig();
   startInstitutionalMilestoneScheduler();
 });

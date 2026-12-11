@@ -68,6 +68,10 @@ import type {
 // ---------------------------------------------------------------------------
 // Persistencia Atómica en Archivo JSON Local (Server-Side Repository)
 // ---------------------------------------------------------------------------
+const IS_PERSISTENT_DATA_DIR_CONFIGURED = Boolean(process.env.EDUASIST_DATA_DIR?.trim());
+const DATA_DIR_SOURCE: 'env' | 'ephemeral_fallback' = IS_PERSISTENT_DATA_DIR_CONFIGURED
+  ? 'env'
+  : 'ephemeral_fallback';
 const DB_DIR = path.resolve(
   process.env.EDUASIST_DATA_DIR?.trim() || path.resolve(process.cwd(), 'data')
 );
@@ -148,6 +152,14 @@ let initPromise: Promise<DatabaseState> | null = null;
 let writeQueue: Promise<unknown> = Promise.resolve();
 let pendingRoutineAuditLogs: AuditLogInput[] = [];
 let routineAuditFlushTimer: ReturnType<typeof setTimeout> | null = null;
+let startupDiagnosticLogged = false;
+let lastInitializationMode:
+  | 'existing_db'
+  | 'recovered_from_backup'
+  | 'legacy_migrated'
+  | 'master_seed'
+  | null = null;
+let recoveredBackupFile: string | null = null;
 
 function isBcryptHash(val: unknown): val is string {
   return (
@@ -811,52 +823,124 @@ async function persistDbAtomic(state: DatabaseState): Promise<void> {
   }
 }
 
-async function tryRecoverFullBackupFromDisk(): Promise<Partial<DatabaseState> | null> {
-  const candidateDirs = [BACKUPS_DIR, DB_DIR];
-  const candidates: Array<{ filePath: string; mtimeMs: number }> = [];
+const AUXILIARY_FILES_TO_SKIP_IN_RECOVERY = new Set([
+  'staff-sessions.json',
+  'telegram-config.json',
+  'vapid-keys.json',
+  '.jwt-secret',
+]);
 
-  for (const dir of candidateDirs) {
-    try {
-      if (!fs.existsSync(dir)) continue;
-      const entries = await fs.promises.readdir(dir, { withFileTypes: true });
-      for (const entry of entries) {
-        if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
-        if (
-          entry.name === path.basename(DB_FILE) ||
-          entry.name.includes('.corrupt.') ||
-          entry.name.startsWith('cierre-')
-        ) {
-          continue;
-        }
-        const filePath = path.join(dir, entry.name);
-        const stat = await fs.promises.stat(filePath).catch(() => null);
-        if (stat) {
-          candidates.push({ filePath, mtimeMs: stat.mtimeMs });
-        }
-      }
-    } catch {
-      // Continuar con siguiente directorio candidato
+function logStartupPersistenceDiagnostics(): void {
+  if (startupDiagnosticLogged) return;
+  startupDiagnosticLogged = true;
+  console.log(
+    `[LocalDB] Ruta efectiva de almacenamiento (resolvedDataDir): ${DB_DIR} (Origen: ${
+      IS_PERSISTENT_DATA_DIR_CONFIGURED ? 'process.env.EDUASIST_DATA_DIR' : 'fallback efímero ./data'
+    }).`
+  );
+  if (!IS_PERSISTENT_DATA_DIR_CONFIGURED) {
+    if (process.env.NODE_ENV === 'production') {
+      console.warn(
+        '[LocalDB] ADVERTENCIA DE PRODUCCIÓN: EDUASIST_DATA_DIR no está definido en variables de entorno. El almacenamiento actual usa disco efímero ./data; tras un Publish o reemplazo de contenedor sin volumen persistente, los datos pueden sufrir rollback al estado semilla.'
+      );
+    } else {
+      console.info(
+        '[LocalDB] Nota de entorno: EDUASIST_DATA_DIR no configurado; operando con almacenamiento local en ./data.'
+      );
     }
   }
+}
 
-  candidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
-  for (const candidate of candidates) {
-    try {
-      const raw = await fs.promises.readFile(candidate.filePath, 'utf-8');
-      const parsed = JSON.parse(raw);
-      const dataObj = parsed?.data && typeof parsed.data === 'object' ? parsed.data : parsed;
-      if (dataObj && Array.isArray(dataObj.users) && Array.isArray(dataObj.estudiantes)) {
-        console.warn(`[LocalDB] Recuperando base de datos desde respaldo válido: ${candidate.filePath}`);
-        return dataObj as Partial<DatabaseState>;
+async function listSortedJsonCandidatesInDir(dir: string): Promise<Array<{ filePath: string; mtimeMs: number }>> {
+  const candidates: Array<{ filePath: string; mtimeMs: number }> = [];
+  try {
+    if (!fs.existsSync(dir)) return candidates;
+    const entries = await fs.promises.readdir(dir, { withFileTypes: true });
+    for (const entry of entries) {
+      if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
+      if (
+        entry.name === path.basename(DB_FILE) ||
+        entry.name === path.basename(LEGACY_DB_FILE) ||
+        AUXILIARY_FILES_TO_SKIP_IN_RECOVERY.has(entry.name) ||
+        entry.name.includes('.corrupt.') ||
+        entry.name.includes('.tmp') ||
+        entry.name.startsWith('cierre-')
+      ) {
+        continue;
       }
-    } catch {
-      // Ignorar candidato inválido
+      const filePath = path.join(dir, entry.name);
+      const stat = await fs.promises.stat(filePath).catch(() => null);
+      if (stat && stat.size > 0) {
+        candidates.push({ filePath, mtimeMs: stat.mtimeMs });
+      }
+    }
+  } catch {
+    // Ignorar error de lectura de directorio
+  }
+  candidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  return candidates;
+}
+
+async function tryRecoverFullBackupFromDisk(): Promise<{
+  data: Partial<DatabaseState>;
+  sourceFile: string;
+  mtimeMs: number;
+  verifiedChecksum: boolean;
+} | null> {
+  // Priorizar estrictamente ${resolvedDataDir}/backups antes de buscar respaldos sueltos en resolvedDataDir
+  const prioritizedDirs = [BACKUPS_DIR, DB_DIR];
+  for (const dir of prioritizedDirs) {
+    const candidates = await listSortedJsonCandidatesInDir(dir);
+    for (const candidate of candidates) {
+      try {
+        const raw = await fs.promises.readFile(candidate.filePath, 'utf-8');
+        const parsed = JSON.parse(raw);
+        const dataObj = parsed?.data && typeof parsed.data === 'object' ? parsed.data : parsed;
+        if (!dataObj || !Array.isArray(dataObj.users) || !Array.isArray(dataObj.estudiantes)) {
+          continue;
+        }
+        let verifiedChecksum = false;
+        const providedChecksum = String(parsed?.metadata?.checksumSha256 || '').trim().toLowerCase();
+        if (parsed?.data && providedChecksum) {
+          if (!/^[a-f0-9]{64}$/.test(providedChecksum)) {
+            console.warn(
+              `[LocalDB] Respaldo omitido en recuperación automática por checksum inválido: ${candidate.filePath}`
+            );
+            continue;
+          }
+          const expectedChecksum = computeBackupChecksum(parsed.data);
+          const checksumOk = crypto.timingSafeEqual(
+            Buffer.from(providedChecksum, 'hex'),
+            Buffer.from(expectedChecksum, 'hex')
+          );
+          if (!checksumOk) {
+            console.warn(
+              `[LocalDB] Respaldo omitido en recuperación automática por discrepancia SHA-256: ${candidate.filePath}`
+            );
+            continue;
+          }
+          verifiedChecksum = true;
+        }
+        console.warn(
+          `[LocalDB] Recuperando base de datos desde respaldo válido en disco: ${candidate.filePath}`
+        );
+        return {
+          data: dataObj as Partial<DatabaseState>,
+          sourceFile: candidate.filePath,
+          mtimeMs: candidate.mtimeMs,
+          verifiedChecksum,
+        };
+      } catch {
+        // Ignorar candidato inválido y probar el siguiente respaldo más reciente
+      }
     }
   }
   return null;
 }
 
 async function loadOrInitializeDb(): Promise<DatabaseState> {
+  logStartupPersistenceDiagnostics();
+
   if (cachedDb && !initPromise) {
     const currentCached = cachedDb;
     try {
@@ -886,6 +970,7 @@ async function loadOrInitializeDb(): Promise<DatabaseState> {
         const parsed = JSON.parse(rawText) as Partial<DatabaseState>;
         cachedDb = await normalizeAndEnsureIntegrity(parsed);
         cachedDbMtimeMs = stat.mtimeMs;
+        lastInitializationMode = lastInitializationMode || 'existing_db';
         return cachedDb;
       } catch (err) {
         console.error('[LocalDB] ERROR CRÍTICO leyendo/normalizando DB_FILE existente:', err);
@@ -906,13 +991,34 @@ async function loadOrInitializeDb(): Promise<DatabaseState> {
       }
     }
 
-    if (corruptQuarantined) {
-      const recovered = await tryRecoverFullBackupFromDisk();
-      if (recovered) {
-        cachedDb = await normalizeAndEnsureIntegrity(recovered);
-        await persistDbAtomic(cachedDb);
-        return cachedDb;
-      }
+    // Siempre intentar recuperar el respaldo más reciente de ${resolvedDataDir}/backups antes de usar la semilla
+    const recovered = await tryRecoverFullBackupFromDisk();
+    if (recovered) {
+      cachedDb = await normalizeAndEnsureIntegrity(recovered.data);
+      appendAuditLogInMemory(cachedDb, {
+        idUsuario: null,
+        emailOCedula: 'sistema@eduasist.edu',
+        rol: 'director',
+        accion: 'AUTO_RECUPERACION_DESDE_RESPALDO',
+        entidad: 'DATABASE',
+        idEntidad: 'auto_recovery',
+        detalles: {
+          motivo: corruptQuarantined ? 'archivo_principal_corrupto' : 'db_principal_ausente',
+          archivoRespaldo: path.basename(recovered.sourceFile),
+          rutaRespaldo: recovered.sourceFile,
+          directorioDatos: DB_DIR,
+          origenDirectorio: DATA_DIR_SOURCE,
+          checksumVerificado: recovered.verifiedChecksum,
+          fechaRespaldo: new Date(recovered.mtimeMs).toISOString(),
+        },
+      });
+      await persistDbAtomic(cachedDb);
+      lastInitializationMode = 'recovered_from_backup';
+      recoveredBackupFile = path.basename(recovered.sourceFile);
+      console.warn(
+        `[LocalDB] Base de datos restaurada automáticamente desde respaldo "${recovered.sourceFile}" (${cachedDb.users.length} personal, ${cachedDb.representantes.length} representantes, ${cachedDb.estudiantes.length} estudiantes).`
+      );
+      return cachedDb;
     }
 
     if (fs.existsSync(LEGACY_DB_FILE)) {
@@ -921,6 +1027,7 @@ async function loadOrInitializeDb(): Promise<DatabaseState> {
         const parsed = JSON.parse(legacyText) as Partial<DatabaseState>;
         cachedDb = await normalizeAndEnsureIntegrity(parsed);
         await persistDbAtomic(cachedDb);
+        lastInitializationMode = 'legacy_migrated';
         return cachedDb;
       } catch (err) {
         console.warn('[LocalDB] Archivo legado ilegible:', err);
@@ -942,8 +1049,9 @@ async function loadOrInitializeDb(): Promise<DatabaseState> {
 
     cachedDb = await normalizeAndEnsureIntegrity(seedData);
     await persistDbAtomic(cachedDb);
+    lastInitializationMode = 'master_seed';
     console.log(
-      `[LocalDB] Base de datos inicializada en ${DB_FILE} (${cachedDb.users.length} personal, ${cachedDb.representantes.length} representantes, ${cachedDb.estudiantes.length} estudiantes).`
+      `[LocalDB] Base de datos inicializada desde semilla maestra en ${DB_FILE} (${cachedDb.users.length} personal, ${cachedDb.representantes.length} representantes, ${cachedDb.estudiantes.length} estudiantes).`
     );
     return cachedDb;
   })().finally(() => {
@@ -951,6 +1059,56 @@ async function loadOrInitializeDb(): Promise<DatabaseState> {
   });
 
   return initPromise;
+}
+
+export async function initializeDatabaseOnBoot(): Promise<void> {
+  await loadOrInitializeDb();
+}
+
+export async function getPersistenceRuntimeDiagnostics(): Promise<{
+  isPersistentDataDirConfigured: boolean;
+  dataDirSource: 'env' | 'ephemeral_fallback';
+  resolvedDataDir: string;
+  backupsDir: string;
+  dbFileExists: boolean;
+  backupsOnDiskCount: number;
+  latestBackupOnDisk: {
+    filename: string;
+    updatedAt: string;
+    sizeBytes: number;
+  } | null;
+  lastInitializationMode:
+    | 'existing_db'
+    | 'recovered_from_backup'
+    | 'legacy_migrated'
+    | 'master_seed'
+    | null;
+  recoveredBackupFile: string | null;
+}> {
+  const candidates = await listSortedJsonCandidatesInDir(BACKUPS_DIR);
+  let latestBackupOnDisk: { filename: string; updatedAt: string; sizeBytes: number } | null = null;
+  if (candidates.length > 0) {
+    const newest = candidates[0];
+    const stat = await fs.promises.stat(newest.filePath).catch(() => null);
+    if (stat) {
+      latestBackupOnDisk = {
+        filename: path.basename(newest.filePath),
+        updatedAt: new Date(stat.mtimeMs).toISOString(),
+        sizeBytes: stat.size,
+      };
+    }
+  }
+  return {
+    isPersistentDataDirConfigured: IS_PERSISTENT_DATA_DIR_CONFIGURED,
+    dataDirSource: DATA_DIR_SOURCE,
+    resolvedDataDir: DB_DIR,
+    backupsDir: BACKUPS_DIR,
+    dbFileExists: fs.existsSync(DB_FILE),
+    backupsOnDiskCount: candidates.length,
+    latestBackupOnDisk,
+    lastInitializationMode,
+    recoveredBackupFile,
+  };
 }
 
 async function withWriteLock<T>(fn: (db: DatabaseState) => Promise<T> | T): Promise<T> {
@@ -7068,6 +7226,177 @@ export async function readBackupFileByLogId(
   return { filename: log.archivoNombre, content, log };
 }
 
+function buildFullBackupPackageInMemory(
+  db: DatabaseState,
+  options?: {
+    archivoSugerido?: string;
+    authorInfo?: {
+      id?: number;
+      email?: string;
+      nombre?: string;
+      rol?: string;
+    };
+  }
+) {
+  const nowIso = new Date().toISOString();
+  const archivoSugerido =
+    options?.archivoSugerido || `backup_eduasist_${getLocalTodayDateString()}_${Date.now()}.json`;
+
+  const configSummary = buildConfiguracionSummary(db);
+  const cleanConfiguracion = deduplicateConfigEntries(db.configuracionInstitucional);
+  if (!cleanConfiguracion.some((c) => c.clave === 'ano_lectivo' && String(c.valor || '').trim())) {
+    cleanConfiguracion.push({
+      idConfig: nextNumericId(cleanConfiguracion, (c) => c.idConfig),
+      clave: 'ano_lectivo',
+      valor: configSummary.anoLectivo,
+      descripcion: 'Año lectivo escolar vigente',
+      updatedAt: nowIso,
+    });
+  }
+  if (!cleanConfiguracion.some((c) => c.clave === 'nombre_institucion' && String(c.valor || '').trim())) {
+    cleanConfiguracion.push({
+      idConfig: nextNumericId(cleanConfiguracion, (c) => c.idConfig),
+      clave: 'nombre_institucion',
+      valor: configSummary.nombreInstitucion,
+      descripcion: 'Nombre oficial del plantel',
+      updatedAt: nowIso,
+    });
+  }
+
+  const data = structuredClone({
+    configuracionInstitucional: cleanConfiguracion,
+    recesosInstitucionales: db.recesosInstitucionales,
+    entradasInstitucionales: db.entradasInstitucionales,
+    salidasInstitucionales: db.salidasInstitucionales,
+    lapsosEscolares: db.lapsosEscolares,
+    diasNoLaborables: db.diasNoLaborables,
+    anosEscolares: db.anosEscolares,
+    secciones: db.secciones,
+    materias: db.materias,
+    docenteMaterias: db.docenteMaterias,
+    suplenciasDocentes: db.suplenciasDocentes,
+    representantes: db.representantes,
+    estudiantes: db.estudiantes,
+    asistencia: db.asistencia,
+    resumenesAsistencia: db.resumenesAsistencia,
+    horarios: db.horarios,
+    users: db.users,
+    notificacionesRepresentante: db.notificacionesRepresentante,
+    auditLogs: db.auditLogs,
+    backupLogs: db.backupLogs,
+    pushSubscriptions: db.pushSubscriptions,
+    milestoneDispatches: db.milestoneDispatches,
+    telegramConfig: normalizeTelegramConfig(
+      db.telegramConfig,
+      resolveInstitutionIdentityInDb(db)
+    ),
+  });
+  const checksumSha256 = computeBackupChecksum(data);
+
+  const resumenConteos = {
+    configuracion: data.configuracionInstitucional.length,
+    recesos: data.recesosInstitucionales.length,
+    entradas: data.entradasInstitucionales.length,
+    salidas: data.salidasInstitucionales.length,
+    lapsosEscolares: data.lapsosEscolares.length,
+    diasNoLaborables: data.diasNoLaborables.length,
+    anosEscolares: data.anosEscolares.length,
+    secciones: data.secciones.length,
+    materias: data.materias.length,
+    asignacionesDocentes: data.docenteMaterias.length,
+    suplenciasDocentes: data.suplenciasDocentes.length,
+    representantes: data.representantes.length,
+    estudiantes: data.estudiantes.length,
+    asistencias: data.asistencia.length,
+    resumenesAsistencia: data.resumenesAsistencia.length,
+    horarios: data.horarios.length,
+    usuariosPersonal: data.users.length,
+    notificacionesRepresentante: data.notificacionesRepresentante.length,
+    logsAuditoria: data.auditLogs.length,
+    logsBackups: data.backupLogs.length,
+    suscripcionesPush: data.pushSubscriptions.length,
+    hitosDespachados: data.milestoneDispatches.length,
+  };
+
+  const totalRegistros = Object.values(resumenConteos).reduce((acc, n) => acc + n, 0);
+
+  const backupPayload = {
+    metadata: {
+      sistema: 'EduAsist - Sistema de Control de Asistencia Escolar',
+      version: '1.1.0',
+      fechaGeneracion: nowIso,
+      archivoSugerido,
+      nombreInstitucion: configSummary.nombreInstitucion,
+      anoLectivo: configSummary.anoLectivo,
+      generadoPor: {
+        id: options?.authorInfo?.id,
+        email: options?.authorInfo?.email || 'director@eduasist.edu',
+        rol: options?.authorInfo?.rol || 'director',
+      },
+      checksumSha256,
+      resumenConteos,
+    },
+    data,
+  };
+
+  const serialized = JSON.stringify(backupPayload, null, 2);
+  const tamanoBytes = Buffer.byteLength(serialized, 'utf8');
+
+  return {
+    nowIso,
+    archivoSugerido,
+    configSummary,
+    checksumSha256,
+    resumenConteos,
+    totalRegistros,
+    backupPayload,
+    serialized,
+    tamanoBytes,
+  };
+}
+
+async function archiveBackupFileAtomically(
+  archivoSugerido: string,
+  serialized: string,
+  maxKeep: number = 10
+): Promise<boolean> {
+  try {
+    const targetPath = resolveConfinedBackupPath(archivoSugerido);
+    await fs.promises.mkdir(BACKUPS_DIR, { recursive: true });
+    const tmpPath = `${targetPath}.${process.pid}.${Date.now()}.tmp`;
+    let fh: fs.promises.FileHandle | null = null;
+    try {
+      fh = await fs.promises.open(tmpPath, 'w');
+      await fh.writeFile(serialized, 'utf-8');
+      await fh.sync();
+      await fh.close();
+      fh = null;
+      await fs.promises.rename(tmpPath, targetPath);
+    } catch (writeErr) {
+      if (fh) await fh.close().catch(() => {});
+      await fs.promises.unlink(tmpPath).catch(() => {});
+      throw writeErr;
+    }
+
+    const entries = await fs.promises.readdir(BACKUPS_DIR, { withFileTypes: true });
+    const fullFiles: Array<{ name: string; mtimeMs: number }> = [];
+    for (const entry of entries) {
+      if (entry.isFile() && FULL_BACKUP_FILENAME_RE.test(entry.name)) {
+        const stat = await fs.promises.stat(path.join(BACKUPS_DIR, entry.name)).catch(() => null);
+        if (stat) fullFiles.push({ name: entry.name, mtimeMs: stat.mtimeMs });
+      }
+    }
+    fullFiles.sort((a, b) => b.mtimeMs - a.mtimeMs);
+    for (const old of fullFiles.slice(maxKeep)) {
+      await fs.promises.unlink(resolveConfinedBackupPath(old.name)).catch(() => {});
+    }
+    return true;
+  } catch (diskErr) {
+    console.warn('[LocalDB] No se pudo archivar respaldo completo en BACKUPS_DIR:', diskErr);
+    return false;
+  }
+}
+
 export async function createFullDatabaseBackup(authorInfo?: {
   id?: number;
   email?: string;
@@ -7077,157 +7406,24 @@ export async function createFullDatabaseBackup(authorInfo?: {
   userAgent?: string | null;
 }) {
   return withWriteLock(async (db) => {
-    const nowIso = new Date().toISOString();
-    const archivoSugerido = `backup_eduasist_${getLocalTodayDateString()}_${Date.now()}.json`;
+    const built = buildFullBackupPackageInMemory(db, { authorInfo });
 
-    const configSummary = buildConfiguracionSummary(db);
-    const cleanConfiguracion = deduplicateConfigEntries(db.configuracionInstitucional);
-    if (!cleanConfiguracion.some((c) => c.clave === 'ano_lectivo' && String(c.valor || '').trim())) {
-      cleanConfiguracion.push({
-        idConfig: nextNumericId(cleanConfiguracion, (c) => c.idConfig),
-        clave: 'ano_lectivo',
-        valor: configSummary.anoLectivo,
-        descripcion: 'Año lectivo escolar vigente',
-        updatedAt: nowIso,
-      });
-    }
-    if (!cleanConfiguracion.some((c) => c.clave === 'nombre_institucion' && String(c.valor || '').trim())) {
-      cleanConfiguracion.push({
-        idConfig: nextNumericId(cleanConfiguracion, (c) => c.idConfig),
-        clave: 'nombre_institucion',
-        valor: configSummary.nombreInstitucion,
-        descripcion: 'Nombre oficial del plantel',
-        updatedAt: nowIso,
-      });
-    }
-
-    const data = structuredClone({
-      configuracionInstitucional: cleanConfiguracion,
-      recesosInstitucionales: db.recesosInstitucionales,
-      entradasInstitucionales: db.entradasInstitucionales,
-      salidasInstitucionales: db.salidasInstitucionales,
-      lapsosEscolares: db.lapsosEscolares,
-      diasNoLaborables: db.diasNoLaborables,
-      anosEscolares: db.anosEscolares,
-      secciones: db.secciones,
-      materias: db.materias,
-      docenteMaterias: db.docenteMaterias,
-      suplenciasDocentes: db.suplenciasDocentes,
-      representantes: db.representantes,
-      estudiantes: db.estudiantes,
-      asistencia: db.asistencia,
-      resumenesAsistencia: db.resumenesAsistencia,
-      horarios: db.horarios,
-      users: db.users,
-      notificacionesRepresentante: db.notificacionesRepresentante,
-      auditLogs: db.auditLogs,
-      backupLogs: db.backupLogs,
-      pushSubscriptions: db.pushSubscriptions,
-      milestoneDispatches: db.milestoneDispatches,
-      telegramConfig: normalizeTelegramConfig(
-        db.telegramConfig,
-        resolveInstitutionIdentityInDb(db)
-      ),
-    });
-    const checksumSha256 = computeBackupChecksum(data);
-
-    const resumenConteos = {
-      configuracion: data.configuracionInstitucional.length,
-      recesos: data.recesosInstitucionales.length,
-      entradas: data.entradasInstitucionales.length,
-      salidas: data.salidasInstitucionales.length,
-      lapsosEscolares: data.lapsosEscolares.length,
-      diasNoLaborables: data.diasNoLaborables.length,
-      anosEscolares: data.anosEscolares.length,
-      secciones: data.secciones.length,
-      materias: data.materias.length,
-      asignacionesDocentes: data.docenteMaterias.length,
-      suplenciasDocentes: data.suplenciasDocentes.length,
-      representantes: data.representantes.length,
-      estudiantes: data.estudiantes.length,
-      asistencias: data.asistencia.length,
-      resumenesAsistencia: data.resumenesAsistencia.length,
-      horarios: data.horarios.length,
-      usuariosPersonal: data.users.length,
-      notificacionesRepresentante: data.notificacionesRepresentante.length,
-      logsAuditoria: data.auditLogs.length,
-      logsBackups: data.backupLogs.length,
-      suscripcionesPush: data.pushSubscriptions.length,
-      hitosDespachados: data.milestoneDispatches.length,
-    };
-
-    const totalRegistros = Object.values(resumenConteos).reduce((acc, n) => acc + n, 0);
-
-    const backupPayload = {
-      metadata: {
-        sistema: 'EduAsist - Sistema de Control de Asistencia Escolar',
-        version: '1.1.0',
-        fechaGeneracion: nowIso,
-        archivoSugerido,
-        nombreInstitucion: configSummary.nombreInstitucion,
-        anoLectivo: configSummary.anoLectivo,
-        generadoPor: {
-          id: authorInfo?.id,
-          email: authorInfo?.email || 'director@eduasist.edu',
-          rol: authorInfo?.rol || 'director',
-        },
-        checksumSha256,
-        resumenConteos,
-      },
-      data,
-    };
-
-    const serialized = JSON.stringify(backupPayload, null, 2);
-    const tamanoBytes = Buffer.byteLength(serialized, 'utf8');
-
-    // Persistir copia completa en BACKUPS_DIR con rotación (últimas 5 copias) para descarga desde Bitácora
-    try {
-      const targetPath = resolveConfinedBackupPath(archivoSugerido);
-      await fs.promises.mkdir(BACKUPS_DIR, { recursive: true });
-      const tmpPath = `${targetPath}.${process.pid}.${Date.now()}.tmp`;
-      let fh: fs.promises.FileHandle | null = null;
-      try {
-        fh = await fs.promises.open(tmpPath, 'w');
-        await fh.writeFile(serialized, 'utf-8');
-        await fh.sync();
-        await fh.close();
-        fh = null;
-        await fs.promises.rename(tmpPath, targetPath);
-      } catch (writeErr) {
-        if (fh) await fh.close().catch(() => {});
-        await fs.promises.unlink(tmpPath).catch(() => {});
-        throw writeErr;
-      }
-
-      const entries = await fs.promises.readdir(BACKUPS_DIR, { withFileTypes: true });
-      const fullFiles: Array<{ name: string; mtimeMs: number }> = [];
-      for (const entry of entries) {
-        if (entry.isFile() && FULL_BACKUP_FILENAME_RE.test(entry.name)) {
-          const stat = await fs.promises.stat(path.join(BACKUPS_DIR, entry.name)).catch(() => null);
-          if (stat) fullFiles.push({ name: entry.name, mtimeMs: stat.mtimeMs });
-        }
-      }
-      fullFiles.sort((a, b) => b.mtimeMs - a.mtimeMs);
-      for (const old of fullFiles.slice(5)) {
-        await fs.promises.unlink(resolveConfinedBackupPath(old.name)).catch(() => {});
-      }
-    } catch (diskErr) {
-      console.warn('[LocalDB] No se pudo archivar respaldo completo en BACKUPS_DIR:', diskErr);
-    }
+    // Persistir copia completa en BACKUPS_DIR con rotación atómica para descarga y auto-recuperación
+    await archiveBackupFileAtomically(built.archivoSugerido, built.serialized, 10);
 
     const backupLogEntry = appendBackupLogInMemory(db, {
-      fechaHora: nowIso,
+      fechaHora: built.nowIso,
       usuarioId: authorInfo?.id ?? null,
       usuarioNombre: resolveBackupAuthorName(db, authorInfo),
       usuarioEmail: authorInfo?.email ?? null,
       tipo: 'completo',
       origen: 'manual',
       estado: 'exitoso',
-      tamanoBytes,
-      totalRegistros,
-      checksum: checksumSha256,
-      archivoNombre: archivoSugerido,
-      nombreInstitucion: configSummary.nombreInstitucion,
+      tamanoBytes: built.tamanoBytes,
+      totalRegistros: built.totalRegistros,
+      checksum: built.checksumSha256,
+      archivoNombre: built.archivoSugerido,
+      nombreInstitucion: built.configSummary.nombreInstitucion,
     });
 
     appendAuditLogInMemory(db, {
@@ -7241,17 +7437,17 @@ export async function createFullDatabaseBackup(authorInfo?: {
       idEntidad: 'full_backup',
       detalles: {
         backupLogId: backupLogEntry.id,
-        archivoNombre: archivoSugerido,
-        nombreInstitucion: configSummary.nombreInstitucion,
-        anoLectivo: configSummary.anoLectivo,
-        tamanoBytes,
-        totalRegistros,
-        checksumSha256,
-        conteos: resumenConteos,
+        archivoNombre: built.archivoSugerido,
+        nombreInstitucion: built.configSummary.nombreInstitucion,
+        anoLectivo: built.configSummary.anoLectivo,
+        tamanoBytes: built.tamanoBytes,
+        totalRegistros: built.totalRegistros,
+        checksumSha256: built.checksumSha256,
+        conteos: built.resumenConteos,
       },
     });
 
-    return backupPayload;
+    return built.backupPayload;
   });
 }
 
@@ -7295,6 +7491,40 @@ export async function restoreFullDatabaseBackup(
         ? db.users.find((u) => u.email.toLowerCase() === operatorContext.email!.toLowerCase())
         : undefined;
 
+    // Respaldo preventivo automático previo a la restauración en ${resolvedDataDir}/backups
+    const preRestoreSnapshot = buildFullBackupPackageInMemory(db, {
+      archivoSugerido: `backup_eduasist_previo_restauracion_${getLocalTodayDateString()}_${Date.now()}.json`,
+      authorInfo: {
+        id: operatingDirector?.id ?? operatorContext?.id,
+        email: operatingDirector?.email ?? operatorContext?.email,
+        rol: operatingDirector?.rol ?? operatorContext?.rol ?? 'director',
+      },
+    });
+    const archivedPreRestore = await archiveBackupFileAtomically(
+      preRestoreSnapshot.archivoSugerido,
+      preRestoreSnapshot.serialized,
+      10
+    );
+    if (archivedPreRestore) {
+      appendBackupLogInMemory(db, {
+        fechaHora: preRestoreSnapshot.nowIso,
+        usuarioId: operatingDirector?.id ?? operatorContext?.id ?? null,
+        usuarioNombre: resolveBackupAuthorName(db, {
+          id: operatingDirector?.id ?? operatorContext?.id,
+          email: operatingDirector?.email ?? operatorContext?.email,
+        }),
+        usuarioEmail: operatingDirector?.email ?? operatorContext?.email ?? null,
+        tipo: 'completo',
+        origen: 'manual',
+        estado: 'exitoso',
+        tamanoBytes: preRestoreSnapshot.tamanoBytes,
+        totalRegistros: preRestoreSnapshot.totalRegistros,
+        checksum: preRestoreSnapshot.checksumSha256,
+        archivoNombre: preRestoreSnapshot.archivoSugerido,
+        nombreInstitucion: preRestoreSnapshot.configSummary.nombreInstitucion,
+      });
+    }
+
     // Política explícita de colecciones auxiliares:
     // - Si el respaldo trae la colección, se restaura filtrando huérfanos contra representantes vigentes.
     // - backupLogs actuales del servidor se fusionan para no perder trazabilidad de copias locales en disco.
@@ -7305,7 +7535,7 @@ export async function restoreFullDatabaseBackup(
         : []
     );
     const mergedBackupLogsMap = new Map<string, BackupLog>();
-    for (const item of [...(Array.isArray(backupData.backupLogs) ? backupData.backupLogs : []), ...db.backupLogs]) {
+    for (const item of [...db.backupLogs, ...(Array.isArray(backupData.backupLogs) ? backupData.backupLogs : [])]) {
       if (!item) continue;
       const key = `${item.fechaHora}|${item.archivoNombre || item.id}`;
       if (!mergedBackupLogsMap.has(key)) {
@@ -9280,6 +9510,33 @@ export async function ejecutarCierreAnioEscolar(
     const asistenciasConservadas = totalAsistenciasAntes - asistenciasADepurar;
 
     if (mutate) {
+      // 0. Respaldo preventivo automático previo al cierre de año / compactación en ${resolvedDataDir}/backups
+      const preClosureSnapshot = buildFullBackupPackageInMemory(db, {
+        archivoSugerido: `backup_eduasist_previo_cierre_${getLocalTodayDateString()}_${Date.now()}.json`,
+        authorInfo,
+      });
+      const archivedPreClosure = await archiveBackupFileAtomically(
+        preClosureSnapshot.archivoSugerido,
+        preClosureSnapshot.serialized,
+        10
+      );
+      if (archivedPreClosure) {
+        appendBackupLogInMemory(db, {
+          fechaHora: preClosureSnapshot.nowIso,
+          usuarioId: authorInfo?.id ?? null,
+          usuarioNombre: resolveBackupAuthorName(db, authorInfo),
+          usuarioEmail: authorInfo?.email ?? null,
+          tipo: 'cierre_anio',
+          origen: 'previo_cierre',
+          estado: 'exitoso',
+          tamanoBytes: preClosureSnapshot.tamanoBytes,
+          totalRegistros: preClosureSnapshot.totalRegistros,
+          checksum: preClosureSnapshot.checksumSha256,
+          archivoNombre: preClosureSnapshot.archivoSugerido,
+          nombreInstitucion: preClosureSnapshot.configSummary.nombreInstitucion,
+        });
+      }
+
       // 1. Consolidar resúmenes directamente en db.resumenesAsistencia y limpiar asistencias compactadas
       for (const item of pendingUpdates) {
         if (item.existingIdx !== undefined) {

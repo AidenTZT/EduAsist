@@ -24,10 +24,20 @@ import {
   HardDriveDownload,
   X,
   Building2,
+  AlertTriangle,
+  HardDrive,
 } from 'lucide-react';
-import type { Usuario, BackupLog, TipoBackupLog, EstadoBackupLog, PaginationMeta } from '../types.ts';
+import type {
+  Usuario,
+  BackupLog,
+  BackupPersistenceStatus,
+  TipoBackupLog,
+  EstadoBackupLog,
+  PaginationMeta,
+} from '../types.ts';
 import {
   fetchBackupStats,
+  fetchBackupStatus,
   fetchBackupLogs,
   downloadBackupByLogId,
   exportDatabaseBackup,
@@ -67,6 +77,7 @@ export const BackupRestoreManager: React.FC<BackupRestoreManagerProps> = ({
     anoLectivo?: string;
   } | null>(null);
 
+  const [persistenceStatus, setPersistenceStatus] = useState<BackupPersistenceStatus | null>(null);
   const [loadingStats, setLoadingStats] = useState<boolean>(false);
   const [exporting, setExporting] = useState<boolean>(false);
   const [restoring, setRestoring] = useState<boolean>(false);
@@ -130,9 +141,15 @@ export const BackupRestoreManager: React.FC<BackupRestoreManagerProps> = ({
     const seq = ++statsSeqRef.current;
     setLoadingStats(true);
     try {
-      const data = await fetchBackupStats();
+      const [data, statusData] = await Promise.all([
+        fetchBackupStats(),
+        fetchBackupStatus().catch(() => null),
+      ]);
       if (seq !== statsSeqRef.current) return;
       setStats(data);
+      if (statusData) {
+        setPersistenceStatus(statusData);
+      }
     } catch (err: any) {
       if (seq !== statsSeqRef.current) return;
       console.warn('Notice loading backup stats:', err?.message);
@@ -491,6 +508,87 @@ export const BackupRestoreManager: React.FC<BackupRestoreManagerProps> = ({
           <span>Cierre de Año, Compactación & Retención</span>
         </button>
       </div>
+
+      {/* Persistence Runtime Warning / Status Banner */}
+      {persistenceStatus && !persistenceStatus.isPersistentDataDirConfigured && (
+        <div className="bg-amber-50 dark:bg-amber-950/35 border border-amber-300 dark:border-amber-800/80 rounded-2xl p-4 sm:p-5 space-y-3 shadow-xs">
+          <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-amber-100 dark:bg-amber-900/50 border border-amber-300 dark:border-amber-700 flex items-center justify-center text-amber-700 dark:text-amber-300 shrink-0">
+                <AlertTriangle className="w-5 h-5" />
+              </div>
+              <div className="space-y-1.5">
+                <h3 className="text-sm font-black text-amber-950 dark:text-amber-200">
+                  Almacenamiento en disco efímero del contenedor (riesgo de rollback tras Publish)
+                </h3>
+                <p className="text-xs text-amber-900/90 dark:text-amber-200/90 leading-relaxed">
+                  La variable <code className="font-mono font-bold px-1 py-0.5 rounded bg-amber-100 dark:bg-amber-900/60">EDUASIST_DATA_DIR</code> no está configurada en el entorno actual, por lo que la base de datos opera sobre el directorio temporal <code className="font-mono font-semibold">./data</code> del contenedor. <strong>Descargue un respaldo JSON antes de ejecutar Publish</strong> para restaurarlo luego o monte un volumen persistente en el servicio en la nube.
+                </p>
+                <div className="flex flex-wrap gap-2 pt-1">
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-semibold bg-amber-100/90 dark:bg-amber-900/50 text-amber-900 dark:text-amber-200 border border-amber-300/80 dark:border-amber-700/70">
+                    <HardDrive className="w-3.5 h-3.5" />
+                    EDUASIST_DATA_DIR: No configurado (./data efímero)
+                  </span>
+                  <span
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-semibold border ${
+                      persistenceStatus.hasFixedJwtSecret
+                        ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                        : 'bg-white/80 dark:bg-[#181818] text-amber-900 dark:text-amber-300 border-amber-300/80 dark:border-amber-700/70'
+                    }`}
+                  >
+                    <Key className="w-3.5 h-3.5" />
+                    JWT_SECRET: {persistenceStatus.hasFixedJwtSecret ? 'Fijo en entorno' : 'Generado en disco efímero'}
+                  </span>
+                  <span
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-semibold border ${
+                      persistenceStatus.hasFixedVapidKeys
+                        ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                        : 'bg-white/80 dark:bg-[#181818] text-amber-900 dark:text-amber-300 border-amber-300/80 dark:border-amber-700/70'
+                    }`}
+                  >
+                    <Server className="w-3.5 h-3.5" />
+                    Llaves VAPID Push: {persistenceStatus.hasFixedVapidKeys ? 'Fijas en entorno' : 'Generadas en disco efímero'}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={handleExportBackup}
+              disabled={exporting}
+              className="shrink-0 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white shadow-xs transition-colors cursor-pointer self-start"
+            >
+              <Download className="w-4 h-4" />
+              <span>{exporting ? 'Generando respaldo...' : 'Descargar respaldo antes de Publish'}</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {persistenceStatus && persistenceStatus.isPersistentDataDirConfigured && (
+        <div className="bg-emerald-50/80 dark:bg-emerald-950/25 border border-emerald-200 dark:border-emerald-800/70 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex items-center gap-2 text-emerald-900 dark:text-emerald-200 font-semibold">
+            <HardDrive className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+            <span>
+              Almacenamiento persistente configurado (<code className="font-mono font-bold">EDUASIST_DATA_DIR</code>)
+              {persistenceStatus.backupsOnDiskCount > 0 &&
+                ` · ${persistenceStatus.backupsOnDiskCount} respaldo(s) en disco`}
+              {persistenceStatus.lastInitializationMode === 'recovered_from_backup' &&
+                persistenceStatus.recoveredBackupFile &&
+                ` · Recuperado automáticamente desde ${persistenceStatus.recoveredBackupFile}`}
+            </span>
+          </div>
+          <div className="flex flex-wrap gap-2 text-[11px] font-semibold">
+            <span className="px-2 py-0.5 rounded-md bg-white/80 dark:bg-[#181818] border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300">
+              JWT_SECRET: {persistenceStatus.hasFixedJwtSecret ? 'Fijo' : 'En volumen'}
+            </span>
+            <span className="px-2 py-0.5 rounded-md bg-white/80 dark:bg-[#181818] border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300">
+              VAPID: {persistenceStatus.hasFixedVapidKeys ? 'Fijo' : 'En volumen'}
+            </span>
+          </div>
+        </div>
+      )}
 
       {/* Status Alert Banner */}
       {statusMessage && (

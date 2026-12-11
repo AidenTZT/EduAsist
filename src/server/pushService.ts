@@ -78,8 +78,16 @@ interface VapidConfig {
 }
 
 let cachedVapidConfig: VapidConfig | null = null;
+let cachedVapidSource: 'env' | 'file' | 'tmp' | null = null;
+let cachedVapidMtimeMs: number | null = null;
 let vapidInitPromise: Promise<VapidConfig> | null = null;
 let productionPersistenceWarned = false;
+
+export function hasConfiguredEnvVapidKeys(): boolean {
+  const envPublic = process.env.VAPID_PUBLIC_KEY?.trim();
+  const envPrivate = process.env.VAPID_PRIVATE_KEY?.trim();
+  return Boolean(envPublic && envPrivate && isValidVapidKeyPair(envPublic, envPrivate));
+}
 
 export function computeVapidPublicKeyFingerprint(publicKey: string): string {
   return crypto
@@ -139,18 +147,35 @@ function isValidVapidKeyPair(publicKey?: string, privateKey?: string): boolean {
   }
 }
 
-function writeFileAtomicSecure(filePath: string, content: string): void {
+function writeFileAtomicSecure(filePath: string, content: string): number | null {
   const dir = path.dirname(filePath);
   fs.mkdirSync(dir, { recursive: true });
   const tmpFile = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-  fs.writeFileSync(tmpFile, content, { encoding: 'utf-8', mode: 0o600 });
+  const fd = fs.openSync(tmpFile, 'w', 0o600);
+  try {
+    fs.writeFileSync(fd, content, 'utf-8');
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
   fs.renameSync(tmpFile, filePath);
+  try {
+    return fs.statSync(filePath).mtimeMs;
+  } catch {
+    return null;
+  }
 }
 
-function readPersistedVapidKeys(): { publicKey: string; privateKey: string } | null {
+function readPersistedVapidKeys(): {
+  publicKey: string;
+  privateKey: string;
+  source: 'file' | 'tmp';
+  mtimeMs: number | null;
+} | null {
   for (const filePath of [PERSISTENT_VAPID_FILE, FALLBACK_TMP_VAPID_FILE]) {
     try {
       if (fs.existsSync(filePath)) {
+        const st = fs.statSync(filePath);
         const raw = JSON.parse(fs.readFileSync(filePath, 'utf-8'));
         if (isValidVapidKeyPair(raw?.publicKey, raw?.privateKey)) {
           const keys = {
@@ -158,9 +183,20 @@ function readPersistedVapidKeys(): { publicKey: string; privateKey: string } | n
             privateKey: String(raw.privateKey).trim(),
           };
           if (filePath === FALLBACK_TMP_VAPID_FILE && !fs.existsSync(PERSISTENT_VAPID_FILE)) {
-            writePersistedVapidKeys(keys.publicKey, keys.privateKey);
+            const migrated = writePersistedVapidKeys(keys.publicKey, keys.privateKey);
+            if (migrated.persistedInDataDir) {
+              return {
+                ...keys,
+                source: 'file',
+                mtimeMs: migrated.mtimeMs,
+              };
+            }
           }
-          return keys;
+          return {
+            ...keys,
+            source: filePath === PERSISTENT_VAPID_FILE ? 'file' : 'tmp',
+            mtimeMs: st.mtimeMs,
+          };
         }
       }
     } catch {
@@ -170,11 +206,15 @@ function readPersistedVapidKeys(): { publicKey: string; privateKey: string } | n
   return null;
 }
 
-function writePersistedVapidKeys(publicKey: string, privateKey: string): boolean {
+function writePersistedVapidKeys(
+  publicKey: string,
+  privateKey: string
+): { persistedInDataDir: boolean; mtimeMs: number | null } {
   const payload = JSON.stringify({ publicKey, privateKey }, null, 2);
   let persistedInDataDir = false;
+  let mtimeMs: number | null = null;
   try {
-    writeFileAtomicSecure(PERSISTENT_VAPID_FILE, payload);
+    mtimeMs = writeFileAtomicSecure(PERSISTENT_VAPID_FILE, payload);
     persistedInDataDir = true;
   } catch (err) {
     console.warn(
@@ -184,23 +224,47 @@ function writePersistedVapidKeys(publicKey: string, privateKey: string): boolean
   }
   if (!persistedInDataDir) {
     try {
-      writeFileAtomicSecure(FALLBACK_TMP_VAPID_FILE, payload);
+      mtimeMs = writeFileAtomicSecure(FALLBACK_TMP_VAPID_FILE, payload);
     } catch {
       // Ignorar si /tmp no es escribible
     }
   }
-  return persistedInDataDir;
+  return { persistedInDataDir, mtimeMs };
 }
 
 /**
  * Resuelve e inicializa las llaves VAPID para Web Push:
  * 1. Prioriza variables de entorno VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY y VAPID_SUBJECT si son válidas.
  * 2. Si faltan o tienen valores inválidos/placeholder, reutiliza o genera un par ECDSA P-256 válido
- *    y lo persiste atómicamente en EDUASIST_DATA_DIR/vapid-keys.json.
+ *    y lo persiste atómicamente en EDUASIST_DATA_DIR/vapid-keys.json, validando mtimeMs en lecturas posteriores.
  */
 async function ensureVapidConfigured(): Promise<VapidConfig> {
   if (cachedVapidConfig) {
-    return cachedVapidConfig;
+    const currentCached = cachedVapidConfig;
+    if (cachedVapidSource === 'env') {
+      return currentCached;
+    }
+    try {
+      const st = await fs.promises.stat(PERSISTENT_VAPID_FILE);
+      if (
+        cachedVapidSource === 'file' &&
+        cachedVapidMtimeMs !== null &&
+        st.mtimeMs === cachedVapidMtimeMs
+      ) {
+        return currentCached;
+      }
+      // El archivo persistido cambió o apareció en disco: recargar
+      cachedVapidConfig = null;
+    } catch (err: any) {
+      if (err?.code === 'ENOENT' && cachedVapidSource === 'tmp') {
+        return currentCached;
+      }
+      if (err?.code === 'ENOENT' && cachedVapidSource === 'file') {
+        cachedVapidConfig = null;
+      } else {
+        return currentCached;
+      }
+    }
   }
 
   if (vapidInitPromise) {
@@ -216,10 +280,13 @@ async function ensureVapidConfigured(): Promise<VapidConfig> {
 
     let publicKey = '';
     let privateKey = '';
+    let resolvedSource: 'env' | 'file' | 'tmp' = 'file';
+    let resolvedMtimeMs: number | null = null;
 
     if (envPublic && envPrivate && isValidVapidKeyPair(envPublic, envPrivate)) {
       publicKey = envPublic;
       privateKey = envPrivate;
+      resolvedSource = 'env';
     } else {
       if (envPublic || envPrivate) {
         console.warn(
@@ -231,13 +298,17 @@ async function ensureVapidConfigured(): Promise<VapidConfig> {
       if (persisted) {
         publicKey = persisted.publicKey;
         privateKey = persisted.privateKey;
+        resolvedSource = persisted.source;
+        resolvedMtimeMs = persisted.mtimeMs;
       } else {
         const generated = webPush.generateVAPIDKeys();
         publicKey = generated.publicKey;
         privateKey = generated.privateKey;
-        const savedInDataDir = writePersistedVapidKeys(publicKey, privateKey);
+        const saved = writePersistedVapidKeys(publicKey, privateKey);
+        resolvedSource = saved.persistedInDataDir ? 'file' : 'tmp';
+        resolvedMtimeMs = saved.mtimeMs;
         console.log(
-          savedInDataDir
+          saved.persistedInDataDir
             ? `[WebPush] Par de llaves VAPID ECDSA P-256 generado y persistido en ${PERSISTENT_VAPID_FILE}.`
             : '[WebPush] Par de llaves VAPID ECDSA P-256 generado en almacenamiento temporal (/tmp).'
         );
@@ -245,6 +316,8 @@ async function ensureVapidConfigured(): Promise<VapidConfig> {
     }
 
     webPush.setVapidDetails(subject, publicKey, privateKey);
+    cachedVapidSource = resolvedSource;
+    cachedVapidMtimeMs = resolvedMtimeMs;
     cachedVapidConfig = {
       publicKey,
       privateKey,

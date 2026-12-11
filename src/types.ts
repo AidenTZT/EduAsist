@@ -729,4 +729,22 @@ export interface BackupLog {
   detalleError?: string | null;
 }
 
-
+export interface BackupPersistenceStatus {
+  isPersistentDataDirConfigured: boolean;
+  dataDirSource: 'env' | 'ephemeral_fallback';
+  resolvedDataDir: string;
+  backupsDir: string;
+  dbFileExists: boolean;
+  backupsOnDiskCount: number;
+  latestBackupOnDisk: {
+    filename: string;
+    updatedAt: string;
+    sizeBytes: number;
+  } | null;
+  lastInitializationMode: 'existing_db' | 'recovered_from_backup' | 'legacy_migrated' | 'master_seed' | null;
+  recoveredBackupFile: string | null;
+  hasFixedJwtSecret: boolean;
+  hasFixedVapidKeys: boolean;
+  hasFixedTelegramEnv: boolean;
+  nodeEnv: string;
+}

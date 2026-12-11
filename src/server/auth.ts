@@ -22,54 +22,118 @@ import type { RolUsuario, Usuario, Representante, AuthTokenPayload } from '../ty
 // -------------------------------------------------------------
 // BLINDAJE DE SECRETOS CRIPTOGRÁFICOS Y PERSISTENCIA ENTRE REINICIOS
 // -------------------------------------------------------------
-function resolveOrPersistJwtSecret(): string {
+const PERSISTENT_JWT_SECRET_FILE = path.join(getDataDir(), '.jwt-secret');
+const FALLBACK_TMP_JWT_SECRET_FILE = '/tmp/.eduasist-jwt-secret';
+let cachedJwtSecretFileValue: string | null = null;
+let cachedJwtSecretFileMtimeMs: number | null = null;
+let cachedJwtFallbackSecret: string | null = null;
+let loggedMissingEnvJwtSecretNotice = false;
+
+export function hasConfiguredEnvJwtSecret(): boolean {
+  const rawJwtSecret = process.env.JWT_SECRET?.trim();
+  return Boolean(rawJwtSecret && rawJwtSecret.length >= 32);
+}
+
+function writeJwtSecretAtomic(filePath: string, secretValue: string): number | null {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+  const fd = fs.openSync(tmpPath, 'w', 0o600);
+  try {
+    fs.writeFileSync(fd, secretValue, { encoding: 'utf-8' });
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+  fs.renameSync(tmpPath, filePath);
+  try {
+    return fs.statSync(filePath).mtimeMs;
+  } catch {
+    return null;
+  }
+}
+
+export function getEffectiveJwtSecret(): string {
   const rawJwtSecret = process.env.JWT_SECRET?.trim();
   if (rawJwtSecret && rawJwtSecret.length >= 32) {
     return rawJwtSecret;
   }
 
-  const secretPaths = [
-    path.join(getDataDir(), '.jwt-secret'),
-    '/tmp/.eduasist-jwt-secret',
-  ];
-
-  for (const filePath of secretPaths) {
-    try {
-      if (fs.existsSync(filePath)) {
-        const stored = fs.readFileSync(filePath, 'utf-8').trim();
-        if (stored.length >= 32) {
-          return stored;
-        }
-      }
-    } catch {
-      // Continuar con la siguiente ubicación candidata
+  try {
+    const st = fs.statSync(PERSISTENT_JWT_SECRET_FILE);
+    if (
+      cachedJwtSecretFileValue &&
+      cachedJwtSecretFileMtimeMs !== null &&
+      st.mtimeMs === cachedJwtSecretFileMtimeMs
+    ) {
+      return cachedJwtSecretFileValue;
+    }
+    const stored = fs.readFileSync(PERSISTENT_JWT_SECRET_FILE, 'utf-8').trim();
+    if (stored.length >= 32) {
+      cachedJwtSecretFileValue = stored;
+      cachedJwtSecretFileMtimeMs = st.mtimeMs;
+      return stored;
+    }
+  } catch (err: any) {
+    if (err?.code !== 'ENOENT') {
+      // Continuar con respaldo/generación si no se pudo leer
     }
   }
 
-  const generated = crypto.randomBytes(32).toString('hex');
-  for (const filePath of secretPaths) {
+  try {
+    if (fs.existsSync(FALLBACK_TMP_JWT_SECRET_FILE)) {
+      const storedTmp = fs.readFileSync(FALLBACK_TMP_JWT_SECRET_FILE, 'utf-8').trim();
+      if (storedTmp.length >= 32) {
+        try {
+          const mtime = writeJwtSecretAtomic(PERSISTENT_JWT_SECRET_FILE, storedTmp);
+          cachedJwtSecretFileValue = storedTmp;
+          cachedJwtSecretFileMtimeMs = mtime;
+          return storedTmp;
+        } catch {
+          cachedJwtFallbackSecret = storedTmp;
+          return storedTmp;
+        }
+      }
+    }
+  } catch {
+    // Continuar con generación nueva
+  }
+
+  const generated = cachedJwtFallbackSecret || crypto.randomBytes(32).toString('hex');
+  for (const filePath of [PERSISTENT_JWT_SECRET_FILE, FALLBACK_TMP_JWT_SECRET_FILE]) {
     try {
-      fs.mkdirSync(path.dirname(filePath), { recursive: true });
-      fs.writeFileSync(filePath, generated, { encoding: 'utf-8', mode: 0o600 });
-      const isProdEnv = process.env.NODE_ENV === 'production';
-      console.warn(
-        isProdEnv
-          ? `[SECURITY NOTICE]: JWT_SECRET no estaba definida en entorno; se generó y persistió una clave segura en ${filePath}.`
-          : `[SECURITY NOTICE]: JWT_SECRET no estaba definida; usando clave persistida localmente en ${filePath}.`
-      );
+      const mtime = writeJwtSecretAtomic(filePath, generated);
+      if (filePath === PERSISTENT_JWT_SECRET_FILE) {
+        cachedJwtSecretFileValue = generated;
+        cachedJwtSecretFileMtimeMs = mtime;
+      } else {
+        cachedJwtFallbackSecret = generated;
+      }
+      if (!loggedMissingEnvJwtSecretNotice) {
+        loggedMissingEnvJwtSecretNotice = true;
+        const isProdEnv = process.env.NODE_ENV === 'production';
+        console.warn(
+          isProdEnv
+            ? `[SECURITY NOTICE]: JWT_SECRET no estaba definida en entorno; se generó y persistió una clave segura en ${filePath}.`
+            : `[SECURITY NOTICE]: JWT_SECRET no estaba definida; usando clave persistida localmente en ${filePath}.`
+        );
+      }
       return generated;
     } catch {
       // Intentar siguiente ubicación
     }
   }
 
-  console.warn(
-    '[SECURITY WARNING]: No se pudo persistir .jwt-secret en disco; usando clave en memoria para esta instancia.'
-  );
+  if (!loggedMissingEnvJwtSecretNotice) {
+    loggedMissingEnvJwtSecretNotice = true;
+    console.warn(
+      '[SECURITY WARNING]: No se pudo persistir .jwt-secret en disco; usando clave en memoria para esta instancia.'
+    );
+  }
+  cachedJwtFallbackSecret = generated;
   return generated;
 }
 
-export const JWT_SECRET = resolveOrPersistJwtSecret();
+export const JWT_SECRET = getEffectiveJwtSecret();
 
 export const AUTH_COOKIE_NAME = 'eduasist_token';
 export const STAFF_AUTH_COOKIE_NAME = 'eduasist_staff_token';
@@ -210,8 +274,19 @@ async function persistStaffSessionsFileNow(map: Map<string, StaffSessionRecord>)
       try {
         await fs.promises.mkdir(path.dirname(STAFF_SESSIONS_FILE), { recursive: true });
         const tmpPath = `${STAFF_SESSIONS_FILE}.${process.pid}.${Date.now()}.tmp`;
-        await fs.promises.writeFile(tmpPath, json, { encoding: 'utf-8', mode: 0o600 });
-        await fs.promises.rename(tmpPath, STAFF_SESSIONS_FILE);
+        let fh: fs.promises.FileHandle | null = null;
+        try {
+          fh = await fs.promises.open(tmpPath, 'w', 0o600);
+          await fh.writeFile(json, 'utf-8');
+          await fh.sync();
+          await fh.close();
+          fh = null;
+          await fs.promises.rename(tmpPath, STAFF_SESSIONS_FILE);
+        } catch (writeErr) {
+          if (fh) await fh.close().catch(() => {});
+          await fs.promises.unlink(tmpPath).catch(() => {});
+          throw writeErr;
+        }
         try {
           const st = await fs.promises.stat(STAFF_SESSIONS_FILE);
           staffSessionsMtimeMs = st.mtimeMs;
@@ -360,7 +435,7 @@ export function generateToken(payload: AuthTokenPayload): string {
       type: payload.type,
       ...(sid ? { sid } : {}),
     },
-    JWT_SECRET,
+    getEffectiveJwtSecret(),
     { expiresIn }
   );
 }
@@ -369,7 +444,10 @@ export function verifyToken(
   token: string
 ): (AuthTokenPayload & { exp?: number; iat?: number }) | null {
   try {
-    return jwt.verify(token, JWT_SECRET) as AuthTokenPayload & { exp?: number; iat?: number };
+    return jwt.verify(token, getEffectiveJwtSecret()) as AuthTokenPayload & {
+      exp?: number;
+      iat?: number;
+    };
   } catch {
     return null;
   }
