@@ -5,7 +5,7 @@ import crypto from 'crypto';
 import type { Request, Response, NextFunction, CookieOptions } from 'express';
 import jwt from 'jsonwebtoken';
 import {
-  getDataDir,
+  resolveWritableDataDir,
   getUserById,
   getUserByEmailOrCedula,
   getRepresentanteById,
@@ -22,7 +22,7 @@ import type { RolUsuario, Usuario, Representante, AuthTokenPayload } from '../ty
 // -------------------------------------------------------------
 // BLINDAJE DE SECRETOS CRIPTOGRÁFICOS Y PERSISTENCIA ENTRE REINICIOS
 // -------------------------------------------------------------
-const PERSISTENT_JWT_SECRET_FILE = path.join(getDataDir(), '.jwt-secret');
+const PERSISTENT_JWT_SECRET_FILE = path.join(resolveWritableDataDir(), '.jwt-secret');
 const FALLBACK_TMP_JWT_SECRET_FILE = '/tmp/.eduasist-jwt-secret';
 let cachedJwtSecretFileValue: string | null = null;
 let cachedJwtSecretFileMtimeMs: number | null = null;
@@ -171,7 +171,7 @@ interface StaffSessionRecord {
   revokedReason?: 'manual' | 'idle_timeout';
 }
 
-const STAFF_SESSIONS_FILE = path.join(getDataDir(), 'staff-sessions.json');
+const STAFF_SESSIONS_FILE = path.join(resolveWritableDataDir(), 'staff-sessions.json');
 let staffSessionsCache: Map<string, StaffSessionRecord> | null = null;
 let staffSessionsMtimeMs: number | null = null;
 let staffSessionsLoadPromise: Promise<Map<string, StaffSessionRecord>> | null = null;
@@ -294,8 +294,8 @@ async function persistStaffSessionsFileNow(map: Map<string, StaffSessionRecord>)
           // Ignorar si no se pudo leer mtimeMs
         }
         lastStaffSessionsPersistAt = Date.now();
-      } catch {
-        // Nunca interrumpir flujo principal si falla persistencia auxiliar
+      } catch (err) {
+        console.error('[Auth] No se pudo persistir staff-sessions.json en disco; manteniendo sesión en memoria:', err);
       }
     });
   return staffSessionsWriteQueue;
@@ -313,13 +313,17 @@ export async function registerStaffSession(
   userId: number,
   nowMs: number = Date.now()
 ): Promise<void> {
-  const map = await ensureStaffSessionsLoaded();
-  map.set(sid, {
-    userId,
-    lastActivityAt: nowMs,
-    expiresAt: nowMs + STAFF_SESSION_MS,
-  });
-  await persistStaffSessionsFileNow(map);
+  try {
+    const map = await ensureStaffSessionsLoaded();
+    map.set(sid, {
+      userId,
+      lastActivityAt: nowMs,
+      expiresAt: nowMs + STAFF_SESSION_MS,
+    });
+    await persistStaffSessionsFileNow(map);
+  } catch (err) {
+    console.error('[Auth] Error registrando sesión de personal en disco (continuando en memoria):', err);
+  }
 }
 
 export async function revokeStaffSession(
@@ -328,23 +332,27 @@ export async function revokeStaffSession(
   expiresAt?: number,
   reason: 'manual' | 'idle_timeout' = 'manual'
 ): Promise<void> {
-  const map = await ensureStaffSessionsLoaded();
-  const existing = map.get(sid);
-  const nowMs = Date.now();
-  const effectiveExpiresAt =
-    expiresAt && expiresAt > nowMs
-      ? expiresAt
-      : existing?.expiresAt && existing.expiresAt > nowMs
-      ? existing.expiresAt
-      : nowMs + STAFF_SESSION_MS;
-  map.set(sid, {
-    userId: userId ?? existing?.userId ?? 0,
-    lastActivityAt: existing?.lastActivityAt ?? nowMs,
-    expiresAt: effectiveExpiresAt,
-    revoked: true,
-    revokedReason: existing?.revokedReason === 'idle_timeout' ? 'idle_timeout' : reason,
-  });
-  await persistStaffSessionsFileNow(map);
+  try {
+    const map = await ensureStaffSessionsLoaded();
+    const existing = map.get(sid);
+    const nowMs = Date.now();
+    const effectiveExpiresAt =
+      expiresAt && expiresAt > nowMs
+        ? expiresAt
+        : existing?.expiresAt && existing.expiresAt > nowMs
+        ? existing.expiresAt
+        : nowMs + STAFF_SESSION_MS;
+    map.set(sid, {
+      userId: userId ?? existing?.userId ?? 0,
+      lastActivityAt: existing?.lastActivityAt ?? nowMs,
+      expiresAt: effectiveExpiresAt,
+      revoked: true,
+      revokedReason: existing?.revokedReason === 'idle_timeout' ? 'idle_timeout' : reason,
+    });
+    await persistStaffSessionsFileNow(map);
+  } catch (err) {
+    console.error('[Auth] Error revocando sesión de personal en disco:', err);
+  }
 }
 
 export async function validateAndTouchStaffSession(

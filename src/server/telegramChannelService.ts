@@ -19,7 +19,7 @@ import {
 
 const TELEGRAM_REQUEST_TIMEOUT_MS = 5000;
 const TELEGRAM_MAX_TEXT_LENGTH = 4096;
-const TELEGRAM_CONFIG_FILE = path.join(db.getDataDir(), 'telegram-config.json');
+const TELEGRAM_CONFIG_FILE = path.join(db.resolveWritableDataDir(), 'telegram-config.json');
 const DEFAULT_PLANTEL_INSTITUTION_NAME = 'Liceo Nacional Bolivariano Gran Mariscal de Ayacucho';
 
 export type TelegramEventType = keyof TelegramEventSwitches;

@@ -337,14 +337,18 @@ apiRouter.post(
             ? 'LOGIN_RECHAZADO_INACTIVO'
             : 'LOGIN_FALLIDO';
 
-        await db.logAuditEvent({
-          emailOCedula: identifier,
-          accion,
-          entidad: 'auth',
-          ipOrigen: req.ip || req.socket.remoteAddress || null,
-          userAgent: req.headers['user-agent'] || null,
-          detalles: { motivo: attempt.code, preferredPortal },
-        });
+        void db
+          .logAuditEvent({
+            emailOCedula: identifier,
+            accion,
+            entidad: 'auth',
+            ipOrigen: req.ip || req.socket.remoteAddress || null,
+            userAgent: req.headers['user-agent'] || null,
+            detalles: { motivo: attempt.code, preferredPortal },
+          })
+          .catch((auditErr) => {
+            console.warn('[Auth] Advertencia registrando auditoría de rechazo de login:', auditErr);
+          });
         const status =
           attempt.code === 'USER_INACTIVE' || attempt.code === 'PORTAL_MISMATCH' ? 403 : 401;
         return res.status(status).json({
@@ -355,14 +359,18 @@ apiRouter.post(
 
       // Doble verificación de separación de portales en el controlador HTTP
       if (preferredPortal && attempt.type !== preferredPortal) {
-        await db.logAuditEvent({
-          emailOCedula: identifier,
-          accion: 'LOGIN_RECHAZADO_PORTAL_INCORRECTO',
-          entidad: 'auth',
-          ipOrigen: req.ip || req.socket.remoteAddress || null,
-          userAgent: req.headers['user-agent'] || null,
-          detalles: { motivo: 'PORTAL_MISMATCH', preferredPortal, resolvedType: attempt.type },
-        });
+        void db
+          .logAuditEvent({
+            emailOCedula: identifier,
+            accion: 'LOGIN_RECHAZADO_PORTAL_INCORRECTO',
+            entidad: 'auth',
+            ipOrigen: req.ip || req.socket.remoteAddress || null,
+            userAgent: req.headers['user-agent'] || null,
+            detalles: { motivo: 'PORTAL_MISMATCH', preferredPortal, resolvedType: attempt.type },
+          })
+          .catch((auditErr) => {
+            console.warn('[Auth] Advertencia registrando auditoría de portal incorrecto:', auditErr);
+          });
         return res.status(403).json({
           error:
             preferredPortal === 'staff'
@@ -374,7 +382,14 @@ apiRouter.post(
 
       if (attempt.type === 'staff') {
         const sid = crypto.randomUUID();
-        await registerStaffSession(sid, attempt.user.id);
+        try {
+          await registerStaffSession(sid, attempt.user.id);
+        } catch (sessionErr) {
+          console.error(
+            '[Auth] Error registrando sesión de personal en archivo auxiliar (continuando):',
+            sessionErr
+          );
+        }
         const token = generateToken({
           userId: attempt.user.id,
           emailOrCedula: attempt.user.email,
@@ -384,22 +399,26 @@ apiRouter.post(
         });
         setAuthCookie(res, token, STAFF_SESSION_MS, 'staff');
 
-        await db.logAuditEvent({
-          idUsuario: attempt.user.id,
-          emailOCedula: attempt.user.email,
-          rol: attempt.user.rol,
-          accion: 'LOGIN_EXITOSO_PERSONAL',
-          entidad: 'users',
-          idEntidad: attempt.user.id,
-          ipOrigen: req.ip || req.socket.remoteAddress || null,
-          userAgent: req.headers['user-agent'] || null,
-          detalles: {
+        try {
+          await db.logAuditEvent({
+            idUsuario: attempt.user.id,
+            emailOCedula: attempt.user.email,
             rol: attempt.user.rol,
-            cargo: attempt.user.cargo,
-            nombreCompleto: `${attempt.user.nombre} ${attempt.user.apellidos}`,
-            metodo: 'Credenciales Locales BD (Bcrypt + JWT)',
-          },
-        });
+            accion: 'LOGIN_EXITOSO_PERSONAL',
+            entidad: 'users',
+            idEntidad: attempt.user.id,
+            ipOrigen: req.ip || req.socket.remoteAddress || null,
+            userAgent: req.headers['user-agent'] || null,
+            detalles: {
+              rol: attempt.user.rol,
+              cargo: attempt.user.cargo,
+              nombreCompleto: `${attempt.user.nombre} ${attempt.user.apellidos}`,
+              metodo: 'Credenciales Locales BD (Bcrypt + JWT)',
+            },
+          });
+        } catch (auditErr) {
+          console.error('[Auth] Error registrando auditoría de login personal (no bloqueante):', auditErr);
+        }
 
         return res.json({
           authenticated: true,
@@ -421,20 +440,27 @@ apiRouter.post(
       });
       setAuthCookie(res, token, REP_SESSION_MS, 'representante');
 
-      await db.logAuditEvent({
-        idUsuario: attempt.representante.idRepresentante,
-        emailOCedula: attempt.representante.email || attempt.representante.cedula,
-        rol: 'representante',
-        accion: 'LOGIN_EXITOSO_REPRESENTANTE',
-        entidad: 'representantes',
-        idEntidad: attempt.representante.idRepresentante,
-        ipOrigen: req.ip || req.socket.remoteAddress || null,
-        userAgent: req.headers['user-agent'] || null,
-        detalles: {
-          nombre: `${attempt.representante.nombres} ${attempt.representante.apellidos}`,
-          metodo: 'Credenciales Locales BD (Bcrypt + JWT)',
-        },
-      });
+      try {
+        await db.logAuditEvent({
+          idUsuario: attempt.representante.idRepresentante,
+          emailOCedula: attempt.representante.email || attempt.representante.cedula,
+          rol: 'representante',
+          accion: 'LOGIN_EXITOSO_REPRESENTANTE',
+          entidad: 'representantes',
+          idEntidad: attempt.representante.idRepresentante,
+          ipOrigen: req.ip || req.socket.remoteAddress || null,
+          userAgent: req.headers['user-agent'] || null,
+          detalles: {
+            nombre: `${attempt.representante.nombres} ${attempt.representante.apellidos}`,
+            metodo: 'Credenciales Locales BD (Bcrypt + JWT)',
+          },
+        });
+      } catch (auditErr) {
+        console.error(
+          '[Auth] Error registrando auditoría de login representante (no bloqueante):',
+          auditErr
+        );
+      }
 
       return res.json({
         authenticated: true,
@@ -444,8 +470,20 @@ apiRouter.post(
         representante: attempt.representante,
       });
     } catch (error: any) {
-      console.error('Error in POST /api/auth/login:', error);
-      return res.status(500).json({ error: 'Error interno al procesar el inicio de sesión.' });
+      console.error(
+        `[Auth] Error crítico en POST /api/auth/login (dataDir="${db.resolveWritableDataDir()}"):`,
+        error?.code || '',
+        error?.message || error
+      );
+      const isStorageError = ['EACCES', 'EROFS', 'ENOENT', 'ENOSPC', 'EPERM'].includes(
+        String(error?.code || '')
+      );
+      return res.status(isStorageError ? 503 : 500).json({
+        error: isStorageError
+          ? 'El almacenamiento de datos del servidor no está disponible temporalmente. Contacte al administrador.'
+          : 'Error interno al procesar el inicio de sesión.',
+        ...(isStorageError ? { code: 'STORAGE_UNAVAILABLE' } : {}),
+      });
     }
   }
 );

@@ -19,7 +19,7 @@ import {
 
 const webPush = ((webPushModule as any).default || webPushModule) as typeof webPushModule;
 
-const PERSISTENT_VAPID_FILE = path.join(db.getDataDir(), 'vapid-keys.json');
+const PERSISTENT_VAPID_FILE = path.join(db.resolveWritableDataDir(), 'vapid-keys.json');
 const FALLBACK_TMP_VAPID_FILE = '/tmp/eduasist-vapid.json';
 
 // Parámetros de control de concurrencia y protección contra colapso
@@ -102,7 +102,7 @@ export function warnProductionPushPersistenceConfig(): void {
   if (process.env.NODE_ENV !== 'production') return;
   productionPersistenceWarned = true;
 
-  const hasDataDirEnv = Boolean(process.env.EDUASIST_DATA_DIR?.trim());
+  const hasDataDirEnv = db.isPersistentDataDirWritable();
   const envPublic = process.env.VAPID_PUBLIC_KEY?.trim();
   const envPrivate = process.env.VAPID_PRIVATE_KEY?.trim();
   const hasValidEnvVapid = Boolean(

@@ -68,13 +68,96 @@ import type {
 // ---------------------------------------------------------------------------
 // Persistencia Atómica en Archivo JSON Local (Server-Side Repository)
 // ---------------------------------------------------------------------------
-const IS_PERSISTENT_DATA_DIR_CONFIGURED = Boolean(process.env.EDUASIST_DATA_DIR?.trim());
-const DATA_DIR_SOURCE: 'env' | 'ephemeral_fallback' = IS_PERSISTENT_DATA_DIR_CONFIGURED
-  ? 'env'
-  : 'ephemeral_fallback';
-const DB_DIR = path.resolve(
-  process.env.EDUASIST_DATA_DIR?.trim() || path.resolve(process.cwd(), 'data')
-);
+const FALLBACK_DATA_DIR = path.resolve(process.cwd(), 'data');
+const LAST_RESORT_TMP_DATA_DIR = '/tmp/eduasist-data';
+let cachedResolvedDataDir: string | null = null;
+let resolvedDataDirSource: 'env' | 'ephemeral_fallback' = 'ephemeral_fallback';
+let isPersistentDataDirActive = false;
+let dataDirFallbackReason: string | null = null;
+
+function verifyDirectoryReadWrite(dir: string): void {
+  fs.mkdirSync(dir, { recursive: true });
+  fs.accessSync(dir, fs.constants.R_OK | fs.constants.W_OK);
+  const probePath = path.join(
+    dir,
+    `.write-test.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}`
+  );
+  const fd = fs.openSync(probePath, 'w', 0o600);
+  try {
+    fs.writeFileSync(fd, 'ok', 'utf-8');
+  } finally {
+    fs.closeSync(fd);
+    try {
+      fs.unlinkSync(probePath);
+    } catch {
+      // Ignorar si no se pudo limpiar el archivo de prueba temporal
+    }
+  }
+}
+
+export function resolveWritableDataDir(): string {
+  if (cachedResolvedDataDir) {
+    return cachedResolvedDataDir;
+  }
+
+  const rawEnvDir = process.env.EDUASIST_DATA_DIR?.trim();
+  if (rawEnvDir) {
+    const candidateDir = path.resolve(rawEnvDir);
+    try {
+      verifyDirectoryReadWrite(candidateDir);
+      cachedResolvedDataDir = candidateDir;
+      resolvedDataDirSource = 'env';
+      isPersistentDataDirActive = true;
+      dataDirFallbackReason = null;
+      return cachedResolvedDataDir;
+    } catch (err: any) {
+      const reason = err?.code ? `${err.code}: ${err.message}` : String(err?.message || err);
+      dataDirFallbackReason = reason;
+      console.warn(
+        `[EduAsist Storage] No se pudo escribir en EDUASIST_DATA_DIR ("${candidateDir}") [${reason}], usando fallback local ./data (${FALLBACK_DATA_DIR}).`
+      );
+    }
+  }
+
+  try {
+    verifyDirectoryReadWrite(FALLBACK_DATA_DIR);
+    cachedResolvedDataDir = FALLBACK_DATA_DIR;
+    resolvedDataDirSource = 'ephemeral_fallback';
+    isPersistentDataDirActive = false;
+    return cachedResolvedDataDir;
+  } catch (fallbackErr: any) {
+    const fallbackReason = fallbackErr?.code
+      ? `${fallbackErr.code}: ${fallbackErr.message}`
+      : String(fallbackErr?.message || fallbackErr);
+    console.warn(
+      `[EduAsist Storage] No se pudo escribir en fallback local ./data ("${FALLBACK_DATA_DIR}") [${fallbackReason}], usando respaldo temporal ${LAST_RESORT_TMP_DATA_DIR}.`
+    );
+  }
+
+  try {
+    verifyDirectoryReadWrite(LAST_RESORT_TMP_DATA_DIR);
+    cachedResolvedDataDir = LAST_RESORT_TMP_DATA_DIR;
+    resolvedDataDirSource = 'ephemeral_fallback';
+    isPersistentDataDirActive = false;
+    return cachedResolvedDataDir;
+  } catch (tmpErr) {
+    console.error(
+      '[EduAsist Storage] Error crítico: no se pudo validar escritura en ningún directorio; manteniendo ./data.',
+      tmpErr
+    );
+    cachedResolvedDataDir = FALLBACK_DATA_DIR;
+    resolvedDataDirSource = 'ephemeral_fallback';
+    isPersistentDataDirActive = false;
+    return cachedResolvedDataDir;
+  }
+}
+
+export function isPersistentDataDirWritable(): boolean {
+  resolveWritableDataDir();
+  return isPersistentDataDirActive;
+}
+
+const DB_DIR = resolveWritableDataDir();
 const BACKUPS_DIR = path.join(DB_DIR, 'backups');
 const DB_FILE = path.join(DB_DIR, 'eduasist-db.json');
 const LEGACY_DB_FILE = path.join(DB_DIR, 'educontrol-db.json');
@@ -84,7 +167,7 @@ const SEED_BACKUP_FILE = path.resolve(
 );
 
 export function getDataDir(): string {
-  return DB_DIR;
+  return resolveWritableDataDir();
 }
 
 export interface StoredUser extends Usuario {
@@ -835,17 +918,21 @@ function logStartupPersistenceDiagnostics(): void {
   startupDiagnosticLogged = true;
   console.log(
     `[LocalDB] Ruta efectiva de almacenamiento (resolvedDataDir): ${DB_DIR} (Origen: ${
-      IS_PERSISTENT_DATA_DIR_CONFIGURED ? 'process.env.EDUASIST_DATA_DIR' : 'fallback efímero ./data'
+      isPersistentDataDirActive
+        ? 'process.env.EDUASIST_DATA_DIR'
+        : dataDirFallbackReason
+        ? `fallback local tras error en EDUASIST_DATA_DIR (${dataDirFallbackReason})`
+        : 'fallback efímero ./data'
     }).`
   );
-  if (!IS_PERSISTENT_DATA_DIR_CONFIGURED) {
+  if (!isPersistentDataDirActive) {
     if (process.env.NODE_ENV === 'production') {
       console.warn(
-        '[LocalDB] ADVERTENCIA DE PRODUCCIÓN: EDUASIST_DATA_DIR no está definido en variables de entorno. El almacenamiento actual usa disco efímero ./data; tras un Publish o reemplazo de contenedor sin volumen persistente, los datos pueden sufrir rollback al estado semilla.'
+        '[LocalDB] ADVERTENCIA DE PRODUCCIÓN: EDUASIST_DATA_DIR no está disponible o escribible. El almacenamiento actual usa disco efímero; tras un Publish o reemplazo de contenedor sin volumen persistente, los datos pueden sufrir rollback al estado semilla.'
       );
     } else {
       console.info(
-        '[LocalDB] Nota de entorno: EDUASIST_DATA_DIR no configurado; operando con almacenamiento local en ./data.'
+        `[LocalDB] Nota de entorno: operando con almacenamiento local en ${DB_DIR}.`
       );
     }
   }
@@ -1007,7 +1094,7 @@ async function loadOrInitializeDb(): Promise<DatabaseState> {
           archivoRespaldo: path.basename(recovered.sourceFile),
           rutaRespaldo: recovered.sourceFile,
           directorioDatos: DB_DIR,
-          origenDirectorio: DATA_DIR_SOURCE,
+          origenDirectorio: resolvedDataDirSource,
           checksumVerificado: recovered.verifiedChecksum,
           fechaRespaldo: new Date(recovered.mtimeMs).toISOString(),
         },
@@ -1099,8 +1186,8 @@ export async function getPersistenceRuntimeDiagnostics(): Promise<{
     }
   }
   return {
-    isPersistentDataDirConfigured: IS_PERSISTENT_DATA_DIR_CONFIGURED,
-    dataDirSource: DATA_DIR_SOURCE,
+    isPersistentDataDirConfigured: isPersistentDataDirActive,
+    dataDirSource: resolvedDataDirSource,
     resolvedDataDir: DB_DIR,
     backupsDir: BACKUPS_DIR,
     dbFileExists: fs.existsSync(DB_FILE),
