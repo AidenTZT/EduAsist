@@ -3807,6 +3807,16 @@ apiRouter.get(
     try {
       const persistence = await db.getPersistenceRuntimeDiagnostics();
       res.json({
+        persistenceMode: persistence.persistenceMode,
+        isFirestoreConnected: persistence.isFirestoreConnected,
+        hasFirebaseCredentials: persistence.hasFirebaseCredentials,
+        firestoreCollectionPath: persistence.firestoreCollectionPath,
+        firestoreProjectId: persistence.firestoreProjectId,
+        firestoreDatabaseId: persistence.firestoreDatabaseId,
+        firestoreLastSyncAt: persistence.firestoreLastSyncAt,
+        firestoreStateByteSize: persistence.firestoreStateByteSize,
+        firestoreError: persistence.firestoreError,
+        firebaseEnvChecklist: persistence.firebaseEnvChecklist,
         isPersistentDataDirConfigured: persistence.isPersistentDataDirConfigured,
         dataDirSource: persistence.dataDirSource,
         resolvedDataDir: persistence.resolvedDataDir,

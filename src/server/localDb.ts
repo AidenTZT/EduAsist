@@ -2,6 +2,13 @@ import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
 import bcrypt from 'bcryptjs';
+import {
+  getFirestoreEnvConfig,
+  hasFirebaseCredentialsConfigured,
+  readDatabaseStateFromFirestore,
+  sanitizeFirestoreErrorMessage,
+  writeDatabaseStateToFirestore,
+} from './firestoreStore.ts';
 import { assertNoNumbersInName } from '../lib/validation.ts';
 import {
   compareAcademicYears,
@@ -237,12 +244,22 @@ let pendingRoutineAuditLogs: AuditLogInput[] = [];
 let routineAuditFlushTimer: ReturnType<typeof setTimeout> | null = null;
 let startupDiagnosticLogged = false;
 let lastInitializationMode:
+  | 'firestore_existing'
+  | 'firestore_seeded'
   | 'existing_db'
   | 'recovered_from_backup'
   | 'legacy_migrated'
   | 'master_seed'
   | null = null;
 let recoveredBackupFile: string | null = null;
+let firestoreConnected = false;
+let firestoreLastError: string | null = null;
+let firestoreLastSyncAt: string | null = null;
+let firestoreStateByteSize: number | null = null;
+
+export function isFirestorePersistenceActive(): boolean {
+  return firestoreConnected;
+}
 
 function isBcryptHash(val: unknown): val is string {
   return (
@@ -878,7 +895,7 @@ function syncAsistenciaLapsoIds(state: DatabaseState): void {
   }
 }
 
-async function persistDbAtomic(state: DatabaseState): Promise<void> {
+async function persistLocalFileAtomic(state: DatabaseState): Promise<void> {
   await fs.promises.mkdir(DB_DIR, { recursive: true });
   const tmpFile = path.join(DB_DIR, `eduasist-db.${process.pid}.${Date.now()}.tmp`);
   // Formato compacto en disco para minimizar tamaño y tiempo de serialización en escrituras frecuentes
@@ -906,6 +923,39 @@ async function persistDbAtomic(state: DatabaseState): Promise<void> {
   }
 }
 
+async function persistDbAtomic(state: DatabaseState): Promise<void> {
+  if (hasFirebaseCredentialsConfigured()) {
+    try {
+      const fsWrite = await writeDatabaseStateToFirestore(state);
+      firestoreConnected = true;
+      firestoreLastError = null;
+      firestoreLastSyncAt = fsWrite.updatedAt;
+      firestoreStateByteSize = fsWrite.byteSize;
+      // Mantener espejo local no bloqueante en disco si es escribible
+      try {
+        await persistLocalFileAtomic(state);
+      } catch (diskErr) {
+        console.warn(
+          '[LocalDB] No se pudo actualizar espejo local en disco (Firestore sincronizado correctamente):',
+          diskErr
+        );
+      }
+      return;
+    } catch (fsErr) {
+      const safeErr = sanitizeFirestoreErrorMessage(fsErr);
+      firestoreConnected = false;
+      firestoreLastError = safeErr;
+      console.error(
+        `[Firestore] Error escribiendo en Firestore (${safeErr}); guardando contingencia en disco local (${DB_DIR}).`
+      );
+      await persistLocalFileAtomic(state);
+      return;
+    }
+  }
+
+  await persistLocalFileAtomic(state);
+}
+
 const AUXILIARY_FILES_TO_SKIP_IN_RECOVERY = new Set([
   'staff-sessions.json',
   'telegram-config.json',
@@ -913,11 +963,11 @@ const AUXILIARY_FILES_TO_SKIP_IN_RECOVERY = new Set([
   '.jwt-secret',
 ]);
 
-function logStartupPersistenceDiagnostics(): void {
+function logLocalDiskPersistenceDiagnostics(): void {
   if (startupDiagnosticLogged) return;
   startupDiagnosticLogged = true;
   console.log(
-    `[LocalDB] Ruta efectiva de almacenamiento (resolvedDataDir): ${DB_DIR} (Origen: ${
+    `[LocalDB] Ruta efectiva de almacenamiento local (resolvedDataDir): ${DB_DIR} (Origen: ${
       isPersistentDataDirActive
         ? 'process.env.EDUASIST_DATA_DIR'
         : dataDirFallbackReason
@@ -928,11 +978,11 @@ function logStartupPersistenceDiagnostics(): void {
   if (!isPersistentDataDirActive) {
     if (process.env.NODE_ENV === 'production') {
       console.warn(
-        '[LocalDB] ADVERTENCIA DE PRODUCCIÓN: EDUASIST_DATA_DIR no está disponible o escribible. El almacenamiento actual usa disco efímero; tras un Publish o reemplazo de contenedor sin volumen persistente, los datos pueden sufrir rollback al estado semilla.'
+        '[LocalDB] ADVERTENCIA DE PRODUCCIÓN: Ni Firebase Firestore ni EDUASIST_DATA_DIR persistente están activos. El almacenamiento actual usa disco efímero; tras un Publish o reemplazo de contenedor, los datos pueden sufrir rollback al estado semilla.'
       );
     } else {
       console.info(
-        `[LocalDB] Nota de entorno: operando con almacenamiento local en ${DB_DIR}.`
+        `[LocalDB] Modo local de prueba: Firebase no configurado; operando con almacenamiento local en ${DB_DIR}.`
       );
     }
   }
@@ -1026,9 +1076,10 @@ async function tryRecoverFullBackupFromDisk(): Promise<{
 }
 
 async function loadOrInitializeDb(): Promise<DatabaseState> {
-  logStartupPersistenceDiagnostics();
-
   if (cachedDb && !initPromise) {
+    if (firestoreConnected || hasFirebaseCredentialsConfigured()) {
+      return cachedDb;
+    }
     const currentCached = cachedDb;
     try {
       const stat = await fs.promises.stat(DB_FILE);
@@ -1048,6 +1099,90 @@ async function loadOrInitializeDb(): Promise<DatabaseState> {
   if (initPromise) return initPromise;
 
   initPromise = (async () => {
+    const fsConfig = getFirestoreEnvConfig();
+    if (fsConfig.configured && fsConfig.keyParseError) {
+      firestoreConnected = false;
+      firestoreLastError = sanitizeFirestoreErrorMessage(fsConfig.keyParseError);
+      console.warn(
+        `[Firestore] ADVERTENCIA: ${firestoreLastError} Activando fallback seguro a disco local (${DB_DIR}).`
+      );
+    } else if (fsConfig.configured) {
+      console.log(
+        `[Firestore] Conectando a Firebase Firestore (${fsConfig.projectId} -> ${fsConfig.collectionName}/${fsConfig.documentId}, DB: ${fsConfig.databaseId})...`
+      );
+      try {
+        const fsRead = await readDatabaseStateFromFirestore();
+        if (fsRead.exists && fsRead.state) {
+          cachedDb = await normalizeAndEnsureIntegrity(fsRead.state as Partial<DatabaseState>);
+          firestoreConnected = true;
+          firestoreLastError = null;
+          firestoreLastSyncAt = fsRead.updatedAt;
+          firestoreStateByteSize = fsRead.byteSize;
+          lastInitializationMode = 'firestore_existing';
+          try {
+            await persistLocalFileAtomic(cachedDb);
+          } catch {
+            // Espejo local opcional
+          }
+          console.log(
+            `[Firestore] Base de datos activa cargada desde Firestore (${cachedDb.users.length} personal, ${cachedDb.representantes.length} representantes, ${cachedDb.estudiantes.length} estudiantes, ${fsRead.byteSize} bytes).`
+          );
+          return cachedDb;
+        }
+
+        // Si Firestore aún no tiene documento inicial, sembrar desde la semilla maestra y guardar en Firestore
+        let seedData: Partial<DatabaseState> = {};
+        try {
+          if (fs.existsSync(SEED_BACKUP_FILE)) {
+            const seedText = await fs.promises.readFile(SEED_BACKUP_FILE, 'utf-8');
+            const seedJson = JSON.parse(seedText);
+            if (seedJson?.data) {
+              seedData = seedJson.data;
+            }
+          }
+        } catch (err) {
+          console.error('[Firestore] No se pudo leer el archivo semilla JSON:', err);
+        }
+
+        cachedDb = await normalizeAndEnsureIntegrity(seedData);
+        const fsWrite = await writeDatabaseStateToFirestore(cachedDb);
+        firestoreConnected = true;
+        firestoreLastError = null;
+        firestoreLastSyncAt = fsWrite.updatedAt;
+        firestoreStateByteSize = fsWrite.byteSize;
+        lastInitializationMode = 'firestore_seeded';
+        try {
+          await persistLocalFileAtomic(cachedDb);
+        } catch {
+          // Espejo local opcional
+        }
+        console.log(
+          `[Firestore] Documento inicial ausente en Firestore; sembrado desde semilla maestra y persistido en ${fsConfig.collectionName}/${fsConfig.documentId} (${cachedDb.users.length} personal, ${cachedDb.representantes.length} representantes, ${cachedDb.estudiantes.length} estudiantes).`
+        );
+        return cachedDb;
+      } catch (fsErr) {
+        const safeErr = sanitizeFirestoreErrorMessage(fsErr);
+        firestoreConnected = false;
+        firestoreLastError = safeErr;
+        console.error(
+          `[Firestore] ADVERTENCIA: Fallo al conectar con Firestore (${safeErr}). Activando fallback seguro a disco local (${DB_DIR}).`
+        );
+      }
+    } else if (
+      fsConfig.envChecklist.hasProjectId ||
+      fsConfig.envChecklist.hasClientEmail ||
+      fsConfig.envChecklist.hasPrivateKey
+    ) {
+      const missingVars: string[] = [];
+      if (!fsConfig.envChecklist.hasProjectId) missingVars.push('FIREBASE_PROJECT_ID');
+      if (!fsConfig.envChecklist.hasClientEmail) missingVars.push('FIREBASE_CLIENT_EMAIL');
+      if (!fsConfig.envChecklist.hasPrivateKey) missingVars.push('FIREBASE_PRIVATE_KEY');
+      firestoreLastError = `Faltan variables de Firebase en el entorno: ${missingVars.join(', ')}.`;
+      console.warn(`[Firestore] ADVERTENCIA: ${firestoreLastError}`);
+    }
+
+    logLocalDiskPersistenceDiagnostics();
+
     let corruptQuarantined = false;
 
     if (fs.existsSync(DB_FILE)) {
@@ -1099,7 +1234,7 @@ async function loadOrInitializeDb(): Promise<DatabaseState> {
           fechaRespaldo: new Date(recovered.mtimeMs).toISOString(),
         },
       });
-      await persistDbAtomic(cachedDb);
+      await persistLocalFileAtomic(cachedDb);
       lastInitializationMode = 'recovered_from_backup';
       recoveredBackupFile = path.basename(recovered.sourceFile);
       console.warn(
@@ -1113,7 +1248,7 @@ async function loadOrInitializeDb(): Promise<DatabaseState> {
         const legacyText = await fs.promises.readFile(LEGACY_DB_FILE, 'utf-8');
         const parsed = JSON.parse(legacyText) as Partial<DatabaseState>;
         cachedDb = await normalizeAndEnsureIntegrity(parsed);
-        await persistDbAtomic(cachedDb);
+        await persistLocalFileAtomic(cachedDb);
         lastInitializationMode = 'legacy_migrated';
         return cachedDb;
       } catch (err) {
@@ -1135,7 +1270,7 @@ async function loadOrInitializeDb(): Promise<DatabaseState> {
     }
 
     cachedDb = await normalizeAndEnsureIntegrity(seedData);
-    await persistDbAtomic(cachedDb);
+    await persistLocalFileAtomic(cachedDb);
     lastInitializationMode = 'master_seed';
     console.log(
       `[LocalDB] Base de datos inicializada desde semilla maestra en ${DB_FILE} (${cachedDb.users.length} personal, ${cachedDb.representantes.length} representantes, ${cachedDb.estudiantes.length} estudiantes).`
@@ -1153,6 +1288,24 @@ export async function initializeDatabaseOnBoot(): Promise<void> {
 }
 
 export async function getPersistenceRuntimeDiagnostics(): Promise<{
+  persistenceMode: 'firestore' | 'local_persistent' | 'local_ephemeral';
+  isFirestoreConnected: boolean;
+  hasFirebaseCredentials: boolean;
+  firestoreCollectionPath: string | null;
+  firestoreProjectId: string | null;
+  firestoreDatabaseId: string | null;
+  firestoreLastSyncAt: string | null;
+  firestoreStateByteSize: number | null;
+  firestoreError: string | null;
+  firebaseEnvChecklist: {
+    hasProjectId: boolean;
+    hasClientEmail: boolean;
+    hasPrivateKey: boolean;
+    hasValidPrivateKey: boolean;
+    hasExplicitDatabaseId: boolean;
+    projectIdPreview: string | null;
+    databaseId: string;
+  };
   isPersistentDataDirConfigured: boolean;
   dataDirSource: 'env' | 'ephemeral_fallback';
   resolvedDataDir: string;
@@ -1165,6 +1318,8 @@ export async function getPersistenceRuntimeDiagnostics(): Promise<{
     sizeBytes: number;
   } | null;
   lastInitializationMode:
+    | 'firestore_existing'
+    | 'firestore_seeded'
     | 'existing_db'
     | 'recovered_from_backup'
     | 'legacy_migrated'
@@ -1172,6 +1327,7 @@ export async function getPersistenceRuntimeDiagnostics(): Promise<{
     | null;
   recoveredBackupFile: string | null;
 }> {
+  const fsConfig = getFirestoreEnvConfig();
   const candidates = await listSortedJsonCandidatesInDir(BACKUPS_DIR);
   let latestBackupOnDisk: { filename: string; updatedAt: string; sizeBytes: number } | null = null;
   if (candidates.length > 0) {
@@ -1185,7 +1341,23 @@ export async function getPersistenceRuntimeDiagnostics(): Promise<{
       };
     }
   }
+  const persistenceMode: 'firestore' | 'local_persistent' | 'local_ephemeral' = firestoreConnected
+    ? 'firestore'
+    : isPersistentDataDirActive
+    ? 'local_persistent'
+    : 'local_ephemeral';
+
   return {
+    persistenceMode,
+    isFirestoreConnected: firestoreConnected,
+    hasFirebaseCredentials: fsConfig.configured,
+    firestoreCollectionPath: fsConfig.configured ? `${fsConfig.collectionName}/${fsConfig.documentId}` : null,
+    firestoreProjectId: fsConfig.configured ? fsConfig.projectId : null,
+    firestoreDatabaseId: fsConfig.configured ? fsConfig.databaseId : null,
+    firestoreLastSyncAt,
+    firestoreStateByteSize,
+    firestoreError: firestoreLastError,
+    firebaseEnvChecklist: fsConfig.envChecklist,
     isPersistentDataDirConfigured: isPersistentDataDirActive,
     dataDirSource: resolvedDataDirSource,
     resolvedDataDir: DB_DIR,

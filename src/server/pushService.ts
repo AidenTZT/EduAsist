@@ -6,6 +6,7 @@ import { performance } from 'perf_hooks';
 import * as webPushModule from 'web-push';
 import type { PushSubscription as WebPushSubscription } from 'web-push';
 import * as db from './localDb.ts';
+import { hasFirebaseCredentialsConfigured } from './firestoreStore.ts';
 import { assertSafePushEndpointAndResolve } from './validation.ts';
 import {
   SCHOOL_TIMEZONE,
@@ -103,20 +104,21 @@ export function warnProductionPushPersistenceConfig(): void {
   productionPersistenceWarned = true;
 
   const hasDataDirEnv = db.isPersistentDataDirWritable();
+  const hasFirestoreEnv = db.isFirestorePersistenceActive() || hasFirebaseCredentialsConfigured();
   const envPublic = process.env.VAPID_PUBLIC_KEY?.trim();
   const envPrivate = process.env.VAPID_PRIVATE_KEY?.trim();
   const hasValidEnvVapid = Boolean(
     envPublic && envPrivate && isValidVapidKeyPair(envPublic, envPrivate)
   );
 
-  if (!hasDataDirEnv) {
+  if (!hasDataDirEnv && !hasFirestoreEnv) {
     console.warn(
-      '[WebPush:Config] ADVERTENCIA DE PRODUCCIÓN: EDUASIST_DATA_DIR no está definido en variables de entorno. Sin un volumen persistente montado en Cloud Run, eduasist-db.json y vapid-keys.json pueden reiniciarse o divergir tras un redespliegue (Publish).'
+      '[WebPush:Config] ADVERTENCIA DE PRODUCCIÓN: Ni Firebase Firestore ni EDUASIST_DATA_DIR están definidos en variables de entorno. Sin persistencia externa o volumen montado, eduasist-db.json y vapid-keys.json pueden reiniciarse tras un redespliegue (Publish).'
     );
   }
-  if (!hasValidEnvVapid) {
+  if (!hasValidEnvVapid && !hasDataDirEnv) {
     console.warn(
-      '[WebPush:Config] ADVERTENCIA DE PRODUCCIÓN: VAPID_PUBLIC_KEY y VAPID_PRIVATE_KEY no están fijados con un par ECDSA P-256 válido en variables de entorno. Si el contenedor se reemplaza sin volumen persistente, las llaves VAPID cambiarán y las suscripciones existentes fallarán con 401/403.'
+      '[WebPush:Config] ADVERTENCIA DE PRODUCCIÓN: VAPID_PUBLIC_KEY y VAPID_PRIVATE_KEY no están fijados con un par ECDSA P-256 válido en variables de entorno. Si el contenedor se reemplaza sin fijarlos en entorno, las llaves VAPID cambiarán y las suscripciones existentes fallarán con 401/403.'
     );
   }
 }

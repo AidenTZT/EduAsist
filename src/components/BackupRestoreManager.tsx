@@ -26,6 +26,7 @@ import {
   Building2,
   AlertTriangle,
   HardDrive,
+  Cloud,
 } from 'lucide-react';
 import type {
   Usuario,
@@ -510,7 +511,112 @@ export const BackupRestoreManager: React.FC<BackupRestoreManagerProps> = ({
       </div>
 
       {/* Persistence Runtime Warning / Status Banner */}
-      {persistenceStatus && !persistenceStatus.isPersistentDataDirConfigured && (
+      {persistenceStatus && persistenceStatus.persistenceMode === 'firestore' && (
+        <div className="bg-emerald-50/90 dark:bg-emerald-950/30 border border-emerald-300 dark:border-emerald-800/80 rounded-2xl p-4 sm:p-5 space-y-3 shadow-xs">
+          <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-emerald-100 dark:bg-emerald-900/50 border border-emerald-300 dark:border-emerald-700 flex items-center justify-center text-emerald-700 dark:text-emerald-300 shrink-0">
+                <Cloud className="w-5 h-5" />
+              </div>
+              <div className="space-y-1.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="text-sm font-black text-emerald-950 dark:text-emerald-200">
+                    Persistencia Activa en Firebase Firestore (Sin rollback entre Publish)
+                  </h3>
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-600 text-white">
+                    <CheckCircle2 className="w-3 h-3" />
+                    Conectado
+                  </span>
+                </div>
+                <p className="text-xs text-emerald-900/90 dark:text-emerald-200/90 leading-relaxed">
+                  Los datos académicos, asistencias, horarios y configuraciones se sincronizan automáticamente en{' '}
+                  <code className="font-mono font-bold px-1 py-0.5 rounded bg-emerald-100 dark:bg-emerald-900/60">
+                    {persistenceStatus.firestoreCollectionPath || 'eduasist_db/state'}
+                  </code>
+                  {persistenceStatus.firestoreProjectId && (
+                    <>
+                      {' '}
+                      (proyecto <code className="font-mono font-semibold">{persistenceStatus.firestoreProjectId}</code>
+                      {persistenceStatus.firestoreDatabaseId && persistenceStatus.firestoreDatabaseId !== '(default)'
+                        ? ` · DB ${persistenceStatus.firestoreDatabaseId}`
+                        : ''}
+                      )
+                    </>
+                  )}
+                  . Al reiniciar o ejecutar Publish, el sistema cargará siempre desde Firestore.
+                </p>
+                <div className="flex flex-wrap gap-2 pt-1">
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-semibold bg-white/85 dark:bg-[#181818] text-emerald-900 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
+                    <Database className="w-3.5 h-3.5" />
+                    Inicio:{' '}
+                    {persistenceStatus.lastInitializationMode === 'firestore_seeded'
+                      ? 'Semilla inicial guardada en Firestore'
+                      : 'Cargado desde Firestore'}
+                    {typeof persistenceStatus.firestoreStateByteSize === 'number' &&
+                      ` · ${formatBytes(persistenceStatus.firestoreStateByteSize)}`}
+                  </span>
+                  {persistenceStatus.firestoreLastSyncAt && (
+                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-semibold bg-white/85 dark:bg-[#181818] text-emerald-900 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
+                      <Clock className="w-3.5 h-3.5" />
+                      Última sincronización: {formatDateTime(persistenceStatus.firestoreLastSyncAt)}
+                    </span>
+                  )}
+                  <span
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-semibold border ${
+                      persistenceStatus.hasFixedJwtSecret
+                        ? 'bg-white/85 dark:bg-[#181818] text-emerald-800 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                        : 'bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border-amber-300 dark:border-amber-800'
+                    }`}
+                  >
+                    <Key className="w-3.5 h-3.5" />
+                    JWT_SECRET: {persistenceStatus.hasFixedJwtSecret ? 'Fijo en entorno' : 'No fijado en entorno'}
+                  </span>
+                  <span
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-semibold border ${
+                      persistenceStatus.hasFixedVapidKeys
+                        ? 'bg-white/85 dark:bg-[#181818] text-emerald-800 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                        : 'bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border-amber-300 dark:border-amber-800'
+                    }`}
+                  >
+                    <Server className="w-3.5 h-3.5" />
+                    Llaves VAPID Push: {persistenceStatus.hasFixedVapidKeys ? 'Fijas en entorno' : 'No fijadas en entorno'}
+                  </span>
+                  <span
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-semibold border ${
+                      persistenceStatus.hasFixedTelegramEnv
+                        ? 'bg-white/85 dark:bg-[#181818] text-emerald-800 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                        : 'bg-white/85 dark:bg-[#181818] text-slate-600 dark:text-slate-300 border-slate-200 dark:border-[#27272A]'
+                    }`}
+                  >
+                    Telegram env: {persistenceStatus.hasFixedTelegramEnv ? 'Fijo en entorno' : 'Opcional / Panel'}
+                  </span>
+                </div>
+                {persistenceStatus.firebaseEnvChecklist && (
+                  <div className="flex flex-wrap gap-1.5 pt-1">
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-mono font-semibold bg-white/85 dark:bg-[#181818] text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
+                      <CheckCircle2 className="w-3 h-3" />
+                      FIREBASE_PROJECT_ID: {persistenceStatus.firebaseEnvChecklist.projectIdPreview || 'OK'}
+                    </span>
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-mono font-semibold bg-white/85 dark:bg-[#181818] text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
+                      <CheckCircle2 className="w-3 h-3" />
+                      FIREBASE_CLIENT_EMAIL: OK
+                    </span>
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-mono font-semibold bg-white/85 dark:bg-[#181818] text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
+                      <CheckCircle2 className="w-3 h-3" />
+                      FIREBASE_PRIVATE_KEY: Válida (PEM)
+                    </span>
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-mono font-semibold bg-white/85 dark:bg-[#181818] text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
+                      FIREBASE_DATABASE_ID: {persistenceStatus.firebaseEnvChecklist.databaseId}
+                    </span>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {persistenceStatus && persistenceStatus.persistenceMode === 'local_ephemeral' && (
         <div className="bg-amber-50 dark:bg-amber-950/35 border border-amber-300 dark:border-amber-800/80 rounded-2xl p-4 sm:p-5 space-y-3 shadow-xs">
           <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
             <div className="flex items-start gap-3">
@@ -519,15 +625,73 @@ export const BackupRestoreManager: React.FC<BackupRestoreManagerProps> = ({
               </div>
               <div className="space-y-1.5">
                 <h3 className="text-sm font-black text-amber-950 dark:text-amber-200">
-                  Almacenamiento en disco efímero del contenedor (riesgo de rollback tras Publish)
+                  Modo Local Temporal en Disco Efímero (riesgo de rollback tras Publish)
                 </h3>
                 <p className="text-xs text-amber-900/90 dark:text-amber-200/90 leading-relaxed">
-                  La variable <code className="font-mono font-bold px-1 py-0.5 rounded bg-amber-100 dark:bg-amber-900/60">EDUASIST_DATA_DIR</code> no está configurada en el entorno actual, por lo que la base de datos opera sobre el directorio temporal <code className="font-mono font-semibold">./data</code> del contenedor. <strong>Descargue un respaldo JSON antes de ejecutar Publish</strong> para restaurarlo luego o monte un volumen persistente en el servicio en la nube.
+                  {persistenceStatus.firestoreError ? (
+                    <>
+                      {persistenceStatus.hasFirebaseCredentials
+                        ? 'Se detectaron variables de Firebase pero falló la conexión con Firestore ('
+                        : 'Configuración incompleta de Firebase Firestore ('}
+                      <code className="font-mono">{persistenceStatus.firestoreError}</code>), por lo que el sistema activó el respaldo seguro en{' '}
+                      <code className="font-mono font-semibold">./data</code>.
+                    </>
+                  ) : (
+                    <>
+                      Las credenciales de Firebase Firestore (<code className="font-mono font-bold px-1 py-0.5 rounded bg-amber-100 dark:bg-amber-900/60">FIREBASE_PROJECT_ID</code>,{' '}
+                      <code className="font-mono font-bold px-1 py-0.5 rounded bg-amber-100 dark:bg-amber-900/60">FIREBASE_CLIENT_EMAIL</code>,{' '}
+                      <code className="font-mono font-bold px-1 py-0.5 rounded bg-amber-100 dark:bg-amber-900/60">FIREBASE_PRIVATE_KEY</code>) no están configuradas, por lo que la base de datos opera en modo local temporal (<code className="font-mono font-semibold">./data</code>).{' '}
+                      <strong>Configure Firebase Firestore o descargue un respaldo JSON antes de ejecutar Publish.</strong>
+                    </>
+                  )}
                 </p>
+                {persistenceStatus.firebaseEnvChecklist && (
+                  <div className="flex flex-wrap gap-1.5 pt-0.5">
+                    <span
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-mono font-semibold border ${
+                        persistenceStatus.firebaseEnvChecklist.hasProjectId
+                          ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                          : 'bg-rose-50 dark:bg-rose-950/40 text-rose-800 dark:text-rose-300 border-rose-200 dark:border-rose-800'
+                      }`}
+                    >
+                      FIREBASE_PROJECT_ID:{' '}
+                      {persistenceStatus.firebaseEnvChecklist.hasProjectId
+                        ? persistenceStatus.firebaseEnvChecklist.projectIdPreview || 'Detectada'
+                        : 'Faltante'}
+                    </span>
+                    <span
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-mono font-semibold border ${
+                        persistenceStatus.firebaseEnvChecklist.hasClientEmail
+                          ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                          : 'bg-rose-50 dark:bg-rose-950/40 text-rose-800 dark:text-rose-300 border-rose-200 dark:border-rose-800'
+                      }`}
+                    >
+                      FIREBASE_CLIENT_EMAIL:{' '}
+                      {persistenceStatus.firebaseEnvChecklist.hasClientEmail ? 'Detectada' : 'Faltante'}
+                    </span>
+                    <span
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-mono font-semibold border ${
+                        persistenceStatus.firebaseEnvChecklist.hasValidPrivateKey
+                          ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                          : 'bg-rose-50 dark:bg-rose-950/40 text-rose-800 dark:text-rose-300 border-rose-200 dark:border-rose-800'
+                      }`}
+                    >
+                      FIREBASE_PRIVATE_KEY:{' '}
+                      {!persistenceStatus.firebaseEnvChecklist.hasPrivateKey
+                        ? 'Faltante'
+                        : persistenceStatus.firebaseEnvChecklist.hasValidPrivateKey
+                        ? 'Válida (PEM)'
+                        : 'Formato PEM inválido'}
+                    </span>
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-mono font-semibold bg-white/80 dark:bg-[#181818] text-slate-700 dark:text-slate-300 border border-amber-300/70 dark:border-amber-800/70">
+                      FIREBASE_DATABASE_ID: {persistenceStatus.firebaseEnvChecklist.databaseId}
+                    </span>
+                  </div>
+                )}
                 <div className="flex flex-wrap gap-2 pt-1">
                   <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-semibold bg-amber-100/90 dark:bg-amber-900/50 text-amber-900 dark:text-amber-200 border border-amber-300/80 dark:border-amber-700/70">
                     <HardDrive className="w-3.5 h-3.5" />
-                    EDUASIST_DATA_DIR: No configurado (./data efímero)
+                    Persistencia: Modo local temporal (./data)
                   </span>
                   <span
                     className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-semibold border ${
@@ -566,27 +730,74 @@ export const BackupRestoreManager: React.FC<BackupRestoreManagerProps> = ({
         </div>
       )}
 
-      {persistenceStatus && persistenceStatus.isPersistentDataDirConfigured && (
-        <div className="bg-emerald-50/80 dark:bg-emerald-950/25 border border-emerald-200 dark:border-emerald-800/70 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs">
-          <div className="flex items-center gap-2 text-emerald-900 dark:text-emerald-200 font-semibold">
-            <HardDrive className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-            <span>
-              Almacenamiento persistente configurado (<code className="font-mono font-bold">EDUASIST_DATA_DIR</code>)
-              {persistenceStatus.backupsOnDiskCount > 0 &&
-                ` · ${persistenceStatus.backupsOnDiskCount} respaldo(s) en disco`}
-              {persistenceStatus.lastInitializationMode === 'recovered_from_backup' &&
-                persistenceStatus.recoveredBackupFile &&
-                ` · Recuperado automáticamente desde ${persistenceStatus.recoveredBackupFile}`}
-            </span>
+      {persistenceStatus && persistenceStatus.persistenceMode === 'local_persistent' && (
+        <div className="bg-emerald-50/80 dark:bg-emerald-950/25 border border-emerald-200 dark:border-emerald-800/70 rounded-xl px-4 py-3 space-y-2 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-emerald-900 dark:text-emerald-200 font-semibold">
+              <HardDrive className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+              <span>
+                Almacenamiento local persistente configurado (<code className="font-mono font-bold">EDUASIST_DATA_DIR</code>)
+                {persistenceStatus.backupsOnDiskCount > 0 &&
+                  ` · ${persistenceStatus.backupsOnDiskCount} respaldo(s) en disco`}
+                {persistenceStatus.lastInitializationMode === 'recovered_from_backup' &&
+                  persistenceStatus.recoveredBackupFile &&
+                  ` · Recuperado automáticamente desde ${persistenceStatus.recoveredBackupFile}`}
+                {persistenceStatus.firestoreError &&
+                  ` · Aviso Firestore: ${persistenceStatus.firestoreError}`}
+              </span>
+            </div>
+            <div className="flex flex-wrap gap-2 text-[11px] font-semibold">
+              <span className="px-2 py-0.5 rounded-md bg-white/80 dark:bg-[#181818] border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300">
+                JWT_SECRET: {persistenceStatus.hasFixedJwtSecret ? 'Fijo' : 'En volumen'}
+              </span>
+              <span className="px-2 py-0.5 rounded-md bg-white/80 dark:bg-[#181818] border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300">
+                VAPID: {persistenceStatus.hasFixedVapidKeys ? 'Fijo' : 'En volumen'}
+              </span>
+            </div>
           </div>
-          <div className="flex flex-wrap gap-2 text-[11px] font-semibold">
-            <span className="px-2 py-0.5 rounded-md bg-white/80 dark:bg-[#181818] border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300">
-              JWT_SECRET: {persistenceStatus.hasFixedJwtSecret ? 'Fijo' : 'En volumen'}
-            </span>
-            <span className="px-2 py-0.5 rounded-md bg-white/80 dark:bg-[#181818] border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300">
-              VAPID: {persistenceStatus.hasFixedVapidKeys ? 'Fijo' : 'En volumen'}
-            </span>
-          </div>
+          {persistenceStatus.firebaseEnvChecklist && (
+            <div className="flex flex-wrap gap-1.5">
+              <span
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-mono font-semibold border ${
+                  persistenceStatus.firebaseEnvChecklist.hasProjectId
+                    ? 'bg-white/85 dark:bg-[#181818] text-emerald-800 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                    : 'bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800'
+                }`}
+              >
+                FIREBASE_PROJECT_ID:{' '}
+                {persistenceStatus.firebaseEnvChecklist.hasProjectId
+                  ? persistenceStatus.firebaseEnvChecklist.projectIdPreview || 'Detectada'
+                  : 'Faltante'}
+              </span>
+              <span
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-mono font-semibold border ${
+                  persistenceStatus.firebaseEnvChecklist.hasClientEmail
+                    ? 'bg-white/85 dark:bg-[#181818] text-emerald-800 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                    : 'bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800'
+                }`}
+              >
+                FIREBASE_CLIENT_EMAIL:{' '}
+                {persistenceStatus.firebaseEnvChecklist.hasClientEmail ? 'Detectada' : 'Faltante'}
+              </span>
+              <span
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-mono font-semibold border ${
+                  persistenceStatus.firebaseEnvChecklist.hasValidPrivateKey
+                    ? 'bg-white/85 dark:bg-[#181818] text-emerald-800 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                    : 'bg-rose-50 dark:bg-rose-950/40 text-rose-800 dark:text-rose-300 border-rose-200 dark:border-rose-800'
+                }`}
+              >
+                FIREBASE_PRIVATE_KEY:{' '}
+                {!persistenceStatus.firebaseEnvChecklist.hasPrivateKey
+                  ? 'Faltante'
+                  : persistenceStatus.firebaseEnvChecklist.hasValidPrivateKey
+                  ? 'Válida (PEM)'
+                  : 'Formato PEM inválido'}
+              </span>
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-mono font-semibold bg-white/85 dark:bg-[#181818] text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-[#27272A]">
+                FIREBASE_DATABASE_ID: {persistenceStatus.firebaseEnvChecklist.databaseId}
+              </span>
+            </div>
+          )}
         </div>
       )}
 

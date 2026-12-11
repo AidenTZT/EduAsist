@@ -1908,7 +1908,7 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
           <div className="mt-3 px-3 py-2 rounded-xl bg-slate-50/90 dark:bg-[#181818] border border-slate-200 dark:border-[#27272A] flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[11px]">
             {entradasList.map((ent) => (
               <div
-                key={ent.idEntrada}
+                key={`strip-ent-${ent.idEntrada}`}
                 className={`inline-flex items-center gap-1.5 ${
                   ent.activo !== false
                     ? 'text-emerald-800 dark:text-emerald-300'
@@ -1951,7 +1951,7 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
 
             {recesosList.map((rec) => (
               <div
-                key={rec.idReceso}
+                key={`strip-rec-${rec.idReceso}`}
                 className={`inline-flex items-center gap-1.5 ${
                   rec.activo !== false
                     ? 'text-amber-800 dark:text-amber-300'
@@ -1973,7 +1973,7 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
 
             {salidasList.map((sal) => (
               <div
-                key={sal.idSalida}
+                key={`strip-sal-${sal.idSalida}`}
                 className={`inline-flex items-center gap-1.5 ${
                   sal.activo !== false
                     ? 'text-sky-800 dark:text-sky-300'
@@ -2262,7 +2262,7 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
 
                           return (
                             <div
-                              key={block.idHorario}
+                              key={`mob-block-${block.idHorario}`}
                               className="bg-white dark:bg-[#121212] sm:rounded-xl sm:border sm:border-slate-200/90 sm:dark:border-[#27272A] overflow-hidden"
                             >
                               <button
@@ -2554,7 +2554,7 @@ export const ScheduleManager: React.FC<ScheduleManagerProps> = ({
 
                             return (
                               <div
-                                key={block.idHorario}
+                                key={`lg-block-${block.idHorario}`}
                                 className="p-2 lg:p-2.5 rounded-lg lg:rounded-xl bg-white dark:bg-[#121212] border border-slate-200/90 dark:border-[#27272A] shadow-2xs hover:shadow-sm transition-all relative"
                               >
                                 <div

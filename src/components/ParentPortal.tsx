@@ -2485,7 +2485,7 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
                 <div className="px-3.5 py-1.5 sm:px-4 bg-slate-50/50 dark:bg-[#141416] border-b border-slate-200 dark:border-[#27272A] flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px]">
                   {studentEntradas.map((ent) => (
                     <div
-                      key={ent.idEntrada}
+                      key={`parent-strip-ent-${ent.idEntrada}`}
                       className="inline-flex items-center gap-1.5 text-emerald-800 dark:text-emerald-300"
                       title={ent.descripcion || ent.nombre}
                     >
@@ -2501,7 +2501,7 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
                     .filter((r) => r.activo !== false)
                     .map((rec) => (
                       <div
-                        key={rec.idReceso}
+                        key={`parent-strip-rec-${rec.idReceso}`}
                         className="inline-flex items-center gap-1.5 text-amber-800 dark:text-amber-300"
                         title={rec.descripcion || rec.nombre}
                       >
@@ -2515,7 +2515,7 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
 
                   {studentSalidas.map((sal) => (
                     <div
-                      key={sal.idSalida}
+                      key={`parent-strip-sal-${sal.idSalida}`}
                       className="inline-flex items-center gap-1.5 text-sky-800 dark:text-sky-300"
                       title={sal.descripcion || sal.nombre}
                     >
@@ -2860,7 +2860,7 @@ export const ParentPortal: React.FC<ParentPortalProps> = ({
                                 const isExpanded = expandedParentHorarioId === item.clase.idHorario;
                                 return (
                                   <button
-                                    key={item.clase.idHorario}
+                                    key={`parent-clase-${item.clase.idHorario}`}
                                     type="button"
                                     onClick={() =>
                                       setExpandedParentHorarioId((prev) =>

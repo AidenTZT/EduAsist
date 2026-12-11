@@ -730,6 +730,24 @@ export interface BackupLog {
 }
 
 export interface BackupPersistenceStatus {
+  persistenceMode: 'firestore' | 'local_persistent' | 'local_ephemeral';
+  isFirestoreConnected: boolean;
+  hasFirebaseCredentials: boolean;
+  firestoreCollectionPath: string | null;
+  firestoreProjectId: string | null;
+  firestoreDatabaseId: string | null;
+  firestoreLastSyncAt: string | null;
+  firestoreStateByteSize: number | null;
+  firestoreError: string | null;
+  firebaseEnvChecklist?: {
+    hasProjectId: boolean;
+    hasClientEmail: boolean;
+    hasPrivateKey: boolean;
+    hasValidPrivateKey: boolean;
+    hasExplicitDatabaseId: boolean;
+    projectIdPreview: string | null;
+    databaseId: string;
+  };
   isPersistentDataDirConfigured: boolean;
   dataDirSource: 'env' | 'ephemeral_fallback';
   resolvedDataDir: string;
@@ -741,7 +759,14 @@ export interface BackupPersistenceStatus {
     updatedAt: string;
     sizeBytes: number;
   } | null;
-  lastInitializationMode: 'existing_db' | 'recovered_from_backup' | 'legacy_migrated' | 'master_seed' | null;
+  lastInitializationMode:
+    | 'firestore_existing'
+    | 'firestore_seeded'
+    | 'existing_db'
+    | 'recovered_from_backup'
+    | 'legacy_migrated'
+    | 'master_seed'
+    | null;
   recoveredBackupFile: string | null;
   hasFixedJwtSecret: boolean;
   hasFixedVapidKeys: boolean;
